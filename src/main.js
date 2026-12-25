@@ -26,6 +26,19 @@ const I18N = {
     "dz.empty": "Añade una tabla para empezar tu modelo.",
     "dz.relations": "Relaciones (claves foráneas)",
     "dz.treeHead": "Modelo",
+    "dz.treeResize": "Arrastra para cambiar el ancho; doble clic para el de siempre",
+    "dz.export": "Exportar \u25be",
+    "dz.examples": "Ejemplos \u25be",
+    "dz.exportSqlHint": "El script que crea el modelo entero",
+    "dz.exportPrismaHint": "El schema.prisma equivalente",
+    "dz.ejSeguridad": "Seguridad (usuarios y permisos)",
+    "dz.ejSeguridadHint": "Usuario, rol y permiso, con sus dos tablas de cruce",
+    "dz.ejVentas": "Ventas",
+    "dz.ejVentasHint": "Cliente, pedido, l\u00ednea y producto",
+    "dz.ejContenido": "Contenido",
+    "dz.ejContenidoHint": "Autor, art\u00edculo y etiquetas",
+    "dz.ejLoad": "Carga un modelo de ejemplo. El que est\u00e9 abierto se pierde. \u00bfSeguir?",
+    "dz.emptyNoModel": "Sin tablas: exporta cuando tengas alguna",
     "dz.verb": "Frase del padre a la hija",
     "dz.verbInv": "Frase de la hija al padre",
     "dz.verbPh": "contiene",
@@ -389,6 +402,19 @@ const I18N = {
     "dz.empty": "Add a table to start your model.",
     "dz.relations": "Relations (foreign keys)",
     "dz.treeHead": "Model",
+    "dz.treeResize": "Drag to change the width; double-click for the usual one",
+    "dz.export": "Export \u25be",
+    "dz.examples": "Examples \u25be",
+    "dz.exportSqlHint": "The script that creates the whole model",
+    "dz.exportPrismaHint": "The matching schema.prisma",
+    "dz.ejSeguridad": "Security (users and permissions)",
+    "dz.ejSeguridadHint": "User, role and permission, with their two join tables",
+    "dz.ejVentas": "Sales",
+    "dz.ejVentasHint": "Customer, order, line and product",
+    "dz.ejContenido": "Content",
+    "dz.ejContenidoHint": "Author, article and tags",
+    "dz.ejLoad": "Loads an example model. The one you have open is lost. Continue?",
+    "dz.emptyNoModel": "No tables yet: export once you have one",
     "dz.verb": "Phrase from parent to child",
     "dz.verbInv": "Phrase from child to parent",
     "dz.verbPh": "contains",
@@ -6442,6 +6468,47 @@ document.getElementById("rel-add").addEventListener("click", async () => {
   await askRelation(hija, hija.columns[0], padre, padre.columns.find((c) => c.pk));
 });
 
+// ── El ancho del panel del modelo ───────────────────────────────────────────
+// Es una preferencia de la VENTANA, no del modelo: no viaja en el XML, porque
+// quien abre el modelo en otra pantalla quiere el ancho de SU pantalla.
+const DZ_TREE_W = 236;
+function setTreeWidth(px) {
+  const aside = document.querySelector(".dz-tree");
+  if (!aside) return;
+  const w = Math.max(170, Math.min(640, Math.round(px)));
+  aside.style.flexBasis = w + "px";
+  try { localStorage.setItem("schemir.treeW", String(w)); } catch {}
+}
+(function montarAgarradera() {
+  const grip = document.getElementById("dz-tree-grip");
+  const aside = document.querySelector(".dz-tree");
+  if (!grip || !aside) return;
+  const guardado = Number(localStorage.getItem("schemir.treeW"));
+  if (guardado) aside.style.flexBasis = Math.max(170, Math.min(640, guardado)) + "px";
+
+  grip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = aside.getBoundingClientRect().width;
+    const mover = (ev) => {
+      setTreeWidth(w0 + (ev.clientX - x0));
+      // Las lineas del lienzo se dibujan sobre coordenadas de pantalla, asi que
+      // al moverse el lienzo hay que volver a trazarlas.
+      drawDesignEdges();
+    };
+    const soltar = () => {
+      document.removeEventListener("mousemove", mover);
+      document.removeEventListener("mouseup", soltar);
+      document.body.classList.remove("dz-tree-resizing");
+    };
+    document.addEventListener("mousemove", mover);
+    document.addEventListener("mouseup", soltar);
+    document.body.classList.add("dz-tree-resizing");
+  });
+  // Doble clic: vuelve al de siempre, que es la salida cuando uno se pasa.
+  grip.addEventListener("dblclick", () => { setTreeWidth(DZ_TREE_W); drawDesignEdges(); });
+})();
+
 document.getElementById("clear-design").addEventListener("click", async () => {
   let ok = false;
   try { ok = await askConfirm(t("dz.clearConfirm")); } catch { ok = false; }
@@ -6452,14 +6519,331 @@ document.getElementById("clear-design").addEventListener("click", async () => {
   document.getElementById("design-output").hidden = true;
 });
 
-document.getElementById("export-sql").addEventListener("click", () => {
-  if (!design.tables.length) return;
-  showDesignOutput(t("dz.sqlTitle"), designToSql(design.dialect));
+// ── Un boton con desplegable ────────────────────────────────────────────────
+/** Cuelga un menu de un boton de la barra.
+ *
+ *  Las opciones se piden CADA VEZ que se abre, no una sola al montarlo: asi una
+ *  opcion puede salir apagada segun como este el modelo en ese momento —exportar
+ *  sin tablas no exporta nada— sin que haya que acordarse de refrescar el menu
+ *  desde los diez sitios que tocan el modelo. */
+function dzMenu(btn, opciones) {
+  let abierto = null;
+  const cerrar = () => {
+    if (!abierto) return;
+    abierto.remove();
+    abierto = null;
+    btn.classList.remove("abierto");
+    document.removeEventListener("mousedown", fuera, true);
+    document.removeEventListener("keydown", tecla, true);
+    window.removeEventListener("resize", cerrar);
+  };
+  const fuera = (e) => { if (abierto && !abierto.contains(e.target) && !btn.contains(e.target)) cerrar(); };
+  const tecla = (e) => { if (e.key === "Escape") { e.preventDefault(); cerrar(); } };
+
+  btn.addEventListener("click", () => {
+    if (abierto) { cerrar(); return; }
+    const caja = document.createElement("div");
+    caja.className = "dz-menu";
+    for (const o of opciones()) {
+      if (o.sep) {
+        const hr = document.createElement("div");
+        hr.className = "dz-menu-sep";
+        caja.appendChild(hr);
+        continue;
+      }
+      const it = document.createElement("button");
+      it.type = "button";
+      it.className = "dz-menu-it";
+      it.disabled = !!o.off;
+      const tt = document.createElement("span");
+      tt.className = "dz-menu-t";
+      tt.textContent = o.label;
+      it.appendChild(tt);
+      if (o.hint) {
+        const hh = document.createElement("span");
+        hh.className = "dz-menu-h";
+        hh.textContent = o.hint;
+        it.appendChild(hh);
+      }
+      it.addEventListener("click", () => { cerrar(); o.run(); });
+      caja.appendChild(it);
+    }
+    const r = btn.getBoundingClientRect();
+    caja.style.left = Math.round(r.left) + "px";
+    caja.style.top = Math.round(r.bottom + 4) + "px";
+    document.body.appendChild(caja);
+    // Recolocado si se sale de la ventana: la barra llega hasta el borde derecho
+    // y un menu de 230px abierto en el ultimo boton se saldria siempre.
+    const c = caja.getBoundingClientRect();
+    if (c.right > window.innerWidth - 8) caja.style.left = Math.round(window.innerWidth - c.width - 8) + "px";
+    if (c.bottom > window.innerHeight - 8) caja.style.top = Math.round(r.top - c.height - 4) + "px";
+    abierto = caja;
+    btn.classList.add("abierto");
+    document.addEventListener("mousedown", fuera, true);
+    document.addEventListener("keydown", tecla, true);
+    window.addEventListener("resize", cerrar);
+  });
+}
+
+// ── Modelos de ejemplo ──────────────────────────────────────────────────────
+/** El tipo de un ejemplo, traducido al del motor que este puesto.
+ *
+ *  Los ejemplos NO llevan un motor dentro: se arman contra el catalogo del que
+ *  haya elegido. Un ejemplo que trae `uniqueidentifier` y se carga en PostgreSQL
+ *  no es un ejemplo, es un modelo con cinco errores, y lo primero que uno ve al
+ *  probar el programa no puede ser la rama de problemas en rojo. */
+function ejTipo(k) {
+  const buscar = (...n) => n.map(dzFind).find(Boolean);
+  switch (k) {
+    case "entero": return buscar("int", "integer");
+    case "dinero": return buscar("decimal", "numeric", "double precision", "real");
+    case "fecha": return buscar("datetime2", "timestamp", "datetime", "date", "text");
+    // `boolean` ANTES que `bit`: en PostgreSQL `bit` es una cadena de bits y no
+    // un si/no, asi que buscarlo primero daria el tipo equivocado justo ahi.
+    case "bool": return buscar("boolean", "bit", "tinyint", "integer");
+    default: return buscar("varchar", "text");
+  }
+}
+
+/** La funcion que da la fecha de ahora, que se llama distinto en cada motor. */
+function ejAhora() {
+  if (design.dialect === "sqlserver") return "GETDATE()";
+  if (design.dialect === "postgres") return "now()";
+  return "CURRENT_TIMESTAMP";
+}
+
+const DZ_EJEMPLOS = [
+  {
+    id: "seguridad", clave: "dz.ejSeguridad", hint: "dz.ejSeguridadHint",
+    tablas: [
+      { n: "usuario", logical: "Usuario", x: 40, y: 40, color: "azul",
+        note: "Quien entra al sistema. No se borra nunca: se marca inactivo, porque sus filas siguen nombradas en todo lo que hizo.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "email", k: "texto", a: 160, nn: true, logical: "Correo", note: "Con el que entra. No se repite." },
+          { n: "clave_hash", k: "texto", a: 200, nn: true, logical: "Clave", note: "El resumen de la clave, nunca la clave" },
+          { n: "nombre", k: "texto", a: 120, logical: "Nombre" },
+          { n: "activo", k: "bool", def: "@si", logical: "Activo", note: "En falso no deja entrar y conserva el historial" },
+          { n: "alta", k: "fecha", def: "@ahora", logical: "Fecha de alta" },
+        ],
+        ix: [{ u: true, c: ["email"] }],
+        chk: [{ n: "ck_usuario_email", e: "email LIKE '%@%'" }] },
+      { n: "rol", logical: "Rol", x: 520, y: 40, color: "verde",
+        note: "Un puesto o una funcion. Los permisos se dan al rol y no a la persona.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "nombre", k: "texto", a: 60, nn: true, logical: "Nombre" },
+          { n: "descripcion", k: "texto", a: 200, logical: "Descripcion" },
+        ],
+        ix: [{ u: true, c: ["nombre"] }] },
+      { n: "permiso", logical: "Permiso", x: 960, y: 40, color: "naranja",
+        note: "Una cosa concreta que se puede hacer, nombrada con una clave: ventas.crear, ventas.anular.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "clave", k: "texto", a: 80, nn: true, logical: "Clave", note: "modulo.accion, en minusculas" },
+          { n: "descripcion", k: "texto", a: 200, logical: "Descripcion" },
+        ],
+        ix: [{ u: true, c: ["clave"] }] },
+      { n: "usuario_rol", logical: "Rol del usuario", x: 280, y: 380,
+        note: "Que roles tiene cada usuario. La clave son las dos columnas juntas, que es lo que impide darle dos veces el mismo rol.",
+        cols: [
+          { n: "idusuario", k: "entero", pk: true },
+          { n: "idrol", k: "entero", pk: true },
+          { n: "desde", k: "fecha", def: "@ahora", logical: "Desde" },
+        ],
+        // La clave ya ordena por usuario; para ir del rol a sus usuarios hace
+        // falta este, o se recorre la tabla entera.
+        ix: [{ c: ["idrol"] }] },
+      { n: "rol_permiso", logical: "Permiso del rol", x: 740, y: 380,
+        note: "Que puede hacer cada rol. Mismo reparto que la de arriba.",
+        cols: [
+          { n: "idrol", k: "entero", pk: true },
+          { n: "idpermiso", k: "entero", pk: true },
+        ],
+        ix: [{ c: ["idpermiso"] }] },
+    ],
+    rels: [
+      { de: "usuario_rol", a: "usuario", cols: [["idusuario", "id"]], v: "tiene", vi: "es de", del: "CASCADE" },
+      { de: "usuario_rol", a: "rol", cols: [["idrol", "id"]], v: "se da a", vi: "tiene" },
+      { de: "rol_permiso", a: "rol", cols: [["idrol", "id"]], v: "tiene", vi: "es de", del: "CASCADE" },
+      { de: "rol_permiso", a: "permiso", cols: [["idpermiso", "id"]], v: "se da a", vi: "tiene" },
+    ],
+  },
+  {
+    id: "ventas", clave: "dz.ejVentas", hint: "dz.ejVentasHint",
+    tablas: [
+      { n: "cliente", logical: "Cliente", x: 40, y: 40, color: "azul",
+        note: "A quien se le vende.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "ruc", k: "texto", a: 11, logical: "RUC" },
+          { n: "razon_social", k: "texto", a: 200, nn: true, logical: "Razon social" },
+          { n: "alta", k: "fecha", def: "@ahora", logical: "Fecha de alta" },
+        ],
+        ix: [{ u: true, c: ["ruc"] }] },
+      { n: "pedido", logical: "Pedido de venta", x: 460, y: 40, color: "verde",
+        note: "Una venta cerrada. Una fila por pedido; lo que se vendio va en las lineas.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "idcliente", k: "entero", nn: true },
+          { n: "fecha", k: "fecha", def: "@ahora", logical: "Fecha", note: "Cuando se cerro, no cuando se grabo" },
+          { n: "estado", k: "texto", a: 1, def: "'A'", logical: "Estado", note: "A abierto, C cerrado, X anulado" },
+        ],
+        ix: [{ c: ["idcliente"] }],
+        chk: [{ n: "ck_pedido_estado", e: "estado IN ('A','C','X')" }] },
+      { n: "pedido_linea", logical: "Linea del pedido", x: 460, y: 400,
+        note: "Lo que lleva un pedido. La clave es el pedido mas el numero de linea: una linea no existe sin su pedido.",
+        cols: [
+          { n: "idpedido", k: "entero", pk: true },
+          { n: "linea", k: "entero", pk: true, logical: "Numero de linea" },
+          { n: "idproducto", k: "entero", nn: true },
+          { n: "cantidad", k: "entero", def: "1", logical: "Cantidad" },
+          { n: "precio", k: "dinero", a: 18, b: 2, def: "0", logical: "Precio", note: "El del momento de la venta, no el de hoy" },
+        ],
+        ix: [{ c: ["idproducto"] }],
+        chk: [{ n: "ck_linea_cantidad", e: "cantidad > 0" }] },
+      { n: "producto", logical: "Producto", x: 900, y: 400, color: "naranja",
+        note: "Lo que se vende.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "sku", k: "texto", a: 40, nn: true, logical: "Codigo" },
+          { n: "nombre", k: "texto", a: 200, nn: true, logical: "Nombre" },
+          { n: "precio", k: "dinero", a: 18, b: 2, def: "0", logical: "Precio de lista" },
+        ],
+        ix: [{ u: true, c: ["sku"] }],
+        chk: [{ n: "ck_producto_precio", e: "precio >= 0" }] },
+    ],
+    rels: [
+      { de: "pedido", a: "cliente", cols: [["idcliente", "id"]], v: "es de", vi: "hace" },
+      { de: "pedido_linea", a: "pedido", cols: [["idpedido", "id"]], v: "es de", vi: "lleva", del: "CASCADE" },
+      { de: "pedido_linea", a: "producto", cols: [["idproducto", "id"]], v: "vende", vi: "se vende en" },
+    ],
+  },
+  {
+    id: "contenido", clave: "dz.ejContenido", hint: "dz.ejContenidoHint",
+    tablas: [
+      { n: "autor", logical: "Autor", x: 40, y: 40, color: "azul",
+        note: "Quien escribe.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "nombre", k: "texto", a: 120, nn: true, logical: "Nombre" },
+          { n: "email", k: "texto", a: 160, logical: "Correo" },
+        ],
+        ix: [{ u: true, c: ["email"] }] },
+      { n: "articulo", logical: "Articulo", x: 460, y: 40, color: "verde",
+        note: "Un texto publicado o por publicar.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "idautor", k: "entero", nn: true },
+          { n: "titulo", k: "texto", a: 200, nn: true, logical: "Titulo" },
+          { n: "cuerpo", k: "texto", a: 4000, logical: "Cuerpo" },
+          { n: "publicado", k: "bool", def: "@no", logical: "Publicado" },
+          { n: "fecha", k: "fecha", def: "@ahora", logical: "Fecha" },
+        ],
+        ix: [{ c: ["idautor", "fecha"] }] },
+      { n: "etiqueta", logical: "Etiqueta", x: 920, y: 40, color: "naranja",
+        note: "Como se clasifica un articulo.",
+        cols: [
+          { n: "id", k: "entero", pk: true, auto: true },
+          { n: "nombre", k: "texto", a: 60, nn: true, logical: "Nombre" },
+        ],
+        ix: [{ u: true, c: ["nombre"] }] },
+      { n: "articulo_etiqueta", logical: "Etiqueta del articulo", x: 680, y: 380,
+        note: "Que etiquetas lleva cada articulo. Las dos columnas son la clave.",
+        cols: [
+          { n: "idarticulo", k: "entero", pk: true },
+          { n: "idetiqueta", k: "entero", pk: true },
+        ],
+        ix: [{ c: ["idetiqueta"] }] },
+    ],
+    rels: [
+      { de: "articulo", a: "autor", cols: [["idautor", "id"]], v: "lo escribe", vi: "escribe" },
+      { de: "articulo_etiqueta", a: "articulo", cols: [["idarticulo", "id"]], v: "es de", vi: "lleva", del: "CASCADE" },
+      { de: "articulo_etiqueta", a: "etiqueta", cols: [["idetiqueta", "id"]], v: "usa", vi: "clasifica" },
+    ],
+  },
+];
+
+/** Arma un ejemplo contra el motor que este puesto. */
+function ejConstruir(ej) {
+  const d = {
+    tables: [], relations: [], schemas: [], domains: [], areas: [], area: "",
+    naming: null, seq: 1, dialect: design.dialect, version: design.version, view: design.view,
+  };
+  const porNombre = new Map();
+  for (const ts of ej.tablas) {
+    const tbl = {
+      id: "t" + d.seq++, name: ts.n, logical: ts.logical || "",
+      schema: dz?.supports_schemas ? dz.default_schema : "",
+      color: ts.color || "", note: ts.note || "",
+      x: ts.x, y: ts.y, w: 0, h: 0,
+      columns: [], indexes: [],
+      checks: (ts.chk || []).map((k) => ({ name: k.n || "", expr: k.e })),
+    };
+    for (const cs of ts.cols) {
+      const ty = ejTipo(cs.k);
+      const nombreTipo = ty ? ty.name : "TEXT";
+      const kind = ty && ty.args ? ty.args.kind || "plain" : "plain";
+      // El contador solo donde el motor lo admite sobre ese tipo: en SQLite,
+      // por ejemplo, solo sobre `INTEGER PRIMARY KEY`.
+      const puedeContador = (dz?.identity_types || []).some((x) => x.toLowerCase() === nombreTipo.toLowerCase());
+      let def = cs.def || "";
+      if (def === "@ahora") def = ejAhora();
+      else if (def === "@si" || def === "@no") {
+        // El si/no se escribe segun el TIPO que haya salido, no segun el motor:
+        // un `boolean` quiere `true` y un `bit` quiere `1`.
+        const esBool = /^bool/i.test(nombreTipo);
+        def = esBool ? (def === "@si" ? "true" : "false") : def === "@si" ? "1" : "0";
+      }
+      const col = {
+        name: cs.n, logical: cs.logical || "", domain: "", type: nombreTipo,
+        a: "", b: "", auto: cs.auto && puedeContador ? "identity" : "",
+        def, note: cs.note || "", pk: !!cs.pk, nn: !!cs.nn || !!cs.pk,
+      };
+      if ((kind === "length" || kind === "precision") && cs.a) col.a = String(cs.a);
+      if (kind === "precision_scale") { col.a = String(cs.a || 18); col.b = String(cs.b || 2); }
+      tbl.columns.push(col);
+    }
+    for (const ix of ts.ix || []) tbl.indexes.push({ name: ix.n || "", unique: !!ix.u, cols: ix.c });
+    d.tables.push(tbl);
+    porNombre.set(ts.n, tbl.id);
+  }
+  for (const r of ej.rels) {
+    d.relations.push({
+      id: "r" + d.seq++, name: "",
+      fromTable: porNombre.get(r.de), toTable: porNombre.get(r.a),
+      cols: r.cols.map((p) => ({ from: p[0], to: p[1] })),
+      onDelete: r.del || "", onUpdate: "", verb: r.v || "", verbInv: r.vi || "",
+    });
+  }
+  return migrateDesign(d);
+}
+
+async function cargarEjemplo(ej) {
+  if (design.tables.length) {
+    let ok = false;
+    try { ok = await askConfirm(t("dz.ejLoad")); } catch { ok = false; }
+    if (!ok) return;
+  }
+  design = ejConstruir(ej);
+  saveDesign();
+  renderDesigner();
+  document.getElementById("design-output").hidden = true;
+}
+
+dzMenu(document.getElementById("export-menu"), () => {
+  const vacio = !design.tables.length;
+  return [
+    { label: t("dz.exportSql"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportSqlHint"), off: vacio,
+      run: () => showDesignOutput(t("dz.sqlTitle"), designToSql(design.dialect)) },
+    { label: t("dz.exportPrisma"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportPrismaHint"), off: vacio,
+      run: () => showDesignOutput(t("dz.prismaTitle"), designToPrisma()) },
+  ];
 });
-document.getElementById("export-prisma").addEventListener("click", () => {
-  if (!design.tables.length) return;
-  showDesignOutput(t("dz.prismaTitle"), designToPrisma());
-});
+
+dzMenu(document.getElementById("examples-menu"), () =>
+  DZ_EJEMPLOS.map((ej) => ({ label: t(ej.clave), hint: t(ej.hint), run: () => cargarEjemplo(ej) })));
+
 
 document.getElementById("copy-design").addEventListener("click", async (e) => {
   const btn = e.currentTarget;
