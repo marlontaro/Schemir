@@ -103,11 +103,27 @@ const I18N = {
     "dz.ixNone": "Sin \u00edndices.",
     "dz.ixDel": "Quitar el \u00edndice",
     "dz.ixDelCol": "Quitar la columna del \u00edndice",
+    "dz.thDefault": "por defecto",
+    "dz.defEg": "0, 'A', GETDATE()",
+    "dz.defHint": "El valor que pone el motor cuando la fila llega sin este dato. Se escribe tal cual va al SQL.",
+    "dz.defAuto": "El valor lo pone el generador de la columna.",
+    "dz.defDomain": "El valor por defecto es del dominio.",
+    "dz.checks": "Comprobaciones",
+    "dz.chkAdd": "+ Comprobación",
+    "dz.chkExpr": "La condición que toda fila tiene que cumplir",
+    "dz.chkNone": "Sin comprobaciones.",
+    "dz.chkDel": "Quitar la comprobación",
     "dz.vIxEmpty": "{t}: el \u00edndice {x} no tiene columnas",
     "dz.vIxDup": "{t}: hay dos \u00edndices llamados {x}",
     "dz.vIxCol": "{t}: el \u00edndice {x} nombra {c}, que no existe",
     "dz.vIxPk": "{t}: el \u00edndice {x} repite la clave primaria, que ya trae el suyo",
     "dz.vFkNoIx": "{n}: la for\u00e1nea de {t} no tiene \u00edndice",
+    "dz.vChkEmpty": "{x}: la comprobación no dice nada",
+    "dz.vChkDup": "{x}: hay otra comprobación con este nombre",
+    "dz.vChkCol": "{x}: no nombra ninguna columna de {t}",
+    "dz.vChkMy": "{t}: MySQL hace cumplir las comprobaciones desde 8.0.16 y MariaDB desde 10.2.1; antes las acepta y no las aplica",
+    "dz.vDefAuto": "{q}: tiene valor por defecto y además lo genera el motor",
+    "dz.vDefQuote": "{q}: «{x}» es texto sin comillas",
     "dz.domains": "Dominios",
     "dz.domainNew": "Dominio nuevo",
     "dz.domainTitle": "Dominio",
@@ -445,11 +461,27 @@ const I18N = {
     "dz.ixNone": "No indexes.",
     "dz.ixDel": "Remove the index",
     "dz.ixDelCol": "Remove the column from the index",
+    "dz.thDefault": "default",
+    "dz.defEg": "0, 'A', GETDATE()",
+    "dz.defHint": "The value the engine writes when the row arrives without this field. Written exactly as it goes into the SQL.",
+    "dz.defAuto": "The value comes from the column's generator.",
+    "dz.defDomain": "The default value belongs to the domain.",
+    "dz.checks": "Checks",
+    "dz.chkAdd": "+ Check",
+    "dz.chkExpr": "The condition every row has to meet",
+    "dz.chkNone": "No checks.",
+    "dz.chkDel": "Remove the check",
     "dz.vIxEmpty": "{t}: index {x} has no columns",
     "dz.vIxDup": "{t}: there are two indexes called {x}",
     "dz.vIxCol": "{t}: index {x} names {c}, which does not exist",
     "dz.vIxPk": "{t}: index {x} repeats the primary key, which already has one",
     "dz.vFkNoIx": "{n}: the foreign key on {t} has no index",
+    "dz.vChkEmpty": "{x}: the check says nothing",
+    "dz.vChkDup": "{x}: there is another check with this name",
+    "dz.vChkCol": "{x}: it names no column of {t}",
+    "dz.vChkMy": "{t}: MySQL enforces checks from 8.0.16 and MariaDB from 10.2.1; before that it accepts them and does not apply them",
+    "dz.vDefAuto": "{q}: it has a default value and the engine also generates it",
+    "dz.vDefQuote": "{q}: “{x}” is text without quotes",
     "dz.domains": "Domains",
     "dz.domainNew": "New domain",
     "dz.domainTitle": "Domain",
@@ -2250,6 +2282,7 @@ function loadDesign() {
 function migrateDesign(d) {
   if (!Array.isArray(d.schemas)) d.schemas = [];
   if (!Array.isArray(d.domains)) d.domains = [];
+  for (const dm of d.domains) if (typeof dm.def !== "string") dm.def = "";
   // Las reglas de nomenclatura son del modelo: viajan con el en el XML, porque
   // el glosario de una casa no se vuelve a escribir en cada equipo.
   if (d.naming && typeof d.naming === "object" && !Array.isArray(d.naming.words)) d.naming.words = [];
@@ -2285,6 +2318,10 @@ function migrateDesign(d) {
           .filter((n) => tbl.columns.some((c) => c.name === n)),
       }))
       .filter((ix) => ix.cols.length);
+    // Una comprobacion sin condicion no dice nada, pero el nombre ya escrito no
+    // se tira: la fila se queda para poder terminarla, igual que en pantalla.
+    tbl.checks = (Array.isArray(tbl.checks) ? tbl.checks : [])
+      .map((k) => ({ name: String(k.name || ""), expr: String(k.expr || "") }));
     for (const col of tbl.columns) {
       if (col.a === undefined && col.b === undefined) Object.assign(col, splitType(col.type));
       col.a = col.a ?? "";
@@ -2292,6 +2329,7 @@ function migrateDesign(d) {
       col.auto = col.auto || "";
       if (typeof col.logical !== "string") col.logical = "";
       if (typeof col.domain !== "string") col.domain = "";
+      if (typeof col.def !== "string") col.def = "";
     }
   }
   for (const r of d.relations) {
@@ -2408,6 +2446,23 @@ function dzIxName(tbl, ix) {
 }
 
 /** Saca una columna de los indices de su tabla. Al borrarla. */
+/** Las comprobaciones de la tabla, siempre una lista. */
+function tblChecks(tbl) {
+  if (!Array.isArray(tbl.checks)) tbl.checks = [];
+  return tbl.checks;
+}
+
+/** El nombre con el que sale la comprobacion: el que se haya escrito, y si no
+ *  uno por su sitio en la tabla.
+ *
+ *  Sale nombrada SIEMPRE, igual que los indices: una restriccion sin nombre la
+ *  bautiza el motor con uno distinto en cada base, y entonces no hay forma de
+ *  soltarla desde un script. El numero va por posicion y no por contenido
+ *  porque la condicion se reescribe y el nombre no deberia cambiar con ella. */
+function dzChkName(tbl, k, i) {
+  return String(k.name || "").trim() || `ck_${tbl.name}_${i + 1}`;
+}
+
 function dropColFromIndexes(tbl, nombre) {
   if (!Array.isArray(tbl.indexes)) return;
   for (const ix of tbl.indexes) ix.cols = ix.cols.filter((n) => n !== nombre);
@@ -2428,6 +2483,60 @@ function renameColInIndexes(tbl, antes, ahora) {
  *  principio y no el conjunto: un indice por (b, a) NO sirve. */
 function empiezaPor(lista, cuales) {
   return cuales.length > 0 && lista.length >= cuales.length && cuales.every((n, i) => lista[i] === n);
+}
+
+/** Las filas de comprobaciones del editor de la tabla.
+ *
+ *  Una sola lista, de la TABLA y no de la columna, porque en SQL una
+ *  comprobacion es una restriccion de la tabla aunque se escriba pegada a una
+ *  columna: `alta <= baja` nombra dos y no es de ninguna de las dos. Tenerla
+ *  tambien por columna seria el mismo concepto en dos sitios, y entonces habria
+ *  que explicar en cual de los dos mirar. */
+function buildCheckRows(tbl, pintar) {
+  const caja = document.createElement("div");
+  caja.className = "dz-chk-list";
+  const checks = tblChecks(tbl);
+  if (!checks.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = t("dz.chkNone");
+    caja.appendChild(p);
+    return caja;
+  }
+  checks.forEach((k, i) => {
+    const fila = document.createElement("div");
+    fila.className = "dz-chk-row";
+
+    const nom = document.createElement("input");
+    nom.type = "text";
+    nom.className = "dz-chk-nm";
+    nom.value = k.name;
+    // El marcador enseña el nombre que saldria solo, como en los indices.
+    nom.placeholder = dzChkName(tbl, k, i);
+    nom.addEventListener("input", () => { k.name = nom.value; saveDesign(); renderCanvasKeepingEditor(); });
+
+    const exp = document.createElement("input");
+    exp.type = "text";
+    exp.className = "dz-chk-ex";
+    exp.value = k.expr;
+    exp.placeholder = t("dz.chkExpr");
+    exp.addEventListener("input", () => { k.expr = exp.value; saveDesign(); renderCanvasKeepingEditor(); });
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "dz-icon-btn dz-chk-del";
+    del.textContent = "\u2715";
+    del.title = t("dz.chkDel");
+    del.addEventListener("click", () => {
+      tbl.checks = tbl.checks.filter((y) => y !== k);
+      saveDesign();
+      pintar();
+    });
+
+    fila.append(nom, exp, del);
+    caja.appendChild(fila);
+  });
+  return caja;
 }
 
 /** Las filas de indices del editor de la tabla. */
@@ -3470,11 +3579,15 @@ function applyDomains() {
       if (!c.domain) continue;
       const d = dzDomain(c.domain);
       if (!d) { c.domain = ""; cambio = true; continue; }
-      if (c.type !== d.type || c.a !== d.a || c.b !== d.b || c.auto !== d.auto) {
+      if (c.type !== d.type || c.a !== d.a || c.b !== d.b || c.auto !== d.auto || c.def !== (d.def || "")) {
         c.type = d.type;
         c.a = d.a;
         c.b = d.b;
         c.auto = d.auto;
+        // El valor por defecto viaja con el tipo: un dominio «Dinero» que es
+        // `decimal(18,2)` y empieza en 0 lo es entero, y partirlo obligaria a
+        // repetir el 0 en cada columna que lo use.
+        c.def = d.def || "";
         cambio = true;
       }
     }
@@ -3491,7 +3604,9 @@ function dzDomainUses(nombre) {
 
 /** El dominio como se lee de un vistazo: `Codigo · varchar(500)`. */
 function dzDomainLabel(d) {
-  const tipo = fullType(d) + (d.auto && dz ? " " + dzAutoLabel(d.auto) : "");
+  const tipo = fullType(d)
+    + (d.auto && dz ? " " + dzAutoLabel(d.auto) : "")
+    + (!d.auto && String(d.def || "").trim() ? " DEFAULT " + String(d.def).trim() : "");
   return tipo ? `${d.name} \u00b7 ${tipo}` : d.name;
 }
 
@@ -3817,6 +3932,46 @@ function buildAutoCell(col) {
   return wrap;
 }
 
+/** El valor por defecto de la columna: lo que el motor escribe cuando la fila
+ *  llega sin ese dato.
+ *
+ *  Se escribe TAL CUAL va al SQL —`0`, `'A'`, `GETDATE()`—, como el tipo libre.
+ *  Traducirlo seria inventar un dialecto propio: la funcion que da la fecha de
+ *  hoy se llama distinto en los cuatro motores y no hay forma de adivinar cual
+ *  se queria. Lo que si se mira es que el valor tenga UN solo dueño, y por eso
+ *  hay dos casos en los que la casilla no se deja escribir: una columna con
+ *  generador —el contador y el uuid ponen ellos el valor— y una con dominio,
+ *  donde el valor por defecto es del dominio y lo siguen todas sus columnas,
+ *  igual que el tipo. En los dos la casilla enseña lo que va a salir, porque
+ *  vaciarla del todo se leeria como que no sale nada. */
+function buildDefaultCell(col) {
+  const wrap = document.createElement("span");
+  wrap.className = "dz-def";
+  const inp = document.createElement("input");
+  inp.type = "text";
+
+  if (col.domain) {
+    const d = dzDomain(col.domain);
+    inp.value = d ? d.def || "" : "";
+    inp.readOnly = true;
+    inp.title = t("dz.defDomain");
+  } else if (col.auto) {
+    inp.value = "";
+    inp.readOnly = true;
+    inp.placeholder = dz ? dzAutoClause(col.auto) : "";
+    inp.title = t("dz.defAuto");
+  } else {
+    inp.value = col.def || "";
+    inp.placeholder = t("dz.defEg");
+    inp.title = t("dz.defHint");
+    // Sin rehacer las filas: escribir aqui no cambia que controles tiene nadie,
+    // y rehacerlas le quitaria el foco a la casilla en cada tecla.
+    inp.addEventListener("input", () => { col.def = inp.value; saveDesign(); renderCanvasKeepingEditor(); });
+  }
+  wrap.appendChild(inp);
+  return wrap;
+}
+
 /** Renombrar una columna se lleva consigo las relaciones que la nombran.
  *
  *  Una relación guarda el NOMBRE de la columna, así que sin esto renombrar
@@ -3986,6 +4141,7 @@ function buildColRow(tbl, col, idx) {
     name,
     buildTypeCell(col),
     buildAutoCell(col),
+    buildDefaultCell(col),
     flagLabel("PK", col.pk, (v) => withPkSync(tbl, () => { col.pk = v; })),
     flagLabel("NN", col.nn, (v) => { col.nn = v; saveDesign(); renderCanvasKeepingEditor(); }),
     subir,
@@ -4254,8 +4410,10 @@ function openTableEditor(tbl) {
   lblNombre.append(spNombre, inNombre);
   arriba.appendChild(lblNombre);
 
-  if (dz?.supports_schemas && !dzLogical()) {
+  let lblEsquema = null;
+  if (dz?.supports_schemas) {
     const lblEsq = document.createElement("label");
+    lblEsquema = lblEsq;
     const spEsq = document.createElement("span");
     spEsq.textContent = t("dz.schema");
     const selEsq = document.createElement("select");
@@ -4333,7 +4491,7 @@ function openTableEditor(tbl) {
     th.replaceChildren();
     const cabeceras = dzLogical()
       ? [t("dz.logicalCol"), "PK", "NN"]
-      : [t("dz.colName"), t("dz.colType"), t("dz.thAuto"), "PK", "NN"];
+      : [t("dz.colName"), t("dz.colType"), t("dz.thAuto"), t("dz.thDefault"), "PK", "NN"];
     for (const txt of cabeceras) {
       const sp = document.createElement("span");
       sp.textContent = txt;
@@ -4349,6 +4507,12 @@ function openTableEditor(tbl) {
   ixCaja.className = "dz-ix-box";
   ixCaja.hidden = dzLogical();
 
+  // Las comprobaciones, debajo de los indices y en el mismo dialogo, por lo
+  // mismo: son fisicas y se escriben mirando las columnas que tienen al lado.
+  const chkCaja = document.createElement("div");
+  chkCaja.className = "dz-ix-box";
+  chkCaja.hidden = dzLogical();
+
   const pintar = () => {
     pintarCabecera();
     ul.replaceChildren();
@@ -4362,6 +4526,7 @@ function openTableEditor(tbl) {
     spNombre.textContent = dzLogical() ? t("dz.logicalName") : t("dz.tableName");
     inNombre.value = dzLogical() ? tbl.logical : tbl.name;
     inNombre.placeholder = dzLogical() ? tbl.name : "";
+    if (lblEsquema) lblEsquema.hidden = dzLogical();
     ixCaja.hidden = dzLogical();
     ixCaja.replaceChildren();
     const tt = document.createElement("div");
@@ -4383,6 +4548,26 @@ function openTableEditor(tbl) {
     });
     tt.append(sp, mas);
     ixCaja.append(tt, buildIndexRows(tbl, pintar));
+
+    chkCaja.hidden = dzLogical();
+    chkCaja.replaceChildren();
+    const ct = document.createElement("div");
+    ct.className = "dz-ix-tt";
+    const csp = document.createElement("span");
+    csp.textContent = t("dz.checks");
+    const cmas = document.createElement("button");
+    cmas.type = "button";
+    cmas.className = "btn ghost";
+    cmas.textContent = t("dz.chkAdd");
+    // Nace vacia: la condicion no se puede adivinar, y una inventada habria que
+    // borrarla antes de escribir la de verdad.
+    cmas.addEventListener("click", () => {
+      tblChecks(tbl).push({ name: "", expr: "" });
+      saveDesign();
+      pintar();
+    });
+    ct.append(csp, cmas);
+    chkCaja.append(ct, buildCheckRows(tbl, pintar));
   };
   pintar();
 
@@ -4397,6 +4582,7 @@ function openTableEditor(tbl) {
   });
   body.appendChild(addCol);
   body.appendChild(ixCaja);
+  body.appendChild(chkCaja);
   caja.appendChild(body);
 
   const foot = document.createElement("div");
@@ -4462,7 +4648,7 @@ function startResize(e, card, tbl) {
 /** Una columna nueva, con el tipo de texto más corriente del motor. */
 function newColumn(name) {
   const texto = dz ? dzFind("varchar") || dzFind("TEXT") || dz.types[0] : null;
-  const col = { name: name || "columna", type: texto ? texto.name : "TEXT", a: "", b: "", pk: false, nn: false, auto: "" };
+  const col = { name: name || "columna", type: texto ? texto.name : "TEXT", a: "", b: "", pk: false, nn: false, auto: "", def: "" };
   if (texto && texto.args.kind === "length") col.a = String(texto.args.default || "");
   return col;
 }
@@ -4478,10 +4664,10 @@ function newPkColumn() {
   if (dz && dz.uuid_default) {
     const ty = (dz.uuid_types || []).map((n) => dzFind(n)).find(Boolean);
     if (ty && /^(uuid|uniqueidentifier)$/i.test(ty.name)) {
-      return { name: "id", type: ty.name, a: "", b: "", pk: true, nn: true, auto: "uuid" };
+      return { name: "id", type: ty.name, a: "", b: "", pk: true, nn: true, auto: "uuid", def: "" };
     }
   }
-  return { name: "id", type: dzIntType(), a: "", b: "", pk: true, nn: true, auto: dz ? "identity" : "" };
+  return { name: "id", type: dzIntType(), a: "", b: "", pk: true, nn: true, auto: dz ? "identity" : "", def: "" };
 }
 
 /** El entero del motor: `int` en SQL Server y MySQL, `integer` en PostgreSQL,
@@ -4792,7 +4978,7 @@ function openDomainEditor(dom) {
   const nuevo = !dom;
   // Se trabaja sobre una copia: si se cancela, el modelo no se ha enterado.
   const d = nuevo
-    ? { name: "", type: dz ? (dzFind("varchar") || dz.types[0] || {}).name || "" : "", a: "", b: "", auto: "" }
+    ? { name: "", type: dz ? (dzFind("varchar") || dz.types[0] || {}).name || "" : "", a: "", b: "", auto: "", def: "" }
     : { ...dom };
 
   const back = document.createElement("div");
@@ -4837,7 +5023,14 @@ function openDomainEditor(dom) {
     fila.append(buildTypeCell(d), buildAutoCell(d));
     lblTipo.append(spTipo, fila);
 
-    body.append(lbl, lblTipo, aviso);
+    // El valor por defecto en su propia linea y no al lado del tipo: la caja del
+    // dominio es estrecha y ahi dentro ya van el desplegable y la longitud.
+    const lblDef = document.createElement("label");
+    const spDef = document.createElement("span");
+    spDef.textContent = t("dz.thDefault");
+    lblDef.append(spDef, buildDefaultCell(d));
+
+    body.append(lbl, lblTipo, lblDef, aviso);
     if (foco && inNombre) { inNombre.focus(); inNombre.setSelectionRange(pos, pos); }
   };
   pintar();
@@ -5411,6 +5604,27 @@ function validateDesign() {
       if (pk.length && mismoConjunto(ix.cols, pk)) avi("dz.vIxPk", { x: nIx });
     }
 
+    // ── Las comprobaciones de la tabla ──
+    const nombresChk = new Set();
+    tblChecks(tbl).forEach((k, i) => {
+      const nChk = dzChkName(tbl, k, i);
+      const expr = String(k.expr || "").trim();
+      // Aviso y no error: una comprobacion vacia no llega al script, asi que el
+      // motor no la ve. Lo que pasa es que la fila esta ahi sin hacer nada, y
+      // eso se dice en pantalla, no en la cabecera del SQL.
+      if (!expr) { avi("dz.vChkEmpty", { x: nChk }); return; }
+      const kk = nChk.toLowerCase();
+      if (nombresChk.has(kk)) err("dz.vChkDup", { x: nChk });
+      nombresChk.add(kk);
+      // La condicion no se interpreta —es de cada motor— pero si se mira que
+      // nombre AL MENOS una columna de su tabla: una que no nombra ninguna es
+      // casi siempre un nombre mal escrito, y el motor la rechaza al crearla.
+      const palabras = new Set(expr.toLowerCase().match(/[a-z_][a-z0-9_]*/g) || []);
+      if (!tbl.columns.some((c) => palabras.has(String(c.name || "").toLowerCase()))) {
+        avi("dz.vChkCol", { x: nChk });
+      }
+    });
+
     const vistas = new Set();
     for (const col of tbl.columns) {
       // En fisico la columna se nombra como la nombra el motor:
@@ -5444,6 +5658,22 @@ function validateDesign() {
         errC("dz.vTypeTooNew", { x: ty.name, r: ty.since.label, v: target.label });
       }
 
+      // El valor por defecto. La expresion no se interpreta, pero dos cosas se
+      // ven sin interpretarla: que el valor no tenga dos dueños —esto solo pasa
+      // con un XML de fuera, porque en pantalla la casilla no se deja escribir—
+      // y el descuido clasico, el texto sin comillas. `DEFAULT A` en una columna
+      // de texto no guarda la letra A: el motor busca una columna llamada A y
+      // falla, o peor, la encuentra.
+      const porDefecto = String(col.def || "").trim();
+      if (porDefecto && col.auto) aviC("dz.vDefAuto", {});
+      if (
+        porDefecto && !col.auto && ty.category === "text" &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(porDefecto) &&
+        !/^(null|true|false|current_timestamp|current_date|current_time|current_user|user)$/i.test(porDefecto)
+      ) {
+        aviC("dz.vDefQuote", { x: porDefecto });
+      }
+
       const a = String(col.a ?? "").trim();
       const b = String(col.b ?? "").trim();
       const args = ty.args || { kind: "plain" };
@@ -5473,6 +5703,18 @@ function validateDesign() {
           errC("dz.vScale", { b: b || String(e), a: String(p) });
         }
       }
+    }
+  }
+
+  // MySQL acepta las comprobaciones desde siempre y solo las HACE CUMPLIR desde
+  // 8.0.16 (MariaDB desde 10.2.1): antes las guardaba sin aplicarlas, que es
+  // peor que no tenerlas, porque el modelo dice una cosa y la base hace otra. Se
+  // avisa UNA vez por modelo y no por tabla: es una propiedad del motor, y
+  // repetida en quince tablas dejaria de leerse.
+  if (design.dialect === "mysql") {
+    const conChk = design.tables.find((tbl) => tblChecks(tbl).some((k) => String(k.expr || "").trim()));
+    if (conChk) {
+      di("aviso", "table", conChk.id, () => openTableEditor(conChk), "dz.vChkMy", { t: tblLabel(conChk) });
     }
   }
 
@@ -5798,6 +6040,14 @@ function designToSql(dialect) {
     const sqliteInline = dialect === "sqlite" && pkCols.length === 1 && pkCols[0].auto === "identity";
     const lines = tbl.columns.map((c) => colDdl(dialect, c, q, sqliteInline && c === pkCols[0]));
     if (pkCols.length && !sqliteInline) lines.push(`    PRIMARY KEY (${pkCols.map((c) => q(c.name)).join(", ")})`);
+    // Las comprobaciones detras de la primaria y delante de las foraneas, que
+    // es el orden en que se leen: primero quien es la fila, luego que valores
+    // admite y al final a quien apunta. Se escriben igual en los cuatro
+    // motores, asi que no hay nada que ramificar.
+    tblChecks(tbl).forEach((k, i) => {
+      const expr = String(k.expr || "").trim();
+      if (expr) lines.push(`    CONSTRAINT ${q(dzChkName(tbl, k, i))} CHECK (${expr})`);
+    });
     // SQLite no sabe agregar una foránea con ALTER TABLE: va dentro.
     if (dialect === "sqlite") {
       for (const r of design.relations.filter((x) => x.fromTable === tbl.id)) {
@@ -5842,7 +6092,15 @@ function designToSql(dialect) {
 function colDdl(dialect, c, q, pkInline) {
   const tipo = fullType(c) || "TEXT";
   const contador = c.auto === "identity" && dz ? dz.identity_suffix : "";
-  const porDefecto = c.auto === "uuid" && dz && dz.uuid_default ? "DEFAULT " + dz.uuid_default : "";
+  // El valor por defecto sale de UN solo sitio: el generador de uuid lo trae
+  // puesto, y si no hay generador vale el que se haya escrito a mano. Nunca los
+  // dos, porque un generador ya decide el valor y el motor rechazaria las dos
+  // clausulas juntas en la misma columna.
+  const escrito = String(c.def || "").trim();
+  const porDefecto =
+    c.auto === "uuid" && dz && dz.uuid_default ? "DEFAULT " + dz.uuid_default
+    : !c.auto && escrito ? "DEFAULT " + escrito
+    : "";
   // Ni una columna de la clave primaria ni un contador pueden admitir nulos:
   // el motor rechazaría el CREATE TABLE.
   const nulo = c.pk || c.nn || c.auto === "identity" ? "NOT NULL" : "NULL";
@@ -5861,6 +6119,47 @@ function fkActions(r) {
   if (r.onDelete) s += ` ON DELETE ${r.onDelete}`;
   if (r.onUpdate) s += ` ON UPDATE ${r.onUpdate}`;
   return s;
+}
+
+/** El valor por defecto como lo escribe Prisma.
+ *
+ *  Prisma no admite una expresion de SQL cualquiera, y ademas el literal TIENE
+ *  QUE CUADRAR con el tipo que Prisma le da a la columna: `DEFAULT 1` en un
+ *  `bit` es correcto en SQL Server y `@default(1)` en un `Boolean` no compila.
+ *  Asi que el literal se lee mirando el tipo de destino y no solo como esta
+ *  escrito. Lo que no es un literal va por `dbgenerated`, que se lo pasa al
+ *  motor tal cual: `GETDATE()` no tiene equivalente y fingir que si lo tiene
+ *  daria un schema que no corre.
+ *
+ *  Un texto SIN comillas no se entrecomilla aqui. En SQL `DEFAULT pendiente` no
+ *  guarda la palabra: el motor busca una columna con ese nombre. Entrecomillarlo
+ *  arreglaria el descuido solo en Prisma, y entonces los dos exportadores
+ *  contarian cosas distintas del mismo modelo. El aviso ya lo señala.
+ *
+ *  `NULL` no se escribe: en Prisma eso es el tipo opcional, no un valor. */
+function prismaDefault(c) {
+  const v = String(c.def || "").trim();
+  if (!v || /^null$/i.test(v)) return "";
+  const alMotor = `dbgenerated("${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}")`;
+  const comillas = /^'([^']|'')*'$/.test(v);
+  const literal = comillas ? v.slice(1, -1).replace(/''/g, "'") : v;
+  const tipo = prismaType(c.type);
+
+  if (tipo === "Boolean") {
+    if (/^(1|true)$/i.test(literal)) return "true";
+    if (/^(0|false)$/i.test(literal)) return "false";
+    return alMotor;
+  }
+  if (tipo === "String") return comillas ? JSON.stringify(literal) : alMotor;
+  if (tipo === "Int" || tipo === "BigInt" || tipo === "Float") {
+    return /^-?\d+(\.\d+)?$/.test(literal) ? literal : alMotor;
+  }
+  // La fecha de ahora SI tiene equivalente, pero solo la local: `now()` de
+  // Prisma es la hora de la base, asi que las formas en UTC —SYSUTCDATETIME,
+  // GETUTCDATE— se quedan en `dbgenerated` en vez de cambiarles el huso por el
+  // camino.
+  if (tipo === "DateTime" && /^(getdate\(\)|now\(\)|current_timestamp)$/i.test(v)) return "now()";
+  return alMotor;
 }
 
 function prismaType(sqlType) {
@@ -5894,6 +6193,10 @@ function designToPrisma() {
       if (c.pk && pkCols.length === 1) line += " @id";
       if (c.auto === "identity") line += " @default(autoincrement())";
       else if (c.auto === "uuid") line += " @default(uuid())";
+      else {
+        const porDefecto = prismaDefault(c);
+        if (porDefecto) line += ` @default(${porDefecto})`;
+      }
       out += line + "\n";
     }
     for (const r of relFrom[tbl.id] || []) {
@@ -5905,6 +6208,13 @@ function designToPrisma() {
       if (ft) out += `  ${(ft.name || "rel").toLowerCase()}s ${pascal(ft.name)}[]\n`;
     }
     if (pkCols.length > 1) out += `  @@id([${pkCols.join(", ")}])\n`;
+    // Prisma no modela las comprobaciones. Se escriben como comentario para que
+    // no desaparezcan en silencio: quien lea el schema sabe que la regla existe
+    // y que tiene que ponerla el, en vez de descubrirlo con los datos ya malos.
+    for (const k of tblChecks(tbl)) {
+      const expr = String(k.expr || "").trim();
+      if (expr) out += `  // CHECK (${expr})\n`;
+    }
     for (const ix of tblIndexes(tbl)) {
       if (!ix.cols.length) continue;
       out += `  ${ix.unique ? "@@unique" : "@@index"}([${ix.cols.join(", ")}])\n`;
@@ -6099,7 +6409,7 @@ function designToXml() {
   if ((design.domains || []).length) {
     out += "  <domains>\n";
     for (const d of design.domains) {
-      out += `    <domain${at("name", d.name)}${at("type", fullType(d))}${at("auto", d.auto)} />\n`;
+      out += `    <domain${at("name", d.name)}${at("type", fullType(d))}${at("auto", d.auto)}${at("default", d.def)} />\n`;
     }
     out += "  </domains>\n";
   }
@@ -6108,13 +6418,19 @@ function designToXml() {
   for (const tbl of design.tables) {
     out += `    <table${at("name", tbl.name)}${at("logical", tbl.logical)}${at("schema", tbl.schema)}${at("color", tbl.color)}${at("x", tbl.x)}${at("y", tbl.y)}${at("w", tbl.w)}${at("h", tbl.h)}>\n`;
     for (const c of tbl.columns) {
-      out += `      <column${at("name", c.name)}${at("logical", c.logical)}${at("domain", c.domain)}${at("type", fullType(c))}${at("auto", c.auto)}${c.pk ? ' pk="true"' : ""}${c.nn ? ' nn="true"' : ""} />\n`;
+      out += `      <column${at("name", c.name)}${at("logical", c.logical)}${at("domain", c.domain)}${at("type", fullType(c))}${at("auto", c.auto)}${at("default", c.def)}${c.pk ? ' pk="true"' : ""}${c.nn ? ' nn="true"' : ""} />\n`;
     }
     for (const ix of tblIndexes(tbl)) {
       if (!ix.cols.length) continue;
       // Las columnas en un atributo y separadas por comas: el orden es lo unico
       // que hay que conservar y asi se lee de un vistazo cual manda.
       out += `      <index${at("name", ix.name)}${ix.unique ? ' unique="true"' : ""}${at("columns", ix.cols.join(","))} />\n`;
+    }
+    for (const k of tblChecks(tbl)) {
+      // Sin condicion no hay comprobacion: la fila a medio escribir se queda en
+      // la pantalla, no en el archivo.
+      if (!String(k.expr || "").trim()) continue;
+      out += `      <check${at("name", k.name)}${at("expr", k.expr)} />\n`;
     }
     out += "    </table>\n";
   }
@@ -6212,7 +6528,11 @@ function xmlToDesign(texto) {
     const nombre = de.getAttribute("name") || "";
     if (!nombre) continue;
     const p = splitType(de.getAttribute("type") || "");
-    d.domains.push({ name: nombre, type: p.type, a: p.a, b: p.b, auto: de.getAttribute("auto") || "" });
+    d.domains.push({
+      name: nombre, type: p.type, a: p.a, b: p.b,
+      auto: de.getAttribute("auto") || "",
+      def: de.getAttribute("default") || "",
+    });
   }
 
   for (const te of root.querySelectorAll("tables > table")) {
@@ -6228,6 +6548,7 @@ function xmlToDesign(texto) {
       h: Number(te.getAttribute("h")) || 0,
       columns: [],
       indexes: [],
+      checks: [],
     };
     for (const ce of te.querySelectorAll("column")) {
       const p = splitType(ce.getAttribute("type") || "");
@@ -6239,6 +6560,7 @@ function xmlToDesign(texto) {
         a: p.a,
         b: p.b,
         auto: ce.getAttribute("auto") || "",
+        def: ce.getAttribute("default") || "",
         pk: ce.getAttribute("pk") === "true",
         nn: ce.getAttribute("nn") === "true",
       });
@@ -6251,6 +6573,11 @@ function xmlToDesign(texto) {
         unique: ie.getAttribute("unique") === "true",
         cols,
       });
+    }
+    for (const ke of te.querySelectorAll("check")) {
+      const expr = ke.getAttribute("expr") || "";
+      if (!expr.trim()) continue;
+      tbl.checks.push({ name: ke.getAttribute("name") || "", expr });
     }
     d.tables.push(tbl);
     porNombre.set(tblKey(tbl), tbl.id);

@@ -660,6 +660,21 @@ body.dz-full #design-output {
   border-radius: 8px; padding: 6px 8px;
 }
 .dz-ix-nm { flex: 0 1 200px; min-width: 120px; }
+
+/* Las comprobaciones: nombre corto y condicion larga. En rejilla y no en flex
+   porque la condicion tiene que llevarse TODO el ancho que sobre —`estado IN
+   ('A','B','C')` no cabe en una caja de 200px— y con flex cada fila salia de un
+   largo segun lo escrito. */
+.dz-chk-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.dz-chk-list > .empty { margin: 4px 0; font-size: 12px; }
+.dz-chk-row {
+  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 3fr) 26px;
+  gap: 8px; align-items: center;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px;
+}
+.dz-chk-row > input { width: 100%; min-width: 0; }
+.dz-chk-ex { font-family: var(--mono, ui-monospace, monospace); }
 /* `.dz-flag` solo esta vestido dentro de `.dz-col`, y aqui manda el
    `.dz-modal-body label` del dialogo: columna, y la casilla al 100% de ancho.
    Con eso «unico» caia debajo y la fila media el doble por una palabra de seis
@@ -913,6 +928,7 @@ body.dz-full #design-output {
     minmax(110px, 1.5fr)   /* nombre */
     minmax(250px, 2.2fr)   /* tipo, con sus propias pistas dentro */
     minmax(96px, 1fr)      /* valor automático */
+    minmax(96px, 1fr)      /* por defecto */
     40px 40px              /* PK  NN */
     26px 26px 26px;        /* subir  bajar  quitar */
   gap: 6px; align-items: center;
@@ -922,7 +938,7 @@ body.dz-full #design-output {
   text-transform: uppercase; letter-spacing: 0.05em;
   border-bottom: 1px solid var(--border);
 }
-.dz-ed-th > :nth-child(4), .dz-ed-th > :nth-child(5) { text-align: center; }
+.dz-ed-th > :nth-child(5), .dz-ed-th > :nth-child(6) { text-align: center; }
 /* En una rejilla las propiedades flex no pintan nada: el ancho lo manda la
    pista, así que los controles la llenan y se les quita el mínimo que tenían. */
 /* En lógico no hay tipo ni generador: son cosas del motor. Se ocultan y la
@@ -932,6 +948,7 @@ body.dz-full #design-output {
   grid-template-columns: minmax(160px, 1fr) 40px 40px 26px 26px 26px;
 }
 .dz-ed-cols.logica .dz-col > .dz-type,
+.dz-ed-cols.logica .dz-col > .dz-def,
 .dz-ed-cols.logica .dz-col > .dz-auto { display: none; }
 
 .dz-ed-cols .dz-col input[type="text"],
@@ -954,6 +971,13 @@ body.dz-full #design-output {
 .dz-ed-cols .dz-type > :nth-child(5) { grid-column: 4; }
 .dz-ed-cols .dz-type > :nth-child(6) { grid-column: 5; }
 .dz-ed-cols .dz-auto { min-width: 0; }
+/* La casilla del valor por defecto vale igual en la rejilla del editor que en la
+   linea suelta del dominio, asi que se viste una vez y no por sitio. De solo
+   lectura se apaga: lo que enseña es de quien manda —el generador o el
+   dominio—, no algo que ahi se pueda cambiar. */
+.dz-def { display: block; min-width: 0; }
+.dz-def > input { width: 100%; min-width: 0; }
+.dz-def > input[readonly] { opacity: 0.55; cursor: default; }
 .dz-ed-cols .dz-auto > select { width: 100%; max-width: none; }
 .dz-ed-cols .dz-col { background: var(--surface-2); border-radius: 7px; padding: 4px 6px; }
 .dz-ed-cols .dz-icon-btn:disabled { opacity: 0.3; cursor: default; }

@@ -121,6 +121,53 @@ _Última actualización: noviembre 2026._
 - **Borrar una columna la saca de las relaciones.** Antes la relación seguía nombrándola:
   la marca `(FK)` se perdía y el script salía con una foránea sobre un nombre inventado.
   La relación que se queda sin ningún par se va con ellos.
+- **Valores por defecto y comprobaciones.** Una tabla sin ellos es la mitad de una tabla:
+  el tipo dice qué cabe en la columna y el `DEFAULT` y el `CHECK` dicen qué vale de verdad,
+  que es donde se queda un diseñador que solo sabe de tipos y claves.
+  - El **valor por defecto** es una pista más de la rejilla del editor, entre el generador
+    y `PK`. Se escribe **tal cual va al SQL** —`0`, `'A'`, `GETDATE()`—, como el tipo libre:
+    la función que da la fecha de hoy se llama distinto en los cuatro motores y traducirla
+    sería inventar un dialecto propio que no conoce nadie. Lo que sí se vigila es que el
+    valor tenga **un solo dueño**, así que la casilla no se deja escribir en dos casos y en
+    los dos enseña lo que va a salir: con **generador** —el contador y el uuid ponen ellos
+    el valor— y con **dominio**, porque el valor por defecto viaja con el tipo. Un dominio
+    `Dinero` que es `decimal(18,2)` y empieza en 0 lo es entero, y partirlo obligaría a
+    repetir el 0 en cada columna que lo use; se cambia en el dominio y lo siguen todas, por
+    el mismo camino que ya seguían el tipo y el generador.
+  - Las **comprobaciones** van en una lista **de la tabla**, debajo de los índices, y no una
+    por columna: en SQL un `CHECK` es una restricción de la tabla aunque se escriba pegada a
+    una columna, y `alta <= baja` nombra dos y no es de ninguna de las dos. Tenerlo también
+    por columna sería el mismo concepto en dos sitios, y entonces habría que explicar en
+    cuál de los dos mirar. Cada fila es un nombre y una condición; el **nombre no hace
+    falta** —sin él sale `ck_pedido_1`, por su sitio en la tabla y no por lo que diga la
+    condición, que se reescribe— pero sale **siempre nombrada**: una restricción sin nombre
+    la bautiza el motor con uno distinto en cada base, y entonces no hay forma de soltarla
+    desde un script. Salen dentro del `CREATE TABLE`, detrás de la primaria y delante de las
+    foráneas, que es el orden en que se leen: quién es la fila, qué valores admite y a quién
+    apunta.
+  - En **Prisma** el literal tiene que cuadrar con el tipo que Prisma le da a la columna, no
+    con cómo está escrito: `DEFAULT 1` en un `bit` es correcto en SQL Server y `@default(1)`
+    en un `Boolean` no compila, así que sale `@default(true)`. `GETDATE()` pasa a `now()`,
+    pero las formas en **UTC** —`SYSUTCDATETIME()`, `GETUTCDATE()`— se quedan en
+    `dbgenerated`, porque el `now()` de Prisma es la hora de la base y cambiarles el huso por
+    el camino sería mentir. Un texto **sin comillas** tampoco se entrecomilla aquí: en SQL
+    `DEFAULT pendiente` no guarda la palabra —el motor busca una columna con ese nombre—, y
+    arreglarlo solo en Prisma dejaría a los dos exportadores contando cosas distintas del
+    mismo modelo. Para eso está el aviso. Las comprobaciones Prisma no las modela: se
+    escriben como comentario, para que quien lea el schema sepa que la regla existe y que
+    tiene que ponerla él, en vez de descubrirlo con los datos ya malos.
+  - La validación añade cinco cosas: una comprobación con el **nombre repetido** —error, que
+    esa sí la rechaza el motor: dos restricciones no pueden llamarse igual en el mismo
+    esquema—, una **vacía** —aviso y no error, porque una comprobación sin condición no se
+    escribe en el script y el motor no llega a verla: lo que pasa es que la fila está ahí
+    sin hacer nada—, una que **no nombra ninguna columna de su tabla** —la condición no se
+    interpreta, que es de cada motor, pero una que no menciona nada de la tabla es casi
+    siempre un nombre mal escrito—, el valor por defecto **con dos dueños** —solo llega por
+    un XML de fuera, porque en pantalla la casilla no se deja— y el descuido clásico, el
+    **texto sin comillas**. Y una nota del motor, **una vez por modelo y no por tabla**:
+    MySQL hace cumplir las comprobaciones desde 8.0.16 y MariaDB desde 10.2.1, y antes las
+    acepta sin aplicarlas, que es peor que no tenerlas porque el modelo dice una cosa y la
+    base hace otra.
 - **Índices**, que es lo que separa un dibujo de un modelo físico: hasta ahora el diseñador
   sabía poner claves y foráneas y nada más, y un esquema real necesita índices desde la
   primera tabla. Van **debajo de las columnas, en el mismo diálogo** —un índice es una
