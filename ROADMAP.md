@@ -160,6 +160,25 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Deshacer y rehacer (Ctrl+Z, Ctrl+Y).** Hasta ahora un arrastre mal dado o una tabla
+  borrada sin querer no tenian vuelta atras, y eso en un modelador se nota enseguida.
+    - La historia guarda **estados enteros del modelo y no las acciones** que lo cambiaron.
+      Hay sesenta y pico sitios que tocan el modelo; pedirle a cada uno que sepa deshacerse
+      a si mismo serian sesenta y pico oportunidades de olvidarse, y la que se olvidara
+      romperia la pila para todas las demas. En cambio todos pasan por `saveDesign`, asi
+      que la fotografia se hace ahi y no hay nada que recordar al anadir la proxima accion.
+    - **Los cambios seguidos cuentan como uno.** Escribir un nombre guarda una vez por
+      tecla; si no se juntaran, deshacer iria letra a letra, que no es deshacer sino volver
+      a escribir. Se juntan los que se pisan dentro de 600 ms: en cuanto hay una pausa,
+      empieza un paso nuevo.
+    - Lo que se restaura **pasa por `migrateDesign`** como cualquier modelo que entra de
+      fuera: un estado guardado antes de anadir un campo no lo trae, y el resto del
+      programa da por hecho que esta.
+    - El atajo **no suena mientras se escribe en una caja ni con un dialogo abierto**: ahi
+      Ctrl+Z es el de la caja, que es lo que uno espera, y deshacer el modelo por debajo de
+      un dialogo lo dejaria ensenando una tabla que ya no existe.
+    - Comprobado: borrar una tabla se lleva por delante sus dos relaciones, y un solo
+      deshacer devuelve el modelo **identico** al que habia.
 - **Organizar automaticamente.** Un modelo que llega de un XML ajeno, o uno al que se le
   han ido anadiendo tablas, acaba con las cajas donde cayeron. El boton pone las tablas en
   capas con dagre, **los padres arriba**, que es el sentido en que se leen las

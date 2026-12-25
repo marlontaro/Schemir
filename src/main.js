@@ -29,6 +29,11 @@ const I18N = {
     "dz.mNewHint": "Vac\u00eda el lienzo y empieza de cero",
     "dz.mbModel": "Modelo",
     "dz.mbInsert": "Insertar",
+    "dz.mbEdit": "Editar",
+    "dz.mUndo": "Deshacer",
+    "dz.mUndoHint": "Ctrl+Z \u00b7 quita el \u00faltimo cambio",
+    "dz.mRedo": "Rehacer",
+    "dz.mRedoHint": "Ctrl+Y \u00b7 devuelve lo que quitaste",
     "dz.mbView": "Ver",
     "dz.mbDb": "Base de datos",
     "dz.examplesPlain": "Ejemplos",
@@ -424,6 +429,11 @@ const I18N = {
     "dz.mNewHint": "Empties the canvas and starts from scratch",
     "dz.mbModel": "Model",
     "dz.mbInsert": "Insert",
+    "dz.mbEdit": "Edit",
+    "dz.mUndo": "Undo",
+    "dz.mUndoHint": "Ctrl+Z \u00b7 takes back the last change",
+    "dz.mRedo": "Redo",
+    "dz.mRedoHint": "Ctrl+Y \u00b7 puts back what you took back",
     "dz.mbView": "View",
     "dz.mbDb": "Database",
     "dz.examplesPlain": "Examples",
@@ -2429,7 +2439,71 @@ function migrateDesign(d) {
 }
 
 function saveDesign() {
+  dzHistApunta();
   try { localStorage.setItem("schemir.design", JSON.stringify(design)); } catch {}
+}
+
+// ── Deshacer y rehacer ──────────────────────────────────────────────────────
+// La historia guarda ESTADOS enteros del modelo y no las acciones que lo
+// cambiaron. Hay sesenta y pico sitios que tocan el modelo; pedirle a cada uno
+// que sepa deshacerse a si mismo serian sesenta y pico oportunidades de
+// olvidarse, y la que se olvide rompe la pila para todas las demas. En cambio
+// TODOS pasan por `saveDesign`, asi que ahi se hace la fotografia y no hay nada
+// que recordar al anadir la proxima accion.
+const DZ_HIST_MAX = 60;
+// Escribir un nombre guarda una vez POR TECLA. Si los cambios se pisan dentro
+// de este rato, cuentan como un solo paso: deshacer letra a letra no es
+// deshacer, es volver a escribir.
+const DZ_HIST_JUNTA = 600;
+let dzHistAtras = [];
+let dzHistAlante = [];
+let dzHistAhora = JSON.stringify(design);
+let dzHistCuando = 0;
+let dzHistParada = false;
+
+function dzHistApunta() {
+  const ahora = JSON.stringify(design);
+  // Restaurar no es un paso de la historia, o deshacer se desharia a si mismo.
+  if (dzHistParada || dzHistAhora === ahora) { dzHistAhora = ahora; return; }
+  const t0 = Date.now();
+  if (!dzHistAtras.length || t0 - dzHistCuando > DZ_HIST_JUNTA) {
+    dzHistAtras.push(dzHistAhora);
+    if (dzHistAtras.length > DZ_HIST_MAX) dzHistAtras.shift();
+  }
+  dzHistCuando = t0;
+  // Cualquier cambio nuevo deja sin sentido lo que habia por delante.
+  dzHistAlante.length = 0;
+  dzHistAhora = ahora;
+}
+
+function dzHistRestaura(texto) {
+  dzHistParada = true;
+  try {
+    // Pasa por `migrateDesign` como cualquier modelo que entra de fuera: un
+    // estado guardado antes de anadir un campo no lo trae, y el resto del
+    // programa da por hecho que esta.
+    design = migrateDesign(JSON.parse(texto));
+    saveDesign();
+    renderDesigner();
+  } finally {
+    dzHistParada = false;
+  }
+  dzHistAhora = JSON.stringify(design);
+  dzHistCuando = 0;
+}
+
+function dzPuedeDeshacer() { return dzHistAtras.length > 0; }
+function dzPuedeRehacer() { return dzHistAlante.length > 0; }
+
+function dzDeshacer() {
+  if (!dzHistAtras.length) return;
+  dzHistAlante.push(dzHistAhora);
+  dzHistRestaura(dzHistAtras.pop());
+}
+function dzRehacer() {
+  if (!dzHistAlante.length) return;
+  dzHistAtras.push(dzHistAhora);
+  dzHistRestaura(dzHistAlante.pop());
 }
 function dzTableById(id) { return design.tables.find((x) => x.id === id); }
 
@@ -6522,6 +6596,24 @@ document.addEventListener("keydown", (e) => {
   dzSetTool("select");
 });
 
+// Ctrl+Z y Ctrl+Y. No se escucha mientras se escribe en una caja ni con un
+// dialogo abierto: ahi Ctrl+Z es el de la caja, que es lo que uno espera, y
+// deshacer el modelo entero por debajo de un dialogo abierto lo dejaria
+// enseniando una tabla que ya no existe.
+document.addEventListener("keydown", (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  const k = e.key.toLowerCase();
+  if (k !== "z" && k !== "y") return;
+  const d = document.getElementById("designer");
+  if (!d || d.hidden) return;
+  if (document.querySelector(".dz-modal-back")) return;
+  const foco = document.activeElement;
+  if (foco && (foco.tagName === "INPUT" || foco.tagName === "TEXTAREA" || foco.isContentEditable)) return;
+  e.preventDefault();
+  if (k === "y" || (k === "z" && e.shiftKey)) dzRehacer();
+  else dzDeshacer();
+});
+
 document.getElementById("rel-add").addEventListener("click", async () => {
   if (design.tables.length < 1) return;
   const hija = design.tables[0];
@@ -7138,6 +7230,10 @@ dzMenuBar(document.getElementById("dz-menubar"), [
       { label: t("dz.mNaming"), run: openNamingEditor },
     ];
   } },
+  { clave: "dz.mbEdit", items: () => [
+    { label: t("dz.mUndo"), hint: t("dz.mUndoHint"), off: !dzPuedeDeshacer(), run: dzDeshacer },
+    { label: t("dz.mRedo"), hint: t("dz.mRedoHint"), off: !dzPuedeRehacer(), run: dzRehacer },
+  ] },
   { clave: "dz.mbInsert", items: () => [
     { label: t("dz.tipTable"), run: nuevaTabla },
     { label: t("dz.tipSchema"), off: !dz?.supports_schemas, run: nuevoEsquema },
