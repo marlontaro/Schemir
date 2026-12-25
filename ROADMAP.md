@@ -151,6 +151,11 @@ _Última actualización: noviembre 2026._
       `char(36)` con `(UUID())`. **SQLite no tiene tipo uuid ni generador**, asi que ahi la
       clave es texto y el valor lo pone quien inserta: es lo que se hace de verdad, y
       fingir un contador habria sido mentirle al modelo.
+    - **Ni una clave es un entero**, tampoco dentro de una compuesta. La linea del pedido
+      tiene `(order_id, line_id)`, las dos uuid, y el **numero de linea sobrevive como lo
+      que siempre fue**: una columna normal que ORDENA y no identifica, con su indice unico
+      por pedido para que no se repita. Un «numero de linea» que fuese un uuid no seria un
+      numero de linea, y quitarlo habria dejado el pedido sin orden de lectura.
     - La foranea lleva el MISMO tipo que la primaria del padre, pero **no genera nada**: su
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
