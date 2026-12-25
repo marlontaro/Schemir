@@ -104,6 +104,11 @@ const I18N = {
     "dz.ixDel": "Quitar el \u00edndice",
     "dz.ixDelCol": "Quitar la columna del \u00edndice",
     "dz.thDefault": "por defecto",
+    "dz.thNote": "definición",
+    "dz.tableNote": "Definición de la tabla",
+    "dz.noteHint": "Qué es esta tabla y para qué sirve",
+    "dz.noteCol": "Qué guarda esta columna",
+    "dz.vNoteLong": "{x}: la definición pasa de {n} caracteres y MySQL la corta al crear",
     "dz.defEg": "0, 'A', GETDATE()",
     "dz.defHint": "El valor que pone el motor cuando la fila llega sin este dato. Se escribe tal cual va al SQL.",
     "dz.defAuto": "El valor lo pone el generador de la columna.",
@@ -462,6 +467,11 @@ const I18N = {
     "dz.ixDel": "Remove the index",
     "dz.ixDelCol": "Remove the column from the index",
     "dz.thDefault": "default",
+    "dz.thNote": "definition",
+    "dz.tableNote": "Table definition",
+    "dz.noteHint": "What this table is and what it is for",
+    "dz.noteCol": "What this column holds",
+    "dz.vNoteLong": "{x}: the definition is over {n} characters and MySQL truncates it on create",
     "dz.defEg": "0, 'A', GETDATE()",
     "dz.defHint": "The value the engine writes when the row arrives without this field. Written exactly as it goes into the SQL.",
     "dz.defAuto": "The value comes from the column's generator.",
@@ -2305,6 +2315,7 @@ function migrateDesign(d) {
     if (typeof tbl.schema !== "string") tbl.schema = "";
     if (typeof tbl.color !== "string") tbl.color = "";
     if (typeof tbl.logical !== "string") tbl.logical = "";
+    if (typeof tbl.note !== "string") tbl.note = "";
     tbl.columns = tbl.columns || [];
     // Un indice nombra sus columnas, asi que una que ya no esta deja de estar
     // en el indice; el que se queda sin ninguna se va con ellas, igual que una
@@ -2330,6 +2341,7 @@ function migrateDesign(d) {
       if (typeof col.logical !== "string") col.logical = "";
       if (typeof col.domain !== "string") col.domain = "";
       if (typeof col.def !== "string") col.def = "";
+      if (typeof col.note !== "string") col.note = "";
     }
   }
   for (const r of d.relations) {
@@ -2446,6 +2458,18 @@ function dzIxName(tbl, ix) {
 }
 
 /** Saca una columna de los indices de su tabla. Al borrarla. */
+/** Un texto en UNA linea: para meterlo en un comentario de SQL, donde un salto
+ *  de linea se come todo lo que venga detras. */
+function unaLinea(s) {
+  return String(s || "").replace(/\s+/g, " ").trim();
+}
+
+/** Un literal de texto de SQL. La comilla se escapa duplicandola, que es como
+ *  se hace en los cuatro motores. */
+function dzLit(s) {
+  return "'" + String(s ?? "").replace(/'/g, "''") + "'";
+}
+
 /** Las comprobaciones de la tabla, siempre una lista. */
 function tblChecks(tbl) {
   if (!Array.isArray(tbl.checks)) tbl.checks = [];
@@ -3932,6 +3956,27 @@ function buildAutoCell(col) {
   return wrap;
 }
 
+/** La definicion de la columna: qué guarda, en palabras.
+ *
+ *  Una pista mas de la rejilla, y en las DOS vistas. Es lo unico del editor que
+ *  no es ni de negocio ni del motor sino de las dos: en logico explica el
+ *  concepto y en fisico viaja al comentario de la base, que es donde va a
+ *  buscarlo quien abra la tabla dentro de un año sin tener el modelo delante.
+ *  De una linea, porque es una pista de una rejilla y porque un comentario de
+ *  columna de verdad es una frase; la definicion larga, la de parrafo, es la de
+ *  la TABLA y esa tiene su propio recuadro. */
+function buildNoteCell(col) {
+  const wrap = document.createElement("span");
+  wrap.className = "dz-note";
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.value = col.note || "";
+  inp.placeholder = t("dz.noteCol");
+  inp.addEventListener("input", () => { col.note = inp.value; saveDesign(); renderCanvasKeepingEditor(); });
+  wrap.appendChild(inp);
+  return wrap;
+}
+
 /** El valor por defecto de la columna: lo que el motor escribe cuando la fila
  *  llega sin ese dato.
  *
@@ -4142,6 +4187,7 @@ function buildColRow(tbl, col, idx) {
     buildTypeCell(col),
     buildAutoCell(col),
     buildDefaultCell(col),
+    buildNoteCell(col),
     flagLabel("PK", col.pk, (v) => withPkSync(tbl, () => { col.pk = v; })),
     flagLabel("NN", col.nn, (v) => { col.nn = v; saveDesign(); renderCanvasKeepingEditor(); }),
     subir,
@@ -4224,7 +4270,7 @@ function buildCardRow(tbl, col) {
   txt.textContent = dzColLine(tbl, col);
   // El título trae la línea entera por si la caja la recorta: así no hay que
   // abrir el editor para leer un tipo largo.
-  txt.title = txt.textContent;
+  txt.title = unaLinea(col.note) ? txt.textContent + "\n\n" + unaLinea(col.note) : txt.textContent;
 
   li.append(grip, llave, txt);
   return li;
@@ -4245,7 +4291,10 @@ function buildDesignCard(tbl) {
   // la lista se desplaza dentro y la tarjeta deja de comerse el lienzo.
   if (tbl.w) card.style.width = tbl.w + "px";
   if (tbl.h) card.style.height = tbl.h + "px";
-  card.title = t("dz.editHint");
+  // La definicion, en el aviso emergente de la tarjeta: en el lienzo no cabe
+  // escrita, y es justo lo que se quiere saber al pasar por encima de una tabla
+  // que no se conoce.
+  card.title = unaLinea(tbl.note) ? unaLinea(tbl.note) + "\n\n" + t("dz.editHint") : t("dz.editHint");
   if (dzSelEs("table", tbl.id)) card.classList.add("sel");
   // Pulsar la tarjeta la selecciona en el árbol: el lienzo y el árbol son dos
   // vistas de lo mismo y señalar en una tiene que verse en la otra.
@@ -4471,6 +4520,22 @@ function openTableEditor(tbl) {
 
   body.appendChild(arriba);
 
+  // La definicion de la TABLA, en un recuadro de varias lineas y debajo del
+  // nombre: es lo primero que alguien quiere leer de una tabla que no conoce, y
+  // es un parrafo, no una pista de rejilla. Se ve en las dos vistas, porque
+  // explicar que es una tabla no es ni cosa del negocio ni cosa del motor.
+  const lblNota = document.createElement("label");
+  lblNota.className = "dz-note-box";
+  const spNota = document.createElement("span");
+  spNota.textContent = t("dz.tableNote");
+  const taNota = document.createElement("textarea");
+  taNota.rows = 2;
+  taNota.value = tbl.note || "";
+  taNota.placeholder = t("dz.noteHint");
+  taNota.addEventListener("input", () => { tbl.note = taNota.value; saveDesign(); renderCanvasKeepingEditor(); });
+  lblNota.append(spNota, taNota);
+  body.appendChild(lblNota);
+
   // La cabecera de la rejilla. Va fuera de la lista para que no se desplace con
   // ella, y usa la misma plantilla de columnas, que es lo que hace que una fila
   // de `uniqueidentifier` (sin longitud) y una de `varchar(500)` se lean como
@@ -4490,8 +4555,8 @@ function openTableEditor(tbl) {
     ul.className = "dz-cols dz-ed-cols" + (dzLogical() ? " logica" : "");
     th.replaceChildren();
     const cabeceras = dzLogical()
-      ? [t("dz.logicalCol"), "PK", "NN"]
-      : [t("dz.colName"), t("dz.colType"), t("dz.thAuto"), t("dz.thDefault"), "PK", "NN"];
+      ? [t("dz.logicalCol"), t("dz.thNote"), "PK", "NN"]
+      : [t("dz.colName"), t("dz.colType"), t("dz.thAuto"), t("dz.thDefault"), t("dz.thNote"), "PK", "NN"];
     for (const txt of cabeceras) {
       const sp = document.createElement("span");
       sp.textContent = txt;
@@ -4648,7 +4713,7 @@ function startResize(e, card, tbl) {
 /** Una columna nueva, con el tipo de texto más corriente del motor. */
 function newColumn(name) {
   const texto = dz ? dzFind("varchar") || dzFind("TEXT") || dz.types[0] : null;
-  const col = { name: name || "columna", type: texto ? texto.name : "TEXT", a: "", b: "", pk: false, nn: false, auto: "", def: "" };
+  const col = { name: name || "columna", type: texto ? texto.name : "TEXT", a: "", b: "", pk: false, nn: false, auto: "", def: "", note: "" };
   if (texto && texto.args.kind === "length") col.a = String(texto.args.default || "");
   return col;
 }
@@ -5604,6 +5669,13 @@ function validateDesign() {
       if (pk.length && mismoConjunto(ix.cols, pk)) avi("dz.vIxPk", { x: nIx });
     }
 
+    // MySQL guarda la definicion de la tabla en 2048 caracteres y la de la
+    // columna en 1024, y lo que pase de ahi lo CORTA al crear la tabla sin decir
+    // nada. En los otros tres no hay tope que merezca avisar.
+    if (design.dialect === "mysql" && unaLinea(tbl.note).length > 2048) {
+      avi("dz.vNoteLong", { x: tblLabel(tbl), n: 2048 });
+    }
+
     // ── Las comprobaciones de la tabla ──
     const nombresChk = new Set();
     tblChecks(tbl).forEach((k, i) => {
@@ -5664,6 +5736,10 @@ function validateDesign() {
       // y el descuido clasico, el texto sin comillas. `DEFAULT A` en una columna
       // de texto no guarda la letra A: el motor busca una columna llamada A y
       // falla, o peor, la encuentra.
+      if (design.dialect === "mysql" && unaLinea(col.note).length > 1024) {
+        aviC("dz.vNoteLong", { x: q, n: 1024 });
+      }
+
       const porDefecto = String(col.def || "").trim();
       if (porDefecto && col.auto) aviC("dz.vDefAuto", {});
       if (
@@ -6055,7 +6131,16 @@ function designToSql(dialect) {
         if (tt) lines.push(`    CONSTRAINT ${q(r.name || dzRelName(tbl, tt))} FOREIGN KEY (${fkCols(r, "from", q)}) REFERENCES ${qt(tt)} (${fkCols(r, "to", q)})${fkActions(r)}`);
       }
     }
-    out += `CREATE TABLE ${qt(tbl)} (\n${lines.join(",\n")}\n);\n\n`;
+    // Cada motor guarda la definicion en un sitio. MySQL, detras del parentesis
+    // del CREATE TABLE. SQLite no tiene donde guardarla, pero conserva el TEXTO
+    // del CREATE TABLE tal cual en `sqlite_master`, asi que un comentario de SQL
+    // sobrevive ahi: es lo mas parecido a documentar que ese motor permite.
+    // PostgreSQL y SQL Server la quieren en una sentencia aparte, y esas van al
+    // final porque necesitan la tabla ya creada.
+    const nt = unaLinea(tbl.note);
+    const cabeza = nt && dialect === "sqlite" ? `-- ${nt}\n` : "";
+    const cola = nt && dialect === "mysql" ? ` COMMENT=${dzLit(nt)}` : "";
+    out += `${cabeza}CREATE TABLE ${qt(tbl)} (\n${lines.join(",\n")}\n)${cola};\n\n`;
   }
 
   if (dialect !== "sqlite") {
@@ -6080,6 +6165,38 @@ function designToSql(dialect) {
     for (const { tbl, ix } of indices) {
       out += `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${q(dzIxName(tbl, ix))} ON ${qt(tbl)} (${ix.cols.map(q).join(", ")});\n`;
     }
+  }
+
+  // Las definiciones de PostgreSQL y SQL Server, lo ultimo de todo: son
+  // sentencias aparte y necesitan la tabla ya creada. PostgreSQL tiene una
+  // sentencia para esto; SQL Server lo guarda como propiedad extendida, que es
+  // larga de escribir pero es donde la va a buscar SSMS y lo que escribe SSDT.
+  // El texto va entero, con sus saltos de linea: un literal de SQL los admite y
+  // una definicion de tabla es un parrafo.
+  if (dialect === "postgres" || dialect === "sqlserver") {
+    const esq = (tbl) => tblSchema(tbl) || (dz ? dz.default_schema : "");
+    const propiedad = (tbl, texto, col) =>
+      `EXEC sp_addextendedproperty @name = N'MS_Description', @value = N${dzLit(texto)},\n` +
+      `  @level0type = N'SCHEMA', @level0name = N${dzLit(esq(tbl))},\n` +
+      `  @level1type = N'TABLE',  @level1name = N${dzLit(tbl.name)}` +
+      (col ? `,\n  @level2type = N'COLUMN', @level2name = N${dzLit(col)};` : ";");
+    const notas = [];
+    for (const tbl of design.tables) {
+      const nt = String(tbl.note || "").trim();
+      if (nt) {
+        notas.push(dialect === "postgres"
+          ? `COMMENT ON TABLE ${qt(tbl)} IS ${dzLit(nt)};`
+          : propiedad(tbl, nt, null));
+      }
+      for (const c of tbl.columns) {
+        const nc = unaLinea(c.note);
+        if (!nc) continue;
+        notas.push(dialect === "postgres"
+          ? `COMMENT ON COLUMN ${qt(tbl)}.${q(c.name)} IS ${dzLit(nc)};`
+          : propiedad(tbl, nc, c.name));
+      }
+    }
+    if (notas.length) out += "\n" + notas.join("\n") + "\n";
   }
   return out;
 }
@@ -6109,7 +6226,14 @@ function colDdl(dialect, c, q, pkInline) {
     : dialect === "mysql"
       ? [q(c.name), tipo, nulo, porDefecto, contador]
       : [q(c.name), tipo, contador, nulo, porDefecto];
-  return "    " + partes.filter(Boolean).join(" ");
+  let linea = "    " + partes.filter(Boolean).join(" ");
+  const nota = unaLinea(c.note);
+  if (nota && dialect === "mysql") linea += " COMMENT " + dzLit(nota);
+  // En SQLite el comentario va DELANTE y en su propia linea, no detras: las
+  // columnas se unen con una coma al final, y un `-- ...` al final de la linea
+  // se comeria esa coma y partiria el CREATE TABLE en dos.
+  else if (nota && dialect === "sqlite") linea = `    -- ${nota}\n` + linea;
+  return linea;
 }
 
 /** Las cláusulas ON DELETE / ON UPDATE, solo cuando dicen algo: NO ACTION es
@@ -6185,9 +6309,17 @@ function designToPrisma() {
   }
   let out = "// Modelo generado por el diseñador de Schemir\n\n";
   for (const tbl of design.tables) {
+    // En Prisma la documentacion es `///`, con tres barras: `//` es un
+    // comentario del archivo y `///` viaja al cliente generado, que es donde el
+    // que escribe la consulta lo tiene delante.
+    for (const l of String(tbl.note || "").trim().split("\n")) {
+      if (l.trim()) out += `/// ${l.trim()}\n`;
+    }
     out += `model ${pascal(tbl.name)} {\n`;
     const pkCols = tbl.columns.filter((c) => c.pk).map((c) => c.name);
     for (const c of tbl.columns) {
+      const nota = unaLinea(c.note);
+      if (nota) out += `  /// ${nota}\n`;
       const optional = c.nn || c.pk ? "" : "?";
       let line = `  ${c.name} ${prismaType(c.type)}${optional}`;
       if (c.pk && pkCols.length === 1) line += " @id";
@@ -6417,8 +6549,12 @@ function designToXml() {
   out += "  <tables>\n";
   for (const tbl of design.tables) {
     out += `    <table${at("name", tbl.name)}${at("logical", tbl.logical)}${at("schema", tbl.schema)}${at("color", tbl.color)}${at("x", tbl.x)}${at("y", tbl.y)}${at("w", tbl.w)}${at("h", tbl.h)}>\n`;
+    // La definicion de la tabla va en un ELEMENTO y no en un atributo: puede
+    // llevar saltos de linea, y un atributo de XML los convierte en espacios al
+    // leerlo. La de la columna es de una linea y sigue cabiendo en su atributo.
+    if (String(tbl.note || "").trim()) out += `      <note>${xesc(tbl.note.trim())}</note>\n`;
     for (const c of tbl.columns) {
-      out += `      <column${at("name", c.name)}${at("logical", c.logical)}${at("domain", c.domain)}${at("type", fullType(c))}${at("auto", c.auto)}${at("default", c.def)}${c.pk ? ' pk="true"' : ""}${c.nn ? ' nn="true"' : ""} />\n`;
+      out += `      <column${at("name", c.name)}${at("logical", c.logical)}${at("domain", c.domain)}${at("type", fullType(c))}${at("auto", c.auto)}${at("default", c.def)}${at("note", c.note)}${c.pk ? ' pk="true"' : ""}${c.nn ? ' nn="true"' : ""} />\n`;
     }
     for (const ix of tblIndexes(tbl)) {
       if (!ix.cols.length) continue;
@@ -6549,6 +6685,8 @@ function xmlToDesign(texto) {
       columns: [],
       indexes: [],
       checks: [],
+      // Solo el <note> propio de esta tabla, no el de ninguna de dentro.
+      note: ([...te.children].find((x) => x.tagName === "note") || {}).textContent || "",
     };
     for (const ce of te.querySelectorAll("column")) {
       const p = splitType(ce.getAttribute("type") || "");
@@ -6561,6 +6699,7 @@ function xmlToDesign(texto) {
         b: p.b,
         auto: ce.getAttribute("auto") || "",
         def: ce.getAttribute("default") || "",
+        note: ce.getAttribute("note") || "",
         pk: ce.getAttribute("pk") === "true",
         nn: ce.getAttribute("nn") === "true",
       });

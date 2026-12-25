@@ -911,7 +911,9 @@ body.dz-full #design-output {
 /* El editor se queda con el ancho de la pantalla: con once controles por fila
    —nombre, tipo, longitud, escala, MAX, generador, PK, NN y tres botones— en
    920 px cada uno sale espachurrado. */
-.dz-modal.dz-editor { min-width: 0; width: min(1240px, 94vw); max-width: none; }
+/* Con la definicion son siete pistas y tres botones en la misma fila, asi que
+   el dialogo pide mas sitio del que pedia. */
+.dz-modal.dz-editor { min-width: 0; width: min(1420px, 96vw); max-width: none; }
 .dz-ed-head { display: flex; gap: 12px; }
 .dz-ed-head label { flex: 1; }
 .dz-ed-cols { gap: 5px; margin-top: 0; max-height: 62vh; overflow-y: auto; }
@@ -926,9 +928,10 @@ body.dz-full #design-output {
   display: grid;
   grid-template-columns:
     minmax(110px, 1.5fr)   /* nombre */
-    minmax(250px, 2.2fr)   /* tipo, con sus propias pistas dentro */
+    minmax(330px, 2.2fr)   /* tipo, con sus propias pistas dentro */
     minmax(96px, 1fr)      /* valor automático */
     minmax(96px, 1fr)      /* por defecto */
+    minmax(110px, 1.3fr)   /* definición */
     40px 40px              /* PK  NN */
     26px 26px 26px;        /* subir  bajar  quitar */
   gap: 6px; align-items: center;
@@ -938,14 +941,16 @@ body.dz-full #design-output {
   text-transform: uppercase; letter-spacing: 0.05em;
   border-bottom: 1px solid var(--border);
 }
-.dz-ed-th > :nth-child(5), .dz-ed-th > :nth-child(6) { text-align: center; }
+.dz-ed-th > :nth-child(6), .dz-ed-th > :nth-child(7) { text-align: center; }
 /* En una rejilla las propiedades flex no pintan nada: el ancho lo manda la
    pista, así que los controles la llenan y se les quita el mínimo que tenían. */
 /* En lógico no hay tipo ni generador: son cosas del motor. Se ocultan y la
    rejilla se queda con tres pistas, así que lo que sigue cae en su sitio sin
    necesidad de otra plantilla por fila. */
+/* En logico quedan el nombre de negocio y la definicion, que es justo el par
+   que se lee junto: como se llama esto y que es. */
 .dz-ed-th.logica, .dz-ed-cols.logica .dz-col {
-  grid-template-columns: minmax(160px, 1fr) 40px 40px 26px 26px 26px;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1.6fr) 40px 40px 26px 26px 26px;
 }
 .dz-ed-cols.logica .dz-col > .dz-type,
 .dz-ed-cols.logica .dz-col > .dz-def,
@@ -998,6 +1003,18 @@ body.dz-full #design-output {
    linea suelta del dominio, asi que se viste una vez y no por sitio. De solo
    lectura se apaga: lo que enseña es de quien manda —el generador o el
    dominio—, no algo que ahi se pueda cambiar. */
+.dz-note { display: block; min-width: 0; }
+.dz-note > input { width: 100%; min-width: 0; }
+/* El recuadro de la definicion de la tabla: varias lineas, porque una
+   definicion de verdad es un parrafo y no una pista de rejilla. */
+.dz-note-box > textarea {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  border-radius: 7px; padding: 7px 8px; font-size: 12.5px; font-family: inherit;
+  width: 100%; min-width: 0; resize: vertical; min-height: 44px; outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.dz-note-box > textarea::placeholder { color: var(--muted-2); }
+.dz-note-box > textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.16); }
 .dz-def { display: block; min-width: 0; }
 .dz-def > input { width: 100%; min-width: 0; }
 .dz-def > input[readonly] { opacity: 0.55; cursor: default; }

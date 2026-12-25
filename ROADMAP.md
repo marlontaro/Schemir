@@ -121,6 +121,40 @@ _Última actualización: noviembre 2026._
 - **Borrar una columna la saca de las relaciones.** Antes la relación seguía nombrándola:
   la marca `(FK)` se perdía y el script salía con una foránea sobre un nombre inventado.
   La relación que se queda sin ningún par se va con ellos.
+- **Definiciones: el modelo explica para qué sirve cada cosa.** Un modelo que solo dice
+  cómo se llaman las tablas sirve para crearlas y no para entenderlas, que es el problema
+  real seis meses después. Cada tabla y cada columna llevan la suya.
+  - La de la **columna** es una pista más de la rejilla, y **en las dos vistas**. Es lo único
+    del editor que no es ni del negocio ni del motor sino de los dos: en lógico explica el
+    concepto, al lado del nombre de negocio, que es justo el par que se lee junto —cómo se
+    llama esto y qué es—; en físico viaja al comentario de la base. De **una línea**, porque
+    es una pista de rejilla y porque un comentario de columna de verdad es una frase.
+  - La de la **tabla** es un recuadro de varias líneas debajo del nombre: es un párrafo, no
+    una pista, y es lo primero que alguien quiere leer de una tabla que no conoce. También
+    en las dos vistas, porque explicar qué es una tabla no es ni cosa del negocio ni cosa
+    del motor.
+  - En el lienzo no caben escritas, así que salen en el **aviso emergente**: al pasar por
+    encima de una tabla se lee su definición, y al pasar por una columna, su tipo y su
+    definición. Es lo que se quiere saber de una tabla que no se conoce, y no obliga a abrir
+    el editor para averiguarlo.
+  - **Cada motor las guarda en un sitio distinto**, y ahí está casi todo el trabajo.
+    PostgreSQL tiene `COMMENT ON TABLE` / `COMMENT ON COLUMN`, sentencias aparte que van al
+    final porque necesitan la tabla ya creada. SQL Server las guarda como **propiedad
+    extendida** (`sp_addextendedproperty` con `MS_Description`), que es larga de escribir
+    pero es donde la va a buscar SSMS y lo que escribe SSDT. MySQL las lleva **dentro** del
+    `CREATE TABLE`: `COMMENT '…'` pegado a la columna y `COMMENT='…'` detrás del paréntesis.
+    SQLite **no tiene dónde guardarlas**, pero conserva el texto del `CREATE TABLE` tal cual
+    en `sqlite_master`, así que un comentario de SQL sobrevive ahí: es lo más parecido a
+    documentar que ese motor permite. Va **delante** de la columna y en su propia línea, no
+    detrás, porque las columnas se unen con una coma al final y un `-- …` al final de la
+    línea se comería esa coma y partiría el `CREATE TABLE` en dos.
+  - En **Prisma** salen como `///`, con tres barras: `//` es un comentario del archivo y
+    `///` viaja al cliente generado, que es donde lo tiene delante quien escribe la consulta.
+  - En el XML la de la tabla va en un **elemento** `<note>` y no en un atributo, porque
+    puede llevar saltos de línea y un atributo de XML los convierte en espacios al leerlo.
+    La de la columna es de una línea y sigue cabiendo en su atributo.
+  - La validación añade el único tope que merece avisarse: **MySQL corta** la definición de
+    la tabla a 2048 caracteres y la de la columna a 1024, al crear y sin decir nada.
 - **Valores por defecto y comprobaciones.** Una tabla sin ellos es la mitad de una tabla:
   el tipo dice qué cabe en la columna y el `DEFAULT` y el `CHECK` dicen qué vale de verdad,
   que es donde se queda un diseñador que solo sabe de tipos y claves.
