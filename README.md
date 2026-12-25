@@ -439,9 +439,11 @@ incluye un **diseñador ER** con tablas, relaciones, **índices**, **valores por
 **comprobaciones** (`CHECK`) y **definiciones** que viajan al comentario de la base, que
 **valida el modelo
 contra el catálogo del motor** —tipos que ese motor no tiene, longitudes que no admite,
-foráneas que no apuntan a una clave o que se quedaron sin índice— antes de
+foráneas que no apuntan a una clave o que se quedaron sin índice, contadores de más o mal
+puestos— antes de
 exportar a **SQL** y **Prisma**. Trae **modelos de ejemplo** —seguridad, ventas y
-contenido— que se arman contra el motor que tengas puesto, recorta un modelo grande en
+contenido— que se arman contra el motor que tengas puesto, con nombres físicos en inglés y
+claves uuid, recorta un modelo grande en
 **áreas temáticas** —cada una
 con su propia disposición— y **deriva los nombres físicos de los lógicos** con un glosario y
 unas reglas de nomenclatura. La interfaz es bilingüe

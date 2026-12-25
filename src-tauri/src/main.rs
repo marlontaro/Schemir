@@ -6,7 +6,8 @@ mod db;
 use schemir_core::{
     compare_schemas_opts, compare_table_data, data_types, default_schema, default_version,
     engine_versions, generate_sync_script_opts, generate_sync_units_opts, identity_suffix,
-    identity_types, supports_schemas, uuid_default, uuid_types,
+    identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
+    supports_schemas, uuid_default, uuid_types,
     to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
     DataType, Dialect, DiagramModel, ScriptUnit, Version,
 };
@@ -42,6 +43,11 @@ struct DialectInfo {
     /// declararlo.
     identity_types: Vec<String>,
     identity_suffix: String,
+    /// Cuántos contadores admite una tabla (`None` = sin tope) y dónde tiene que
+    /// ir el contador. Pasarse de aquí no es un consejo: la tabla no se crea.
+    identity_max: Option<u32>,
+    identity_needs_key: bool,
+    identity_sole_pk: bool,
     /// Tipos a los que el motor sabe generarles un identificador único, y la
     /// expresión que lo genera (vacía si el motor no trae ninguna).
     uuid_types: Vec<String>,
@@ -60,6 +66,9 @@ fn dialect_info(dialect: Dialect) -> DialectInfo {
         default_schema: default_schema(dialect).to_string(),
         identity_types: identity_types(dialect).into_iter().map(String::from).collect(),
         identity_suffix: identity_suffix(dialect).to_string(),
+        identity_max: identity_max_per_table(dialect),
+        identity_needs_key: identity_needs_key(dialect),
+        identity_sole_pk: identity_requires_sole_pk(dialect),
         uuid_types: uuid_types(dialect).into_iter().map(String::from).collect(),
         uuid_default: uuid_default(dialect).unwrap_or("").to_string(),
     }

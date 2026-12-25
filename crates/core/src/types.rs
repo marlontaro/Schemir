@@ -409,6 +409,41 @@ pub fn identity_suffix(d: Dialect) -> &'static str {
     }
 }
 
+/// Cuántas columnas con contador admite una tabla, o `None` si el motor no pone
+/// tope.
+///
+/// Pasarse no es una mala práctica: es una tabla que el motor RECHAZA al
+/// crearla, así que quien valide esto tiene que tratarlo como error y no como
+/// consejo.
+pub fn identity_max_per_table(d: Dialect) -> Option<u32> {
+    match d {
+        // «Only one identity column can be created per table.»
+        Dialect::SqlServer => Some(1),
+        // PostgreSQL es el raro de los cuatro: admite varias columnas de
+        // identidad en la misma tabla, y por eso aquí no hay tope.
+        Dialect::Postgres => None,
+        // Error 1075: «there can be only one auto column and it must be defined
+        // as a key».
+        Dialect::MySql => Some(1),
+        // AUTOINCREMENT solo cabe sobre `INTEGER PRIMARY KEY`, que es una sola.
+        Dialect::Sqlite => Some(1),
+    }
+}
+
+/// Si el contador tiene que encabezar un índice de la tabla.
+pub fn identity_needs_key(d: Dialect) -> bool {
+    // La otra mitad del error 1075 de MySQL. Y en InnoDB no basta con que la
+    // columna aparezca en un índice: tiene que ser la PRIMERA de ese índice.
+    matches!(d, Dialect::MySql)
+}
+
+/// Si el contador tiene que ser la clave primaria entera, él solo.
+pub fn identity_requires_sole_pk(d: Dialect) -> bool {
+    // SQLite: `INTEGER PRIMARY KEY AUTOINCREMENT` y nada más. Ni dentro de una
+    // primaria compuesta, ni sobre una columna que no sea la primaria.
+    matches!(d, Dialect::Sqlite)
+}
+
 /// La expresión del `DEFAULT` que genera el identificador único, o `None` si el
 /// motor no trae ninguna.
 pub fn uuid_default(d: Dialect) -> Option<&'static str> {
@@ -667,6 +702,30 @@ mod tests {
         // Y el de SQLite es solo el INTEGER, porque AUTOINCREMENT no vale sobre
         // ningún otro tipo ni fuera de la clave primaria.
         assert_eq!(identity_types(Dialect::Sqlite), vec!["INTEGER"]);
+    }
+
+    #[test]
+    fn el_contador_dice_cuantos_caben_y_donde() {
+        // PostgreSQL es el único de los cuatro que admite varias columnas de
+        // identidad en la misma tabla; los otros tres aceptan una.
+        assert_eq!(identity_max_per_table(Dialect::Postgres), None);
+        for d in [Dialect::SqlServer, Dialect::MySql, Dialect::Sqlite] {
+            assert_eq!(identity_max_per_table(d), Some(1));
+        }
+        // Dónde tiene que ir el contador: encabezando un índice en MySQL
+        // (error 1075) y siendo la primaria entera en SQLite.
+        assert!(identity_needs_key(Dialect::MySql));
+        assert!(identity_requires_sole_pk(Dialect::Sqlite));
+
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            // Un motor que no admitiera contadores no tendría dónde ponerlos.
+            assert!(!identity_types(d).is_empty(), "{d:?} se quedó sin tipos con contador");
+            // Y si el motor manda DÓNDE va, manda también CUÁNTOS caben: no hay
+            // motor que coloque el contador y a la vez admita infinitos.
+            if identity_needs_key(d) || identity_requires_sole_pk(d) {
+                assert!(identity_max_per_table(d).is_some(), "{d:?} coloca el contador pero no lo cuenta");
+            }
+        }
     }
 
     #[test]

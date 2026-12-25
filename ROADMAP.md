@@ -121,6 +121,45 @@ _Última actualización: noviembre 2026._
 - **Borrar una columna la saca de las relaciones.** Antes la relación seguía nombrándola:
   la marca `(FK)` se perdía y el script salía con una foránea sobre un nombre inventado.
   La relación que se queda sin ningún par se va con ellos.
+- **Un contador por tabla, y donde el motor lo deja.** El modelo admitia dos columnas
+  generadas en la misma tabla, y SQL Server rechaza esa tabla al crearla: «only one identity
+  column can be created per table». Ahora es un **error**, no un consejo, y por tanto viaja
+  en la cabecera del script, que es la regla de la casa: lo que el motor va a rechazar tiene
+  que ir escrito en el propio `.sql`, para que quien lo copie y le falle sepa por que sin
+  volver al programa.
+    - **El dato es del motor, asi que vive en el catalogo de Rust** y no en el JavaScript:
+      `identity_max_per_table`, `identity_needs_key` e `identity_requires_sole_pk`, con su
+      prueba. El validador pregunta; no sabe de motores.
+    - **PostgreSQL es el raro y no se le avisa de nada**, porque de verdad admite varias
+      columnas de identidad en una misma tabla. Dar el aviso «correcto» de SQL Server en los
+      cuatro motores habria sido mentir en uno de cada cuatro modelos.
+    - **MySQL ademas exige que el contador encabece un indice** (error 1075), y en InnoDB no
+      basta con que la columna aparezca dentro del indice: tiene que ser la PRIMERA. Es eso
+      lo que se mira. **SQLite** lo quiere sobre la primaria entera, ella sola, que es lo
+      unico que admite `INTEGER PRIMARY KEY AUTOINCREMENT`.
+- **Los ejemplos hablan como hablan las bases de datos.** Los nombres fisicos pasan a
+  ingles —`app_user`, `role`, `permission`, `sales_order`, `order_line`— porque un nombre
+  fisico es codigo: acaba en un script que ejecuta y lee cualquiera. Lo que sigue el idioma
+  de la interfaz es la capa de encima, el **nombre logico** y la **definicion**, que es
+  exactamente para lo que esa capa esta: `app_user` es «Usuario» en espanol y «User» en
+  ingles, y la misma tabla explica para que sirve en los dos.
+    - `app_user` y no `user`, `sales_order` y no `order`: son palabras reservadas. Schemir
+      las entrecomilla y el script corre igual, pero una tabla que hay que entrecomillar
+      siempre es una tabla incomoda de por vida, y el ejemplo esta para ensenar eso tambien.
+    - **Las claves son uuid y no contadores**, con el tipo y el generador que ponga cada
+      motor: `uniqueidentifier` con `NEWSEQUENTIALID()`, `uuid` con `gen_random_uuid()`,
+      `char(36)` con `(UUID())`. **SQLite no tiene tipo uuid ni generador**, asi que ahi la
+      clave es texto y el valor lo pone quien inserta: es lo que se hace de verdad, y
+      fingir un contador habria sido mentirle al modelo.
+    - La foranea lleva el MISMO tipo que la primaria del padre, pero **no genera nada**: su
+      valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
+      columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
+      mirar las relaciones.
+- **Un menu Modelo, y la barra en una fila.** Eran diez controles y se partia en dos filas.
+  Vaciar, abrir, guardar y los tres ejemplos —lo que no se toca mientras se modela— entran
+  en **Modelo ▾**, con un separador entre el archivo y los ejemplos. **Exportar ▾** se queda
+  fuera porque es lo que mas se pulsa, y meterlo dentro habria costado un gesto cada vez.
+  Sin submenus a proposito: todo se ve de un vistazo y nada queda a dos niveles.
 - **Ejemplos: el programa se explica con un modelo delante.** Un diseñador vacío no se
   entiende: hay que dibujar media hora para ver de qué es capaz. El botón **Ejemplos** trae
   tres modelos hechos —**seguridad** (usuario, rol, permiso y sus dos tablas de cruce),
