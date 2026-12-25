@@ -953,6 +953,29 @@ body.dz-full #design-output {
 
 .dz-ed-cols .dz-col input[type="text"],
 .dz-ed-cols .dz-col select { width: 100%; min-width: 0; }
+
+/* ── Un solo alto para todo lo que se escribe o se elige en los dialogos ─────
+   Un `select` nativo no mide lo mismo que un `input` con el mismo relleno: el
+   navegador le pone su propio alto minimo y no hay relleno que lo iguale. Con
+   cada control llevando su tipo de letra y su relleno, las filas salian
+   escalonadas, y en dos sentidos distintos: en la rejilla del editor la caja de
+   texto quedaba diez pixeles mas baja que el desplegable de al lado, y en la
+   fila del indice era al reves, porque ahi el desplegable si gana con
+   `!important` y la caja no. Se fija el alto y `box-sizing: border-box`, asi el
+   relleno vuelve a hacer lo unico que tiene que hacer —colocar el texto
+   dentro— y deja de decidir cuanto mide la caja. */
+.dz-editor .dz-ed-head input[type="text"],
+.dz-editor .dz-ed-head select,
+.dz-ed-cols .dz-col input[type="text"],
+.dz-ed-cols .dz-col select,
+.dz-ix-row input[type="text"],
+.dz-ix-row select,
+.dz-chk-row input[type="text"],
+.dz-dom-type input[type="text"],
+.dz-dom-type select,
+.dz-def > input {
+  height: 32px; box-sizing: border-box;
+}
 .dz-ed-cols .dz-col > label.dz-flag { justify-content: center; }
 
 /* Dentro de la celda del tipo, otras tantas pistas fijas. Cada control dice en
