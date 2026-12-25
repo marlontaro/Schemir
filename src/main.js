@@ -38,6 +38,9 @@ const I18N = {
     "dz.mNoIdent": "No identificadora",
     "dz.mM2M": "Muchos a muchos",
     "dz.mPanel": "Panel del modelo",
+    "dz.mLayout": "Organizar autom\u00e1ticamente",
+    "dz.mLayoutHint": "Coloca las tablas en capas, los padres arriba",
+    "dz.tipLayout": "Organizar autom\u00e1ticamente",
     "dz.tipTable": "Tabla nueva",
     "dz.tipSchema": "Esquema nuevo",
     "dz.tipExport": "Exportar",
@@ -430,6 +433,9 @@ const I18N = {
     "dz.mNoIdent": "Non-identifying",
     "dz.mM2M": "Many to many",
     "dz.mPanel": "Model panel",
+    "dz.mLayout": "Arrange automatically",
+    "dz.mLayoutHint": "Puts the tables in layers, parents on top",
+    "dz.tipLayout": "Arrange automatically",
     "dz.tipTable": "New table",
     "dz.tipSchema": "New schema",
     "dz.tipExport": "Export",
@@ -7030,6 +7036,8 @@ async function cargarEjemplo(ej) {
   document.getElementById("design-output").hidden = true;
 }
 
+document.getElementById("auto-layout").addEventListener("click", dzAutoLayout);
+
 dzMenu(document.getElementById("export-menu"), () => {
   const vacio = !design.tables.length;
   return [
@@ -7063,6 +7071,55 @@ function dzSubDeSelect(id) {
     label: o.textContent, on: o.value === sel.value,
     run: () => { sel.value = o.value; sel.dispatchEvent(new Event("change")); },
   }));
+}
+
+/** Coloca las tablas solas, en capas, con dagre.
+ *
+ *  Se MIDEN las tarjetas que ya estan pintadas en vez de fiarse del tamano
+ *  guardado: lo alta que es una tabla depende de cuantas columnas se esten
+ *  ensenando, y eso cambia entre la vista logica y la fisica. Colocar con el
+ *  alto de la otra vista deja el diagrama con huecos o con solapes.
+ *
+ *  Solo se mueve lo que se esta VIENDO. Dentro de un area, `setTblPos` guarda
+ *  la posicion en el area y no en el modelo, asi que organizar «Ventas» no
+ *  descoloca «Almacen»: cada area tiene su propia disposicion y es para lo que
+ *  estan. */
+function dzAutoLayout() {
+  if (!window.dagre) return;
+  const tablas = dzVisible();
+  if (tablas.length < 2) return;
+  const lienzo = document.getElementById("design-canvas");
+  if (!lienzo) return;
+
+  const g = new window.dagre.graphlib.Graph();
+  g.setGraph({ rankdir: "TB", nodesep: 56, ranksep: 92, marginx: 28, marginy: 28 });
+  g.setDefaultEdgeLabel(() => ({}));
+  const puestas = new Set();
+  for (const tbl of tablas) {
+    const card = lienzo.querySelector('.dz-table[data-id="' + tbl.id + '"]');
+    if (!card) continue;
+    const r = card.getBoundingClientRect();
+    g.setNode(tbl.id, { width: Math.ceil(r.width), height: Math.ceil(r.height) });
+    puestas.add(tbl.id);
+  }
+  if (puestas.size < 2) return;
+  // Del PADRE a la hija, no al reves: asi la que manda queda arriba y el
+  // diagrama se lee en el mismo sentido en que se leen las dependencias.
+  for (const rel of dzVisibleRels()) {
+    if (puestas.has(rel.toTable) && puestas.has(rel.fromTable)) g.setEdge(rel.toTable, rel.fromTable);
+  }
+  window.dagre.layout(g);
+
+  for (const tbl of tablas) {
+    if (!puestas.has(tbl.id)) continue;
+    const n = g.node(tbl.id);
+    setTblPos(tbl, Math.round(n.x - n.width / 2), Math.round(n.y - n.height / 2));
+  }
+  saveDesign();
+  renderDesigner();
+  // El sitio nuevo empieza arriba a la izquierda; si el lienzo se queda donde
+  // estaba, uno organiza el modelo y se encuentra mirando un hueco vacio.
+  lienzo.scrollTo({ left: 0, top: 0 });
 }
 
 // Lo que no se toca mientras se modela vive en la barra de menus; lo que se
@@ -7099,6 +7156,8 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     { label: t("dz.viewPhysical"), on: !dzLogical(), run: () => setView("physical") },
     null,
     { label: t("dz.mPanel"), on: !document.querySelector(".dz-tree")?.hidden, run: dzTogglePanel },
+    null,
+    { label: t("dz.mLayout"), hint: t("dz.mLayoutHint"), off: dzVisible().length < 2, run: dzAutoLayout },
   ] },
   { clave: "dz.mbDb", items: () => {
     const vacio = !design.tables.length;

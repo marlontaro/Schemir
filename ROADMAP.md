@@ -160,6 +160,18 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Organizar automaticamente.** Un modelo que llega de un XML ajeno, o uno al que se le
+  han ido anadiendo tablas, acaba con las cajas donde cayeron. El boton pone las tablas en
+  capas con dagre, **los padres arriba**, que es el sentido en que se leen las
+  dependencias. Comprobado en los tres ejemplos: de dos solapes a cero.
+    - **Se MIDEN las tarjetas pintadas** en vez de fiarse del tamano guardado: lo alta que
+      es una tabla depende de cuantas columnas se esten ensenando, y eso cambia entre la
+      vista logica y la fisica. Colocar con el alto de la otra vista deja huecos o solapes.
+    - **Solo mueve lo que se esta viendo.** Dentro de un area la posicion se guarda EN EL
+      AREA, asi que organizar «Ventas» no descoloca «Almacen»: cada area tiene su propia
+      disposicion, que es justo para lo que estan.
+    - Al terminar lleva el lienzo arriba a la izquierda. Sin eso uno organiza el modelo y
+      se queda mirando el hueco donde estaban las tablas antes.
 - **Barra de menus y fila de iconos, como ERwin.** El menu Modelo de antes se queda
   corto en cuanto hay mas de media docena de cosas que colgar, asi que la parte de arriba
   pasa a tener las dos filas que tiene un modelador de verdad: **menus arriba** (Modelo,
