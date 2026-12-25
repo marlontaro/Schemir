@@ -443,7 +443,7 @@ foráneas que no apuntan a una clave o que se quedaron sin índice, contadores d
 puestos— antes de
 exportar a **SQL** y **Prisma**. Trae **modelos de ejemplo** —seguridad, ventas y
 contenido— que se arman contra el motor que tengas puesto, con nombres físicos en inglés y
-claves uuid, **organiza el diagrama solo** poniendo los padres arriba, **deshace y rehace** lo que toques, lo maneja desde una
+claves uuid, **organiza el diagrama solo** poniendo los padres arriba, **deshace y rehace** lo que toques, **baja el detalle** de las tarjetas para ver el modelo entero de una vez, lo maneja desde una
 **barra de menús** con sus submenús, recorta un modelo grande en
 **áreas temáticas** —cada una
 con su propia disposición— y **deriva los nombres físicos de los lógicos** con un glosario y

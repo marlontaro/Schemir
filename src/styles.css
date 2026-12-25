@@ -631,6 +631,16 @@ body.dz-full #design-output {
 }
 /* La agarradera para cambiar el ancho. Mide 5px y no se ve: lo que se ve es el
    borde del panel, que se enciende al pasar por encima. */
+/* ── Cuanto se ve de cada tabla ────────────────────────────────────────────
+   Se esconde con CSS y no quitando filas: las agarraderas de las relaciones
+   cuelgan de la fila, y una tarjeta que pierde sus columnas pierde por donde
+   se tira para unirla con otra. Escondidas siguen ahi en cuanto se vuelve. */
+.designer-canvas.det-claves .dz-ro:not(.es-clave) { display: none; }
+/* Una lista que se ha quedado sin nada visible sigue ocupando su hueco. */
+.designer-canvas.det-claves .dz-cols:not(.dz-pk-box):not(:has(.es-clave)) { display: none; }
+.designer-canvas.det-nombre .dz-cols,
+.designer-canvas.det-nombre .dz-ro-empty { display: none; }
+
 /* ── La barra de menus ───────────────────────────────────────────── */
 .designer-menubar {
   display: flex; gap: 1px; align-items: center; flex: 0 0 auto;

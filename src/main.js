@@ -45,6 +45,13 @@ const I18N = {
     "dz.mPanel": "Panel del modelo",
     "dz.mLayout": "Organizar autom\u00e1ticamente",
     "dz.mLayoutHint": "Coloca las tablas en capas, los padres arriba",
+    "dz.mDetail": "Nivel de detalle",
+    "dz.mDetAll": "Todo",
+    "dz.mDetAllHint": "Todas las columnas, con su tipo",
+    "dz.mDetKeys": "Solo las claves",
+    "dz.mDetKeysHint": "Las primarias y las for\u00e1neas",
+    "dz.mDetName": "Solo el nombre",
+    "dz.mDetNameHint": "Para ver el modelo entero de una vez",
     "dz.tipLayout": "Organizar autom\u00e1ticamente",
     "dz.tipTable": "Tabla nueva",
     "dz.tipSchema": "Esquema nuevo",
@@ -445,6 +452,13 @@ const I18N = {
     "dz.mPanel": "Model panel",
     "dz.mLayout": "Arrange automatically",
     "dz.mLayoutHint": "Puts the tables in layers, parents on top",
+    "dz.mDetail": "Detail level",
+    "dz.mDetAll": "Everything",
+    "dz.mDetAllHint": "Every column, with its type",
+    "dz.mDetKeys": "Keys only",
+    "dz.mDetKeysHint": "Primary and foreign keys",
+    "dz.mDetName": "Name only",
+    "dz.mDetNameHint": "For seeing the whole model at once",
     "dz.tipLayout": "Arrange automatically",
     "dz.tipTable": "New table",
     "dz.tipSchema": "New schema",
@@ -2443,6 +2457,35 @@ function saveDesign() {
   try { localStorage.setItem("schemir.design", JSON.stringify(design)); } catch {}
 }
 
+// ── Cuanto se ve de cada tabla ──────────────────────────────────────────────
+// Los niveles de ERwin. Un diagrama de veinte tablas no se lee con todas las
+// columnas a la vista; de lejos lo que se quiere saber es quien es quien y que
+// se une con que, y para eso sobra el resto.
+//
+// Es una preferencia de la VENTANA y no del modelo: no viaja en el XML, porque
+// el nivel al que uno mira un diagrama no es parte de lo que el diagrama dice.
+const DZ_DETALLES = ["todo", "claves", "nombre"];
+let dzDetalle = "todo";
+try {
+  const g = localStorage.getItem("schemir.detalle");
+  if (DZ_DETALLES.includes(g)) dzDetalle = g;
+} catch {}
+
+function dzSetDetalle(v) {
+  if (!DZ_DETALLES.includes(v)) return;
+  dzDetalle = v;
+  try { localStorage.setItem("schemir.detalle", v); } catch {}
+  // Vuelve a pintar entero: al cambiar lo que se ve cambia el alto de las
+  // tarjetas, y las lineas se trazan sobre donde ESTAN las cajas.
+  renderDesigner();
+}
+
+function dzPintaDetalle() {
+  const lienzo = document.getElementById("design-canvas");
+  if (!lienzo) return;
+  for (const d of DZ_DETALLES) lienzo.classList.toggle("det-" + d, dzDetalle === d);
+}
+
 // ── Deshacer y rehacer ──────────────────────────────────────────────────────
 // La historia guarda ESTADOS enteros del modelo y no las acciones que lo
 // cambiaron. Hay sesenta y pico sitios que tocan el modelo; pedirle a cada uno
@@ -3794,6 +3837,10 @@ function renderDesigner() {
   applyDomains();
   normalizeAuto();
   canvas.innerHTML = "";
+  // El nivel de detalle va ANTES de las tarjetas: el alto de una tarjeta
+  // depende de cuantas filas se vean, y `drawDesignEdges` traza sobre el alto
+  // que tengan ya puestas en el lienzo.
+  dzPintaDetalle();
   // El lienzo ensena el recorte que se mira. Las lineas se filtran solas:
   // `drawDesignEdges` salta la relacion que no encuentra las dos tarjetas.
   const aVista = dzVisible();
@@ -4381,7 +4428,10 @@ function dzColLine(tbl, col) {
 /** Una fila de la TARJETA: solo se lee. */
 function buildCardRow(tbl, col) {
   const li = document.createElement("li");
-  li.className = "dz-ro";
+  // Clave es la primaria Y la foranea: al mirar de lejos lo que se quiere saber
+  // es quien identifica a quien y por donde se unen, y una foranea escondida
+  // deja una linea entre dos tablas sin decir por que columna va.
+  li.className = "dz-ro" + (col.pk || colIsFk(tbl, col) ? " es-clave" : "");
   li.dataset.col = col.name;
 
   // La agarradera de la relación: de aquí se tira hasta la otra tabla.
@@ -4428,7 +4478,10 @@ function buildDesignCard(tbl) {
   // alto la tarjeta mide lo que midan sus columnas, que es lo corriente; con él
   // la lista se desplaza dentro y la tarjeta deja de comerse el lienzo.
   if (tbl.w) card.style.width = tbl.w + "px";
-  if (tbl.h) card.style.height = tbl.h + "px";
+  // El alto a mano solo manda si se estan ensenando las columnas: guardado para
+  // una tabla de quince, deja la tarjeta igual de alta cuando solo se ve el
+  // nombre, que es justo lo contrario de lo que se pide al bajar el detalle.
+  if (tbl.h && dzDetalle === "todo") card.style.height = tbl.h + "px";
   // La definicion, en el aviso emergente de la tarjeta: en el lienzo no cabe
   // escrita, y es justo lo que se quiere saber al pasar por encima de una tabla
   // que no se conoce.
@@ -7254,6 +7307,12 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     { label: t("dz.mPanel"), on: !document.querySelector(".dz-tree")?.hidden, run: dzTogglePanel },
     null,
     { label: t("dz.mLayout"), hint: t("dz.mLayoutHint"), off: dzVisible().length < 2, run: dzAutoLayout },
+    null,
+    { label: t("dz.mDetail"), sub: () => [
+      { label: t("dz.mDetAll"), hint: t("dz.mDetAllHint"), on: dzDetalle === "todo", run: () => dzSetDetalle("todo") },
+      { label: t("dz.mDetKeys"), hint: t("dz.mDetKeysHint"), on: dzDetalle === "claves", run: () => dzSetDetalle("claves") },
+      { label: t("dz.mDetName"), hint: t("dz.mDetNameHint"), on: dzDetalle === "nombre", run: () => dzSetDetalle("nombre") },
+    ] },
   ] },
   { clave: "dz.mbDb", items: () => {
     const vacio = !design.tables.length;

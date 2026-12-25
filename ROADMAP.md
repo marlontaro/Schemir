@@ -160,6 +160,19 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Nivel de detalle, como el de ERwin.** Un diagrama de veinte tablas no se lee con todas
+  las columnas a la vista. Tres niveles en el menu Ver: **Todo**, **Solo las claves** y
+  **Solo el nombre**.
+    - Clave es la primaria **y la foranea**. Esconder las foraneas dejaria una linea entre
+      dos tablas sin decir por que columna va, que es justo lo que se mira al bajar el
+      detalle.
+    - **Se esconde con CSS y no quitando filas**: las agarraderas de las relaciones cuelgan
+      de la fila, y una tarjeta que pierde sus columnas pierde por donde se tira para
+      unirla con otra. Escondidas siguen ahi en cuanto se vuelve a subir el detalle.
+    - El **alto puesto a mano solo manda cuando se ensena todo**: guardado para una tabla
+      de quince columnas, dejaria la tarjeta igual de alta ensenando solo el nombre.
+    - Es una preferencia de la VENTANA y no del modelo: no viaja en el XML, porque el nivel
+      al que uno mira un diagrama no es parte de lo que el diagrama dice.
 - **Deshacer y rehacer (Ctrl+Z, Ctrl+Y).** Hasta ahora un arrastre mal dado o una tabla
   borrada sin querer no tenian vuelta atras, y eso en un modelador se nota enseguida.
     - La historia guarda **estados enteros del modelo y no las acciones** que lo cambiaron.
