@@ -631,6 +631,29 @@ body.dz-full #design-output {
 }
 /* La agarradera para cambiar el ancho. Mide 5px y no se ve: lo que se ve es el
    borde del panel, que se enciende al pasar por encima. */
+/* ── La barra de menus ───────────────────────────────────────────── */
+.designer-menubar {
+  display: flex; gap: 1px; align-items: center; flex: 0 0 auto;
+  padding: 3px 10px 0; border-bottom: 1px solid var(--border);
+}
+.dz-mb-btn {
+  background: transparent; border: 0; border-radius: 6px 6px 0 0;
+  padding: 6px 11px; font-family: inherit; font-size: 13px; color: var(--text);
+  cursor: pointer;
+}
+.dz-mb-btn:hover { background: var(--surface-2); }
+.dz-mb-btn.abierto { background: var(--surface-3); }
+
+/* Un boton de la fila de iconos: solo el dibujo, y el nombre al posarse. */
+.dz-tool-btn {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto;
+  background: transparent; border: 1px solid transparent; border-radius: 7px;
+  color: var(--muted); cursor: pointer; padding: 0;
+}
+.dz-tool-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+.dz-tool-btn.abierto { background: var(--surface-3); color: var(--text); border-color: var(--border); }
+.dz-bar-sep { flex: 0 0 auto; width: 1px; height: 20px; background: var(--border); margin: 0 3px; }
+
 /* ── El desplegable de un boton de la barra ──────────────────────────────────
    Va pegado al `body` y no dentro del boton: la barra recorta lo que se sale, y
    un menu recortado no es un menu. La posicion se calcula al abrirlo. */
@@ -650,6 +673,14 @@ body.dz-full #design-output {
 .dz-menu-t { font-size: 13px; font-weight: 600; }
 .dz-menu-h { font-size: 11.5px; color: var(--muted); }
 .dz-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+/* El submenu se cuelga de la caja del padre, que ya esta posicionada: asi su
+   sitio se calcula con `offsetTop` de la opcion y no hay que arrastrar las
+   coordenadas de la pantalla de un nivel al siguiente. */
+.dz-submenu { position: absolute; }
+.dz-menu-it { position: relative; }
+.dz-menu-it.marcado > .dz-menu-t::before { content: "\2713\00a0"; color: var(--accent); }
+.dz-menu-ch { position: absolute; right: 9px; top: 6px; color: var(--muted-2); font-size: 15px; }
+.dz-menu-it:has(.dz-menu-ch) { padding-right: 24px; }
 
 .dz-tree-grip {
   flex: 0 0 5px; margin-left: -3px; z-index: 3;

@@ -160,6 +160,30 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Barra de menus y fila de iconos, como ERwin.** El menu Modelo de antes se queda
+  corto en cuanto hay mas de media docena de cosas que colgar, asi que la parte de arriba
+  pasa a tener las dos filas que tiene un modelador de verdad: **menus arriba** (Modelo,
+  Insertar, Ver, Base de datos) y **debajo los iconos** de lo que se pulsa a cada rato
+  —tabla nueva, esquema nuevo, logico/fisico, dialecto, version y exportar—, cada uno
+  diciendo su nombre al posarse encima.
+    - **Solo hay un menu abierto en todo el programa**, y vive en una variable de modulo y
+      no dentro de cada boton. Es lo que permite que, con uno abierto, pasar por encima de
+      otro lo cambie —que es como se comporta una barra de menus de verdad— sin que los
+      botones tengan que conocerse entre si.
+    - **Los submenus salen de la misma funcion que pinta el menu**, llamandose a si misma,
+      asi que un submenu puede tener otro sin que haya nada que anadir. Se cuelgan de la
+      caja del padre, que ya esta posicionada, de modo que su sitio se calcula con el
+      `offsetTop` de la opcion y no hay que arrastrar coordenadas de pantalla de un nivel
+      al siguiente.
+    - **Las opciones se piden al ABRIR y no al montar.** Por eso «Guardar» sale apagado
+      cuando no hay tablas, y por eso el dialecto y la version que estan puestos salen con
+      su marca de visto, sin que haya que acordarse de refrescar el menu desde los diez
+      sitios que tocan el modelo.
+    - **El submenu de dialecto y el de version se leen del propio desplegable de la barra**
+      en vez de rehacer la lista. Quien sabe de motores los llena una vez; copiar esa
+      logica en el menu seria tener dos sitios donde equivocarse.
+    - Las etiquetas de los menus llevan `data-i18n` y las opciones se piden con `t()` cada
+      vez, asi que el cambio de idioma las alcanza a todas sin codigo aparte.
 - **Un menu Modelo, y la barra en una fila.** Eran diez controles y se partia en dos filas.
   Vaciar, abrir, guardar y los tres ejemplos —lo que no se toca mientras se modela— entran
   en **Modelo ▾**, con un separador entre el archivo y los ejemplos. **Exportar ▾** se queda

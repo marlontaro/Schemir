@@ -17,23 +17,32 @@ const I18N = {
     "theme.system": "Sistema",
     "mode.compare": "Comparar",
     "mode.design": "Diseñar",
-    "dz.addTable": "+ Tabla",
     "dz.dialect": "Dialecto",
     "dz.exportSql": "Exportar SQL",
     "dz.exportPrisma": "Exportar Prisma",
-    "dz.clear": "Limpiar",
     "dz.clearConfirm": "¿Borrar todo el modelo del diseñador?",
     "dz.empty": "Añade una tabla para empezar tu modelo.",
     "dz.relations": "Relaciones (claves foráneas)",
     "dz.treeHead": "Modelo",
     "dz.treeResize": "Arrastra para cambiar el ancho; doble clic para el de siempre",
-    "dz.export": "Exportar \u25be",
-    "dz.model": "Modelo \u25be",
     "dz.mNew": "Nuevo",
     "dz.mNewHint": "Vac\u00eda el lienzo y empieza de cero",
+    "dz.mbModel": "Modelo",
+    "dz.mbInsert": "Insertar",
+    "dz.mbView": "Ver",
+    "dz.mbDb": "Base de datos",
+    "dz.examplesPlain": "Ejemplos",
+    "dz.mNaming": "Nomenclatura\u2026",
+    "dz.mRelation": "Relaci\u00f3n",
+    "dz.mIdent": "Identificadora",
+    "dz.mNoIdent": "No identificadora",
+    "dz.mM2M": "Muchos a muchos",
+    "dz.mPanel": "Panel del modelo",
+    "dz.tipTable": "Tabla nueva",
+    "dz.tipSchema": "Esquema nuevo",
+    "dz.tipExport": "Exportar",
     "dz.openModelHint": "Lee un .xml de Schemir",
     "dz.saveModelHint": "Escribe el modelo en un .xml",
-    "dz.examples": "Ejemplos \u25be",
     "dz.exportSqlHint": "El script que crea el modelo entero",
     "dz.exportPrismaHint": "El schema.prisma equivalente",
     "dz.ejSeguridad": "Seguridad (usuarios y permisos)",
@@ -225,7 +234,6 @@ const I18N = {
     "dz.badXml": "El archivo no es XML v\u00e1lido.",
     "dz.notModel": "El archivo no es un modelo de Schemir (falta el elemento schemir-model).",
     "dz.emptyModel": "El modelo del archivo no tiene ninguna tabla.",
-    "dz.addSchema": "+ Esquema",
     "dz.newSchema": "+ nuevo esquema\u2026",
     "dz.newSchemaTitle": "Nuevo esquema",
     "dz.schemaName": "Nombre del esquema",
@@ -401,23 +409,32 @@ const I18N = {
     "theme.system": "System",
     "mode.compare": "Compare",
     "mode.design": "Design",
-    "dz.addTable": "+ Table",
     "dz.dialect": "Dialect",
     "dz.exportSql": "Export SQL",
     "dz.exportPrisma": "Export Prisma",
-    "dz.clear": "Clear",
     "dz.clearConfirm": "Clear the whole designer model?",
     "dz.empty": "Add a table to start your model.",
     "dz.relations": "Relations (foreign keys)",
     "dz.treeHead": "Model",
     "dz.treeResize": "Drag to change the width; double-click for the usual one",
-    "dz.export": "Export \u25be",
-    "dz.model": "Model \u25be",
     "dz.mNew": "New",
     "dz.mNewHint": "Empties the canvas and starts from scratch",
+    "dz.mbModel": "Model",
+    "dz.mbInsert": "Insert",
+    "dz.mbView": "View",
+    "dz.mbDb": "Database",
+    "dz.examplesPlain": "Examples",
+    "dz.mNaming": "Naming standards\u2026",
+    "dz.mRelation": "Relationship",
+    "dz.mIdent": "Identifying",
+    "dz.mNoIdent": "Non-identifying",
+    "dz.mM2M": "Many to many",
+    "dz.mPanel": "Model panel",
+    "dz.tipTable": "New table",
+    "dz.tipSchema": "New schema",
+    "dz.tipExport": "Export",
     "dz.openModelHint": "Reads a Schemir .xml",
     "dz.saveModelHint": "Writes the model to an .xml",
-    "dz.examples": "Examples \u25be",
     "dz.exportSqlHint": "The script that creates the whole model",
     "dz.exportPrismaHint": "The matching schema.prisma",
     "dz.ejSeguridad": "Security (users and permissions)",
@@ -609,7 +626,6 @@ const I18N = {
     "dz.badXml": "The file is not valid XML.",
     "dz.notModel": "The file is not a Schemir model (no schemir-model element).",
     "dz.emptyModel": "The model in the file has no tables.",
-    "dz.addSchema": "+ Schema",
     "dz.newSchema": "+ new schema\u2026",
     "dz.newSchemaTitle": "New schema",
     "dz.schemaName": "Schema name",
@@ -6445,7 +6461,7 @@ document.getElementById("design-version").addEventListener("change", (e) => {
   renderDesigner();
 });
 
-document.getElementById("add-table").addEventListener("click", () => {
+function nuevaTabla() {
   const n = design.tables.length;
   const nueva = {
     id: "t" + design.seq++,
@@ -6459,9 +6475,11 @@ document.getElementById("add-table").addEventListener("click", () => {
   dzJoinArea(nueva);
   saveDesign();
   renderDesigner();
-});
+}
+document.getElementById("add-table").addEventListener("click", nuevaTabla);
 
-document.getElementById("add-schema").addEventListener("click", () => askNewSchema().then(renderDesigner));
+function nuevoEsquema() { return askNewSchema().then(renderDesigner); }
+document.getElementById("add-schema").addEventListener("click", nuevoEsquema);
 
 document.getElementById("design-area").addEventListener("change", (e) => setArea(e.target.value));
 
@@ -6556,70 +6574,137 @@ async function modeloNuevo() {
   document.getElementById("design-output").hidden = true;
 }
 
-// ── Un boton con desplegable ────────────────────────────────────────────────
-/** Cuelga un menu de un boton de la barra.
- *
- *  Las opciones se piden CADA VEZ que se abre, no una sola al montarlo: asi una
- *  opcion puede salir apagada segun como este el modelo en ese momento —exportar
- *  sin tablas no exporta nada— sin que haya que acordarse de refrescar el menu
- *  desde los diez sitios que tocan el modelo. */
-function dzMenu(btn, opciones) {
-  let abierto = null;
-  const cerrar = () => {
-    if (!abierto) return;
-    abierto.remove();
-    abierto = null;
-    btn.classList.remove("abierto");
-    document.removeEventListener("mousedown", fuera, true);
-    document.removeEventListener("keydown", tecla, true);
-    window.removeEventListener("resize", cerrar);
-  };
-  const fuera = (e) => { if (abierto && !abierto.contains(e.target) && !btn.contains(e.target)) cerrar(); };
-  const tecla = (e) => { if (e.key === "Escape") { e.preventDefault(); cerrar(); } };
+// ── Menus: un desplegable, con submenus ─────────────────────────────────────
+// Solo puede haber UNO abierto en todo el programa. Tenerlo en una variable de
+// modulo y no dentro de cada boton es lo que permite que, con un menu abierto,
+// pasar por encima de otro lo cambie —que es como se comporta una barra de
+// menus de verdad— sin que los botones tengan que conocerse entre si.
+let dzMenuAbierto = null;
 
-  btn.addEventListener("click", () => {
-    if (abierto) { cerrar(); return; }
-    const caja = document.createElement("div");
-    caja.className = "dz-menu";
-    for (const o of opciones()) {
-      if (o.sep) {
-        const hr = document.createElement("div");
-        hr.className = "dz-menu-sep";
-        caja.appendChild(hr);
-        continue;
-      }
-      const it = document.createElement("button");
-      it.type = "button";
-      it.className = "dz-menu-it";
-      it.disabled = !!o.off;
-      const tt = document.createElement("span");
-      tt.className = "dz-menu-t";
-      tt.textContent = o.label;
-      it.appendChild(tt);
-      if (o.hint) {
-        const hh = document.createElement("span");
-        hh.className = "dz-menu-h";
-        hh.textContent = o.hint;
-        it.appendChild(hh);
-      }
-      it.addEventListener("click", () => { cerrar(); o.run(); });
-      caja.appendChild(it);
+function dzCerrarMenu() {
+  if (!dzMenuAbierto) return;
+  dzMenuAbierto.caja.remove();
+  dzMenuAbierto.btn.classList.remove("abierto");
+  dzMenuAbierto = null;
+  document.removeEventListener("mousedown", dzFueraMenu, true);
+  document.removeEventListener("keydown", dzTeclaMenu, true);
+  window.removeEventListener("resize", dzCerrarMenu);
+}
+function dzFueraMenu(e) {
+  if (!dzMenuAbierto) return;
+  if (!dzMenuAbierto.caja.contains(e.target) && !dzMenuAbierto.btn.contains(e.target)) dzCerrarMenu();
+}
+function dzTeclaMenu(e) {
+  if (e.key === "Escape") { e.preventDefault(); dzCerrarMenu(); }
+}
+
+/** Pinta una lista de opciones y devuelve su caja.
+ *
+ *  Se llama a si misma para los submenus, asi que un submenu puede tener otro
+ *  sin que haya nada que cambiar. Las opciones llegan ya resueltas: quien abre
+ *  el menu las pide en ese momento, de modo que «Guardar» sale apagado o no
+ *  segun como este el modelo AL ABRIRLO y no segun como estaba al arrancar. */
+function dzPintarLista(items, clase) {
+  const caja = document.createElement("div");
+  caja.className = clase || "dz-menu";
+  let fly = null;
+  for (const o of items) {
+    if (!o) {
+      const hr = document.createElement("div");
+      hr.className = "dz-menu-sep";
+      caja.appendChild(hr);
+      continue;
     }
-    const r = btn.getBoundingClientRect();
-    caja.style.left = Math.round(r.left) + "px";
-    caja.style.top = Math.round(r.bottom + 4) + "px";
-    document.body.appendChild(caja);
-    // Recolocado si se sale de la ventana: la barra llega hasta el borde derecho
-    // y un menu de 230px abierto en el ultimo boton se saldria siempre.
-    const c = caja.getBoundingClientRect();
-    if (c.right > window.innerWidth - 8) caja.style.left = Math.round(window.innerWidth - c.width - 8) + "px";
-    if (c.bottom > window.innerHeight - 8) caja.style.top = Math.round(r.top - c.height - 4) + "px";
-    abierto = caja;
-    btn.classList.add("abierto");
-    document.addEventListener("mousedown", fuera, true);
-    document.addEventListener("keydown", tecla, true);
-    window.addEventListener("resize", cerrar);
-  });
+    const it = document.createElement("button");
+    it.type = "button";
+    it.className = "dz-menu-it" + (o.on ? " marcado" : "");
+    it.disabled = !!o.off;
+    const tt = document.createElement("span");
+    tt.className = "dz-menu-t";
+    tt.textContent = o.label;
+    it.appendChild(tt);
+    if (o.hint) {
+      const hh = document.createElement("span");
+      hh.className = "dz-menu-h";
+      hh.textContent = o.hint;
+      it.appendChild(hh);
+    }
+    if (o.sub) {
+      const ch = document.createElement("span");
+      ch.className = "dz-menu-ch";
+      ch.textContent = "\u203a";
+      it.appendChild(ch);
+      it.setAttribute("aria-haspopup", "true");
+    }
+    it.addEventListener("mouseenter", () => {
+      // Cada vez que el raton entra en OTRA opcion se cierra el submenu que
+      // hubiera. Entrar en el propio submenu no dispara esto, asi que se queda
+      // abierto mientras se recorre, que es lo que uno espera.
+      if (fly) { fly.remove(); fly = null; }
+      if (!o.sub || o.off) return;
+      const sub = dzPintarLista(o.sub(), "dz-menu dz-submenu");
+      caja.appendChild(sub);
+      sub.style.left = Math.round(caja.getBoundingClientRect().width - 4) + "px";
+      sub.style.top = Math.round(it.offsetTop - 5) + "px";
+      const s = sub.getBoundingClientRect();
+      if (s.right > window.innerWidth - 8) sub.style.left = Math.round(4 - s.width) + "px";
+      if (s.bottom > window.innerHeight - 8) {
+        sub.style.top = Math.round(it.offsetTop - 5 - (s.bottom - window.innerHeight + 8)) + "px";
+      }
+      fly = sub;
+    });
+    if (!o.sub) it.addEventListener("click", () => { dzCerrarMenu(); o.run(); });
+    caja.appendChild(it);
+  }
+  return caja;
+}
+
+function dzAbrirMenu(btn, items) {
+  const eraEste = dzMenuAbierto && dzMenuAbierto.btn === btn;
+  dzCerrarMenu();
+  if (eraEste) return;
+  const caja = dzPintarLista(items);
+  const r = btn.getBoundingClientRect();
+  caja.style.left = Math.round(r.left) + "px";
+  caja.style.top = Math.round(r.bottom + 4) + "px";
+  document.body.appendChild(caja);
+  // Recolocado si se sale de la ventana: la barra llega al borde derecho y un
+  // menu abierto en el ultimo boton se saldria siempre.
+  const c = caja.getBoundingClientRect();
+  if (c.right > window.innerWidth - 8) caja.style.left = Math.round(window.innerWidth - c.width - 8) + "px";
+  if (c.bottom > window.innerHeight - 8) caja.style.top = Math.round(r.top - c.height - 4) + "px";
+  btn.classList.add("abierto");
+  dzMenuAbierto = { btn, caja };
+  document.addEventListener("mousedown", dzFueraMenu, true);
+  document.addEventListener("keydown", dzTeclaMenu, true);
+  window.addEventListener("resize", dzCerrarMenu);
+}
+
+/** Cuelga un desplegable de un boton suelto. */
+function dzMenu(btn, opciones) {
+  if (!btn) return;
+  btn.addEventListener("click", () => dzAbrirMenu(btn, opciones()));
+}
+
+/** Monta una barra de menus. */
+function dzMenuBar(caja, menus) {
+  if (!caja) return;
+  caja.innerHTML = "";
+  for (const m of menus) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "dz-mb-btn";
+    // La etiqueta lleva `data-i18n` para que la traduzca el mismo recorrido que
+    // traduce el resto del HTML; las OPCIONES se traducen solas porque se piden
+    // con `t()` cada vez que se abre el menu.
+    b.dataset.i18n = m.clave;
+    b.textContent = t(m.clave);
+    b.addEventListener("click", () => dzAbrirMenu(b, m.items()));
+    b.addEventListener("mouseenter", () => {
+      if (dzMenuAbierto && dzMenuAbierto.btn !== b) dzAbrirMenu(b, m.items());
+    });
+    caja.appendChild(b);
+  }
 }
 
 // ── Modelos de ejemplo ──────────────────────────────────────────────────────
@@ -6955,19 +7040,79 @@ dzMenu(document.getElementById("export-menu"), () => {
   ];
 });
 
-// Todo lo que es «el modelo entero» —vaciarlo, traerlo, llevarselo, o empezar
-// por uno hecho— en un solo sitio. Eran cinco botones en una barra que se
-// partia en dos filas, y ninguno de los cinco se pulsa mientras se modela.
-dzMenu(document.getElementById("model-menu"), () => {
-  const vacio = !design.tables.length;
-  return [
-    { label: t("dz.mNew"), hint: t("dz.mNewHint"), run: modeloNuevo },
-    { label: t("dz.openModel"), hint: t("dz.openModelHint"), run: modeloAbrir },
-    { label: t("dz.saveModel"), hint: vacio ? t("dz.emptyNoModel") : t("dz.saveModelHint"), off: vacio, run: modeloGuardar },
-    { sep: true },
-    ...DZ_EJEMPLOS.map((ej) => ({ label: t(ej.clave), hint: t(ej.hint), run: () => cargarEjemplo(ej) })),
-  ];
-});
+/** Ensena u oculta el panel del modelo. */
+function dzTogglePanel() {
+  const aside = document.querySelector(".dz-tree");
+  const grip = document.getElementById("dz-tree-grip");
+  if (!aside) return;
+  const seVe = !aside.hidden;
+  aside.hidden = seVe;
+  if (grip) grip.hidden = seVe;
+  drawDesignEdges();
+}
+
+/** Las opciones de un `select` de la barra, como submenu.
+ *
+ *  Se leen del propio desplegable en vez de rehacer la lista aqui: el motor y
+ *  la version los llena quien sabe de eso, y copiar esa logica en el menu seria
+ *  tener dos sitios donde equivocarse. */
+function dzSubDeSelect(id) {
+  const sel = document.getElementById(id);
+  if (!sel) return [];
+  return [...sel.options].map((o) => ({
+    label: o.textContent, on: o.value === sel.value,
+    run: () => { sel.value = o.value; sel.dispatchEvent(new Event("change")); },
+  }));
+}
+
+// Lo que no se toca mientras se modela vive en la barra de menus; lo que se
+// pulsa a cada rato, en la fila de iconos de debajo.
+dzMenuBar(document.getElementById("dz-menubar"), [
+  { clave: "dz.mbModel", items: () => {
+    const vacio = !design.tables.length;
+    return [
+      { label: t("dz.mNew"), hint: t("dz.mNewHint"), run: modeloNuevo },
+      { label: t("dz.openModel"), hint: t("dz.openModelHint"), run: modeloAbrir },
+      { label: t("dz.saveModel"), hint: vacio ? t("dz.emptyNoModel") : t("dz.saveModelHint"), off: vacio, run: modeloGuardar },
+      null,
+      { label: t("dz.examplesPlain"), sub: () =>
+        DZ_EJEMPLOS.map((ej) => ({ label: t(ej.clave), hint: t(ej.hint), run: () => cargarEjemplo(ej) })) },
+      null,
+      { label: t("dz.mNaming"), run: openNamingEditor },
+    ];
+  } },
+  { clave: "dz.mbInsert", items: () => [
+    { label: t("dz.tipTable"), run: nuevaTabla },
+    { label: t("dz.tipSchema"), off: !dz?.supports_schemas, run: nuevoEsquema },
+    null,
+    { label: t("dz.mRelation"), sub: () => [
+      { label: t("dz.mIdent"), on: dzTool === "ident", run: () => dzSetTool("ident") },
+      { label: t("dz.mNoIdent"), on: dzTool === "noident", run: () => dzSetTool("noident") },
+      { label: t("dz.mM2M"), on: dzTool === "m2m", run: () => dzSetTool("m2m") },
+    ] },
+    null,
+    { label: t("dz.domainNew"), run: () => openDomainEditor(null) },
+    { label: t("dz.areaNew"), run: () => openAreaEditor(null) },
+  ] },
+  { clave: "dz.mbView", items: () => [
+    { label: t("dz.viewLogical"), on: dzLogical(), run: () => setView("logical") },
+    { label: t("dz.viewPhysical"), on: !dzLogical(), run: () => setView("physical") },
+    null,
+    { label: t("dz.mPanel"), on: !document.querySelector(".dz-tree")?.hidden, run: dzTogglePanel },
+  ] },
+  { clave: "dz.mbDb", items: () => {
+    const vacio = !design.tables.length;
+    return [
+      { label: t("dz.dialect"), sub: () => dzSubDeSelect("design-dialect") },
+      { label: t("dz.version"), sub: () => dzSubDeSelect("design-version") },
+      null,
+      { label: t("dz.exportSql"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportSqlHint"), off: vacio,
+        run: () => showDesignOutput(t("dz.sqlTitle"), designToSql(design.dialect)) },
+      { label: t("dz.exportPrisma"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportPrismaHint"), off: vacio,
+        run: () => showDesignOutput(t("dz.prismaTitle"), designToPrisma()) },
+    ];
+  } },
+]);
 
 
 document.getElementById("copy-design").addEventListener("click", async (e) => {
