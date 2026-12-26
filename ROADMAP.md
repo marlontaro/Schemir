@@ -886,6 +886,15 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Columnas calculadas**, que son otra cosa distinta de las que se autogeneran: una de
+  identidad recibe un valor **una** vez, al insertar, y ahí se queda; una calculada no tiene
+  valor propio nunca. Se leen en los cuatro motores y se escriben como cada uno las quiere
+  —SQL Server no admite el tipo delante, PostgreSQL exige el `STORED`—. En el diseñador
+  entran por el desplegable que ya responde *quién pone el valor*, con dos opciones según se
+  guarde el resultado o se recalcule, y la casilla del valor por defecto pasa a ser la de la
+  expresión: son la respuesta a la misma pregunta y nunca se usan a la vez. Cambiar la
+  expresión **quita la columna y la vuelve a poner**, porque ningún motor tiene un `ALTER`
+  que la cambie, y eso es seguro justamente porque la columna no guarda nada propio.
 - **Mapeo de tipos entre motores.** El tipo se traduce al del destino cuando los dos motores
   son distintos: `nvarchar(50)` sale como `varchar(50)` en PostgreSQL y `uniqueidentifier`
   como `uuid`. Se traduce por **concepto** y no motor a motor — cuatro motores dan doce
@@ -1000,9 +1009,6 @@ El hueco que queda de aquellos dos es el del modelo común: de cada columna guar
 tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
 autogenera — pero nada más —.
 
-- **Columnas calculadas**, que son otra cosa distinta de las que se autogeneran:
-  `GENERATED ALWAYS AS (<expresión>)` (y las columnas calculadas de SQL Server) se leen hoy
-  como una columna normal del tipo que devuelve la expresión, así que la expresión se pierde.
 - **Leer las restricciones `UNIQUE` como restricciones y no como índices únicos.** SQL Server
   las implementa con un índice único y Schemir las lee de `sys.indexes`, así que las emite con
   un `CREATE UNIQUE INDEX` aparte donde SSDT las mete dentro del `CREATE TABLE`. El estado
