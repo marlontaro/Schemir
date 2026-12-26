@@ -111,6 +111,12 @@ const I18N = {
     "dz.saveModelHint": "Escribe el modelo en un .xml",
     "dz.exportSqlHint": "El script que crea el modelo entero",
     "dz.exportPrismaHint": "El schema.prisma equivalente",
+    "dz.exportSvg": "Exportar diagrama (SVG)",
+    "dz.exportSvgHint": "La imagen de lo que ves, para un documento",
+    "dz.svgSave": "Guardar el diagrama",
+    "dz.svgDone": "Diagrama guardado",
+    "dz.svgFail": "No se pudo guardar el diagrama.",
+    "dz.svgEmpty": "No hay diagrama que exportar: no se ve ninguna tabla.",
     "dz.ejSeguridad": "Seguridad (usuarios y permisos)",
     "dz.ejSeguridadHint": "Usuario, rol y permiso, con sus dos tablas de cruce",
     "dz.ejVentas": "Ventas",
@@ -570,6 +576,12 @@ const I18N = {
     "dz.saveModelHint": "Writes the model to an .xml",
     "dz.exportSqlHint": "The script that creates the whole model",
     "dz.exportPrismaHint": "The matching schema.prisma",
+    "dz.exportSvg": "Export diagram (SVG)",
+    "dz.exportSvgHint": "A picture of what you see, for a document",
+    "dz.svgSave": "Save the diagram",
+    "dz.svgDone": "Diagram saved",
+    "dz.svgFail": "Could not save the diagram.",
+    "dz.svgEmpty": "There is no diagram to export: no tables are showing.",
     "dz.ejSeguridad": "Security (users and permissions)",
     "dz.ejSeguridadHint": "User, role and permission, with their two join tables",
     "dz.ejVentas": "Sales",
@@ -7170,6 +7182,185 @@ function designToPrisma() {
   return out;
 }
 
+// ── El diagrama como imagen ─────────────────────────────────────────────────
+
+/** Escapa un texto para que quepa dentro de un SVG. */
+function svgEsc(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** Un color calculado, o `nada` si es transparente. */
+function svgColor(v, nada) {
+  const c = String(v || "").trim();
+  if (!c || c === "transparent" || /rgba\([^)]*,\s*0\s*\)$/.test(c)) return nada;
+  return c;
+}
+
+/** El diagrama de ahora mismo, como un SVG que se abre en cualquier parte.
+ *
+ *  Se MIDE el lienzo en vez de volver a calcular donde va cada cosa. El
+ *  diseñador ya coloco las tarjetas, las filas y las lineas, y re-deducirlo
+ *  aqui seria escribir por segunda vez una maquetacion que ya existe: se
+ *  separarian al primer cambio en el CSS, y la imagen dejaria de parecerse a
+ *  lo que tienes delante. Asi que se leen las posiciones con `offset*` —que el
+ *  zoom no toca— y los colores y tipografias con `getComputedStyle`.
+ *
+ *  Sale lo que SE VE: el recorte del area que estes mirando, el nivel de
+ *  detalle que tengas puesto y el tema claro u oscuro. Es mas predecible que
+ *  adivinar lo que querias. */
+function dzDiagramaSvg() {
+  const zona = document.getElementById("dz-scale");
+  if (!zona) return "";
+  const tarjetas = [...zona.querySelectorAll(".dz-table")];
+  if (!tarjetas.length) return "";
+
+  // El recuadro justo de lo que hay, con un margen para que no quede pegado.
+  const AIRE = 24;
+  const x0 = Math.min(...tarjetas.map((c) => c.offsetLeft)) - AIRE;
+  const y0 = Math.min(...tarjetas.map((c) => c.offsetTop)) - AIRE;
+  const x1 = Math.max(...tarjetas.map((c) => c.offsetLeft + c.offsetWidth)) + AIRE;
+  const y1 = Math.max(...tarjetas.map((c) => c.offsetTop + c.offsetHeight)) + AIRE;
+  const ancho = Math.ceil(x1 - x0);
+  const alto = Math.ceil(y1 - y0);
+
+  const est = getComputedStyle(document.body);
+  const fondo = svgColor(est.backgroundColor, "#ffffff");
+  const partes = [];
+  partes.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${ancho}" height="${alto}"` +
+      ` viewBox="0 0 ${ancho} ${alto}" font-family="${svgEsc(est.fontFamily)}">`
+  );
+  partes.push(
+    '<defs>' +
+      '<marker id="crow" viewBox="0 0 12 12" refX="0" refY="6" markerWidth="12" markerHeight="12"' +
+      ' markerUnits="userSpaceOnUse" orient="auto"><path d="M0 1 L10 6 M0 6 L10 6 M0 11 L10 6"' +
+      ' fill="none" stroke="currentColor" stroke-width="1.5"/></marker>' +
+      '<marker id="one" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12"' +
+      ' markerUnits="userSpaceOnUse" orient="auto"><path d="M8 1 L8 11"' +
+      ' fill="none" stroke="currentColor" stroke-width="1.5"/></marker>' +
+    '</defs>'
+  );
+  partes.push(`<rect width="${ancho}" height="${alto}" fill="${fondo}"/>`);
+
+  // Las lineas van DEBAJO de las tarjetas, como en el lienzo.
+  const lineas = [...zona.querySelectorAll("#dz-edges polyline")];
+  for (const l of lineas) {
+    const e = getComputedStyle(l);
+    const trazo = svgColor(e.stroke, "#888888");
+    const pts = (l.getAttribute("points") || "")
+      .trim().split(/\s+/)
+      .map((p) => { const [a, b] = p.split(","); return `${(+a - x0).toFixed(1)},${(+b - y0).toFixed(1)}`; })
+      .join(" ");
+    const guion = e.strokeDasharray && e.strokeDasharray !== "none"
+      ? ` stroke-dasharray="${svgEsc(e.strokeDasharray)}"` : "";
+    partes.push(
+      `<polyline points="${pts}" fill="none" stroke="${trazo}" color="${trazo}"` +
+        ` stroke-width="${e.strokeWidth || 1.5}"${guion} marker-start="url(#crow)" marker-end="url(#one)"/>`
+    );
+  }
+  // Las frases verbales, que en logico cuelgan de la linea.
+  for (const tx of zona.querySelectorAll("#dz-edges text")) {
+    const e = getComputedStyle(tx);
+    partes.push(
+      `<text x="${(+tx.getAttribute("x") - x0).toFixed(1)}" y="${(+tx.getAttribute("y") - y0).toFixed(1)}"` +
+        ` font-size="${e.fontSize}" fill="${svgColor(e.fill, "#888")}"` +
+        ` text-anchor="${tx.getAttribute("text-anchor") || "start"}">${svgEsc(tx.textContent)}</text>`
+    );
+  }
+
+  tarjetas.forEach((card, idx) => {
+    const cx = card.offsetLeft - x0;
+    const cy = card.offsetTop - y0;
+    const cw = card.offsetWidth;
+    const ch = card.offsetHeight;
+    const ec = getComputedStyle(card);
+    const radio = parseFloat(ec.borderTopLeftRadius) || 8;
+    // Cada tarjeta en su grupo y con su recorte: un nombre largo se corta en
+    // el borde igual que en pantalla, en vez de salirse por encima de la de
+    // al lado.
+    // Por indice y no por posicion: dos tarjetas superpuestas caerian en el
+    // mismo id, y la segunda se recortaria con la caja de la primera.
+    const clip = "c" + idx;
+    partes.push(`<g><clipPath id="${clip}"><rect x="${cx}" y="${cy}" width="${cw}" height="${ch}" rx="${radio}"/></clipPath>`);
+    partes.push(
+      `<rect x="${cx}" y="${cy}" width="${cw}" height="${ch}" rx="${radio}"` +
+        ` fill="${svgColor(ec.backgroundColor, "#fff")}" stroke="${svgColor(ec.borderTopColor, "#ccc")}"` +
+        ` stroke-width="${parseFloat(ec.borderTopWidth) || 1}"/>`
+    );
+    partes.push(`<g clip-path="url(#${clip})">`);
+
+    // La cabecera lleva su propio fondo y su raya de abajo.
+    const head = card.querySelector(".dz-head");
+    if (head) {
+      const eh = getComputedStyle(head);
+      const hf = svgColor(eh.backgroundColor, null);
+      if (hf) {
+        partes.push(`<rect x="${cx}" y="${cy + head.offsetTop}" width="${cw}" height="${head.offsetHeight}" fill="${hf}"/>`);
+      }
+      const raya = svgColor(eh.borderBottomColor, null);
+      if (raya && parseFloat(eh.borderBottomWidth) > 0) {
+        const yy = cy + head.offsetTop + head.offsetHeight;
+        partes.push(`<line x1="${cx}" y1="${yy}" x2="${cx + cw}" y2="${yy}" stroke="${raya}" stroke-width="${parseFloat(eh.borderBottomWidth)}"/>`);
+      }
+    }
+    // Y la raya que separa la clave primaria del resto.
+    for (const caja of card.querySelectorAll(".dz-cols")) {
+      const e2 = getComputedStyle(caja);
+      const raya = svgColor(e2.borderBottomColor, null);
+      if (raya && parseFloat(e2.borderBottomWidth) > 0) {
+        const yy = cy + caja.offsetTop + caja.offsetHeight;
+        partes.push(`<line x1="${cx}" y1="${yy}" x2="${cx + cw}" y2="${yy}" stroke="${raya}" stroke-width="${parseFloat(e2.borderBottomWidth)}"/>`);
+      }
+    }
+
+    // Los textos: se cogen las HOJAS, los elementos que no tienen dentro otro
+    // con texto. Asi cada cadena se escribe una sola vez y en su sitio, sin
+    // repetir la del padre encima.
+    for (const el of card.querySelectorAll("*")) {
+      // Los CONTROLES no son parte del diagrama. El lapiz, la equis y el asa
+      // de arrastre estan ahi para manejar la tarjeta, y en una imagen que va
+      // a un documento solo serian ruido: nadie puede pulsarlos.
+      if (el.tagName === "BUTTON" || el.classList.contains("dz-move")) continue;
+      if (el.children.length && [...el.children].some((h) => h.textContent.trim())) continue;
+      const txt = el.textContent.trim();
+      if (!txt) continue;
+      if (el.offsetParent === null && !card.contains(el.offsetParent)) continue;
+      const e3 = getComputedStyle(el);
+      if (e3.display === "none" || e3.visibility === "hidden") continue;
+      // La linea base, a ojo pero igual en todas: el centro de la caja mas
+      // media altura de letra.
+      const alturaLinea = el.offsetHeight || parseFloat(e3.fontSize) * 1.4;
+      const base = cy + el.offsetTop + alturaLinea / 2 + parseFloat(e3.fontSize) * 0.35;
+      const izq = cx + el.offsetLeft;
+      partes.push(
+        `<text x="${izq.toFixed(1)}" y="${base.toFixed(1)}" font-size="${e3.fontSize}"` +
+          ` font-weight="${e3.fontWeight}" fill="${svgColor(e3.color, "#222")}">${svgEsc(txt)}</text>`
+      );
+    }
+    partes.push("</g></g>");
+  });
+  partes.push("</svg>");
+  return partes.join("\n");
+}
+
+/** Guarda el diagrama como SVG. */
+async function dzExportarDiagrama() {
+  const svg = dzDiagramaSvg();
+  if (!svg) { alert(t("dz.svgEmpty")); return; }
+  try {
+    const nombre = (design.area || "modelo").replace(/[^\w\-]+/g, "_").toLowerCase() + ".svg";
+    const path = await saveFileDialog(t("dz.svgSave"), nombre, "SVG", "svg");
+    if (path) {
+      await invoke("save_text_file", { path, content: svg });
+      setDzStatus(t("dz.svgDone"));
+    }
+  } catch (e) {
+    alert(t("dz.svgFail") + "\n\n" + (e?.message || e));
+  }
+}
+
 function showDesignOutput(title, text) {
   lastDesignOut = text;
   document.getElementById("dz-output-title").textContent = title;
@@ -8441,6 +8632,8 @@ dzMenuBar(document.getElementById("dz-menubar"), [
       null,
       { label: t("dz.exportSql"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportSqlHint"), off: vacio,
         run: () => showDesignOutput(t("dz.sqlTitle"), designToSql(design.dialect)) },
+      { label: t("dz.exportSvg"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportSvgHint"), off: vacio,
+        run: dzExportarDiagrama },
       { label: t("dz.exportPrisma"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportPrismaHint"), off: vacio,
         run: () => showDesignOutput(t("dz.prismaTitle"), designToPrisma()) },
     ];

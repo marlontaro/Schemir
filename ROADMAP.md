@@ -160,6 +160,24 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Exportar el diagrama como imagen (SVG)**, que es lo que hace falta para meter el
+  modelo en un documento, un ticket o un correo. Esta en Base de datos ▸ Exportar diagrama.
+    - **Se MIDE el lienzo en vez de volver a calcular donde va cada cosa.** El disenador ya
+      coloco las tarjetas, las filas y las lineas; re-deducirlo en el exportador seria
+      escribir por segunda vez una maquetacion que ya existe, las dos copias se separarian
+      al primer cambio en el CSS y la imagen dejaria de parecerse a lo que tienes delante.
+      Asi que las posiciones se leen con `offset*` y los colores y tipografias con
+      `getComputedStyle`.
+    - Eso ademas resuelve el zoom solo: `offsetLeft` es maquetacion y no lo toca la
+      transformacion CSS, asi que al 50 % sale **el mismo SVG byte a byte** que al 100 %.
+      Comprobado.
+    - **Los controles no salen.** El lapiz, la equis y el asa de arrastre estan ahi para
+      manejar la tarjeta; en una imagen que va a un documento solo serian ruido, porque
+      nadie puede pulsarlos.
+    - Sale **lo que se ve**: el recorte de lo que hay, el area tematica que tengas puesta,
+      la vista logica con sus frases verbales o la fisica con tipos, y el tema claro u
+      oscuro. Es mas predecible que adivinar lo que querias.
+
 - **Comparar datos de filas en SQL Server**, que hasta ahora solo sabia SQLite. Es la
   misma pestania de siempre; lo que faltaba era el lector de filas.
     - **La conversion a texto la hace el motor, no nosotros**, y es la decision de la
