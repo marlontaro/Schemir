@@ -886,6 +886,17 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **El editor de tabla, por pestañas.** Columnas, índices y comprobaciones estaban
+  apilados y se repartían el alto del diálogo, con un reparto al revés de lo que uno
+  quiere: con quince columnas se veían **cinco** —240 píxeles de los 678 que ocupa la
+  lista— mientras «Sin índices» y «Sin comprobaciones» se llevaban doscientos cincuenta
+  para no decir nada. Con pestañas, la que miras se queda con todo el alto: once de
+  quince. Lo que se pierde al esconder una sección detrás de una pestaña es saber si la
+  tabla tiene índices sin ir a mirar, así que cada pestaña lleva su número, y el cero se
+  dice apagado porque no pesa lo mismo que un tres. En lógico no sale la tira: ahí no hay
+  nada que elegir. De paso, quién decide lo que se ve quedó en un solo sitio; antes
+  `ixCaja.hidden` se escribía en tres.
+
 - **Moverse por un modelo de ochenta y cuatro tablas.** Probando el importador con un
   esquema real salieron tres cosas que con cuatro tablas no se ven. La primera, que el
   lienzo mide 15124×5991 y la ventana enseña 1115×665: **se ve el 0,8 % del modelo**, y
