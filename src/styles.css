@@ -524,6 +524,30 @@ body.dz-full .designer-bar {
 /* `min-height: 0` en los dos: sin eso un hijo flexible no se encoge por debajo
    de su contenido y el lienzo empujaría la barra de estado fuera de la pantalla. */
 .dz-workspace { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
+/* Los mandos del lienzo del diseñador. Mismas medidas que los del diagrama del
+   comparador (`.er-controls`) a propósito: son el mismo gesto en los dos
+   sitios y no hay razón para que se vean distintos. */
+.dz-zoombar { position: absolute; top: 12px; right: 12px; z-index: 20; display: flex; flex-direction: column; gap: 5px; }
+.dz-zoombar button {
+  width: 30px; height: 30px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); border-radius: 7px; cursor: pointer; font-size: 15px; font-weight: 700;
+  display: grid; place-items: center; box-shadow: var(--shadow-sm);
+}
+.dz-zoombar button:hover { background: var(--surface-3); }
+.dz-zoombar button:disabled { opacity: 0.4; cursor: default; }
+/* El porcentaje necesita sitio para «100%» y no es un botón de un solo signo. */
+.dz-zoombar .dz-zoom-pct { width: auto; min-width: 46px; padding: 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* Pantalla completa: fuera la cabecera, los menús, la barra y el árbol. Queda
+   el lienzo, sus mandos y la barra de estado, que es la que dice el zoom y las
+   cuentas. Se sale con el mismo botón o con Esc. */
+body.dz-max .topbar,
+body.dz-max .designer-menubar,
+body.dz-max .designer-bar,
+body.dz-max .dz-tree,
+body.dz-max .dz-tree-grip { display: none; }
+body.dz-max .designer-canvas { border: 0; border-radius: 0; }
+
 body.dz-full .designer-canvas {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   border: 0; border-radius: 0; padding: 0;
@@ -962,16 +986,24 @@ body.dz-tree-resizing { user-select: none; cursor: col-resize; }
 .dz-modal {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   min-width: 360px; max-width: 480px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  /* El que se desplaza es el CUERPO, no el dialogo. Sin esto el dialogo crece
+     con su contenido —una tabla de quince columnas, sus indices y sus
+     comprobaciones— y el pie, que es donde esta Guardar, se sale por debajo de
+     la ventana: el dialogo parecia no tener boton de guardar. Va en la regla
+     de base y no en la del editor de tablas para que valga para todos. */
+  display: flex; flex-direction: column; max-height: 92vh;
 }
-.dz-modal-head { font-weight: 600; font-size: 14px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
-.dz-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+.dz-modal-head { font-weight: 600; font-size: 14px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+/* `min-height: 0` hace falta de verdad: sin el, un hijo flexible se niega a
+   encoger por debajo de su contenido y el `overflow` no llega a entrar. */
+.dz-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; overflow: auto; min-height: 0; flex: 1 1 auto; }
 .dz-modal-body label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .dz-modal-body input, .dz-modal-body select {
   background: var(--bg); border: 1px solid var(--border); color: var(--text);
   border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; outline: none; width: 100%;
 }
 .dz-modal-body input:focus, .dz-modal-body select:focus { border-color: var(--accent); }
-.dz-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+.dz-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); flex: 0 0 auto; background: var(--surface); border-radius: 0 0 var(--radius) var(--radius); }
 
 /* La agarradera de mover y el tirador del ancho. Las dos hacen falta porque el
    encabezado se llenó de controles y la tarjeta trae un ancho fijo. */

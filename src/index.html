@@ -376,6 +376,19 @@
             <div class="dz-palette" id="dz-palette"></div>
 
             <div class="designer-canvas" id="design-canvas"></div>
+
+            <!-- Flotando sobre el lienzo y no en la barra de arriba: el zoom
+                 estaba solo en Ver → Zoom, y con ochenta tablas delante nadie
+                 va a buscarlo a un menú. Mismo sitio y mismos iconos que los
+                 del diagrama del comparador, que es el mismo lienzo para quien
+                 lo usa. -->
+            <div class="dz-zoombar" id="dz-zoombar">
+              <button type="button" id="dz-zoom-pct" class="dz-zoom-pct" data-i18n-title="dz.mZoom100" title="Volver al 100 %">100%</button>
+              <button type="button" id="dz-zoom-in" data-i18n-title="zoom.in" title="Acercar">+</button>
+              <button type="button" id="dz-zoom-out" data-i18n-title="zoom.out" title="Alejar">−</button>
+              <button type="button" id="dz-zoom-fit" data-i18n-title="dz.mZoomFit" title="Ajustar">⤢</button>
+              <button type="button" id="dz-zoom-max" data-i18n-title="zoom.full" title="Pantalla completa">⛶</button>
+            </div>
             <p id="design-empty" class="empty dz-empty-over" data-i18n="dz.empty">Añade una tabla para empezar tu modelo.</p>
           </div>
 

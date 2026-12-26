@@ -95,6 +95,8 @@ const I18N = {
     "dz.mZoomIn": "Acercar",
     "dz.mZoomOut": "Alejar",
     "dz.mZoom100": "Tama\u00f1o real",
+    "dz.mFull": "Pantalla completa",
+    "dz.mFullHint": "Solo el lienzo. Esc para volver",
     "dz.mZoomFit": "Ajustar el modelo",
     "dz.mZoomFitHint": "Lo m\u00e1s grande que quepa entero",
     "dz.mDetAll": "Todo",
@@ -653,6 +655,8 @@ const I18N = {
     "dz.mZoomIn": "Zoom in",
     "dz.mZoomOut": "Zoom out",
     "dz.mZoom100": "Actual size",
+    "dz.mFull": "Fullscreen",
+    "dz.mFullHint": "The canvas alone. Esc to come back",
     "dz.mZoomFit": "Fit the model",
     "dz.mZoomFitHint": "As big as it can be and still fit",
     "dz.mDetAll": "Everything",
@@ -2903,7 +2907,32 @@ function dzSetZoom(k) {
   dzZoom = dzZoomAcota(Math.round(k * 100) / 100);
   try { localStorage.setItem("schemir.zoom", String(dzZoom)); } catch {}
   dzAplicaZoom();
+  dzPintaZoombar();
   renderStatus();
+}
+
+/** El porcentaje de los mandos del lienzo, y apagar el boton que ya no hace
+ *  nada: un `+` que se puede pulsar en el tope maximo miente. */
+function dzPintaZoombar() {
+  const pct = document.getElementById("dz-zoom-pct");
+  if (pct) pct.textContent = Math.round(dzZoom * 100) + "%";
+  const mas = document.getElementById("dz-zoom-in");
+  const menos = document.getElementById("dz-zoom-out");
+  if (mas) mas.disabled = dzZoom >= DZ_ZOOM_MAX;
+  if (menos) menos.disabled = dzZoom <= DZ_ZOOM_MIN;
+}
+
+/** El lienzo solo: fuera la cabecera, los menus, la barra y el arbol.
+ *
+ *  Es lo que ya tenia el diagrama del comparador y le faltaba al disenador, que
+ *  es donde de verdad hace falta: un modelo de ochenta tablas no cabe en la
+ *  mitad de una ventana. */
+function dzPantallaCompleta(on) {
+  const b = document.body.classList.toggle("dz-max", on);
+  // El lienzo cambia de tamano, asi que lo que cabia antes ya no es lo que cabe
+  // ahora: sin esto el zoom «ajustar» se queda contando con la ventana vieja.
+  dzAplicaZoom();
+  return b;
 }
 
 /** Mete el modelo entero en la ventana. Nunca AGRANDA: un modelo de dos tablas
@@ -8147,7 +8176,8 @@ function prismaAModelo(txt) {
             ...(verbos || {}),
           });
         } else if (lista) {
-          listas.push({ modelo: mo.nombre, otro: tipo, campo });
+          const nom = rel ? (/^\s*"([^"]*)"/.exec(rel[1])?.[1] || "") : "";
+          listas.push({ modelo: mo.nombre, otro: tipo, campo, nombre: nom });
         }
         // El lado sin `fields` es la vuelta de la relacion y no lleva columna:
         // la clave foranea esta declarada en el otro modelo.
@@ -8245,8 +8275,19 @@ function prismaAModelo(txt) {
   // exportar a SQL; dejarla fuera perderia la relacion entera sin decirlo.
   const hechas = new Set();
   for (const a of listas) {
-    const vuelta = listas.find((b) => b.modelo === a.otro && b.otro === a.modelo);
+    // Tres condiciones, y las tres hacen falta:
+    //
+    //  - `b !== a`: un arbol —`children Menu[]` con `parent Menu?`— tiene UNA
+    //    sola lista, que se encontraba a si misma y se convertia en una tabla
+    //    intermedia `menu_menu` que nadie habia pedido.
+    //  - el mismo nombre de relacion: dos listas entre los mismos dos modelos
+    //    pero de relaciones DISTINTAS no son una muchos-a-muchos.
+    //  - que no haya ya una foranea con ese nombre: entonces la lista es la
+    //    vuelta de esa foranea, no la mitad de una muchos-a-muchos.
+    const vuelta = listas.find((b) => b !== a && b.modelo === a.otro && b.otro === a.modelo && b.nombre === a.nombre);
     if (!vuelta) continue;
+    if (pendientes.some((p) => p.nombre === a.nombre &&
+        ((p.hija === a.modelo && p.padre === a.otro) || (p.hija === a.otro && p.padre === a.modelo)))) continue;
     const clave = [a.modelo, a.otro].sort().join("\u0001");
     if (hechas.has(clave)) continue;
     hechas.add(clave);
@@ -9872,6 +9913,19 @@ async function cargarEjemplo(ej) {
 }
 
 document.getElementById("auto-layout").addEventListener("click", dzAutoLayout);
+document.getElementById("dz-zoom-in").addEventListener("click", () => dzZoomPaso(1.25));
+document.getElementById("dz-zoom-out").addEventListener("click", () => dzZoomPaso(0.8));
+document.getElementById("dz-zoom-pct").addEventListener("click", () => dzSetZoom(1));
+document.getElementById("dz-zoom-fit").addEventListener("click", dzZoomAjustar);
+document.getElementById("dz-zoom-max").addEventListener("click", () => dzPantallaCompleta());
+// Esc sale de la pantalla completa. Es lo que hace el diagrama del comparador y
+// lo que espera cualquiera, sobre todo cuando la barra de menus no esta.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("dz-max")) {
+    e.preventDefault();
+    dzPantallaCompleta(false);
+  }
+});
 
 dzMenu(document.getElementById("export-menu"), () => {
   const vacio = !design.tables.length;
@@ -10032,6 +10086,9 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     { label: t("dz.mPanel"), on: !document.querySelector(".dz-tree")?.hidden, run: dzTogglePanel },
     null,
     { label: t("dz.mLayout"), hint: t("dz.mLayoutHint"), off: dzVisible().length < 2, run: dzAutoLayout },
+    null,
+    { label: t("dz.mFull"), hint: t("dz.mFullHint"), on: document.body.classList.contains("dz-max"),
+      run: () => dzPantallaCompleta() },
     null,
     { label: t("dz.mZoom"), hint: Math.round(dzZoom * 100) + "%", sub: () => [
       { label: t("dz.mZoomIn"), hint: "Ctrl +", off: dzZoom >= DZ_ZOOM_MAX, run: () => dzZoomPaso(1.25) },
