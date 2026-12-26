@@ -50,6 +50,20 @@ const I18N = {
     "dz.alDistH": "Repartir el hueco a lo ancho",
     "dz.alDistV": "Repartir el hueco a lo alto",
     "dz.stMarked": "{n} tablas marcadas",
+    "dz.mCopy": "Copiar las tablas marcadas",
+    "dz.mCopyHint": "Ctrl+C \u00b7 con sus relaciones, dominios y esquemas",
+    "dz.mPaste": "Pegar",
+    "dz.mPasteHint": "Ctrl+V \u00b7 tambi\u00e9n en otro modelo",
+    "dz.stCopied1": "1 tabla copiada",
+    "dz.stCopied": "{n} tablas copiadas",
+    "dz.stCutRel1": "1 relaci\u00f3n se queda fuera",
+    "dz.stCutRels": "{n} relaciones se quedan fuera",
+    "dz.stPasted1": "1 tabla pegada",
+    "dz.stPasted": "{n} tablas pegadas",
+    "dz.stDomKept1": "1 dominio ya exist\u00eda y se respeta el de aqu\u00ed",
+    "dz.stDomKept": "{n} dominios ya exist\u00edan y se respetan los de aqu\u00ed",
+    "dz.stAlien1": "el tipo {t} no es de este motor",
+    "dz.stAliens": "{n} tipos no son de este motor: {t}",
     "dz.mbView": "Ver",
     "dz.mbDb": "Base de datos",
     "dz.examplesPlain": "Ejemplos",
@@ -489,6 +503,20 @@ const I18N = {
     "dz.alDistH": "Space out horizontally",
     "dz.alDistV": "Space out vertically",
     "dz.stMarked": "{n} tables selected",
+    "dz.mCopy": "Copy the selected tables",
+    "dz.mCopyHint": "Ctrl+C \u00b7 with their relationships, domains and schemas",
+    "dz.mPaste": "Paste",
+    "dz.mPasteHint": "Ctrl+V \u00b7 into another model too",
+    "dz.stCopied1": "1 table copied",
+    "dz.stCopied": "{n} tables copied",
+    "dz.stCutRel1": "1 relationship is left behind",
+    "dz.stCutRels": "{n} relationships are left behind",
+    "dz.stPasted1": "1 table pasted",
+    "dz.stPasted": "{n} tables pasted",
+    "dz.stDomKept1": "1 domain already existed; this model's is kept",
+    "dz.stDomKept": "{n} domains already existed; this model's are kept",
+    "dz.stAlien1": "type {t} is not from this engine",
+    "dz.stAliens": "{n} types are not from this engine: {t}",
     "dz.mbView": "View",
     "dz.mbDb": "Database",
     "dz.examplesPlain": "Examples",
@@ -5959,6 +5987,161 @@ function dzTablasMarcadas() {
   return dzVisible().filter((t) => dzMarcada(t.id));
 }
 
+// ── Copiar y pegar tablas ───────────────────────────────────────────────────
+
+/** Donde viven las tablas copiadas.
+ *
+ *  En `localStorage` y no en una variable a secas porque lo que se quiere de
+ *  copiar y pegar aqui es llevarse tablas DE UN MODELO A OTRO, y entre abrir
+ *  uno y abrir el otro cabe perfectamente un cierre del programa. */
+const DZ_PORTA = "schemir.portapapeles";
+
+function dzPortaLeer() {
+  try {
+    const t = localStorage.getItem(DZ_PORTA);
+    const p = t ? JSON.parse(t) : null;
+    return p && Array.isArray(p.tables) && p.tables.length ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Un nombre que no choque con los que ya hay en ese esquema.
+ *
+ *  Sufijo `_2`, `_3`… y no «copia de X»: el nombre fisico se escribe TAL CUAL
+ *  en el `CREATE TABLE`, asi que tiene que seguir siendo un identificador. Y la
+ *  cuenta es por esquema, porque dos tablas que se llaman igual en esquemas
+ *  distintos no chocan: en el motor son dos tablas distintas. */
+function dzNombreLibre(base, usados) {
+  if (!usados.has(base)) return base;
+  let n = 2;
+  while (usados.has(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
+/** Copia las tablas marcadas, con lo que necesitan para no llegar rotas. */
+function dzCopiar() {
+  const tablas = dzTablasMarcadas();
+  if (!tablas.length) return;
+  const dentro = new Set(tablas.map((t) => t.id));
+  // Solo las relaciones con LOS DOS extremos dentro. Una con un pie fuera no se
+  // puede pegar: en el otro modelo no hay a quien agarrarla, y recrear de paso
+  // la tabla de enfrente seria traerse medio modelo sin que nadie lo pidiera.
+  const rels = design.relations.filter((r) => dentro.has(r.fromTable) && dentro.has(r.toTable));
+  const sueltas = design.relations.filter(
+    (r) => dentro.has(r.fromTable) !== dentro.has(r.toTable)
+  ).length;
+  // Los dominios y los esquemas que usan van con ellas: una columna que apunta
+  // a un dominio que en el otro modelo no existe llega coja.
+  const dominios = [...new Set(tablas.flatMap((t) => t.columns.map((c) => c.domain)).filter(Boolean))]
+    .map(dzDomain)
+    .filter(Boolean);
+  const copia = (x) => JSON.parse(JSON.stringify(x));
+  const porta = {
+    tables: tablas.map((t) => {
+      const c = copia(t);
+      // La posicion de AHORA, que dentro de un area no es la del modelo.
+      const p = tblPos(t);
+      c.x = p.x;
+      c.y = p.y;
+      return c;
+    }),
+    relations: copia(rels),
+    domains: copia(dominios),
+    schemas: [...new Set(tablas.map((t) => t.schema).filter(Boolean))],
+    veces: 0,
+  };
+  try {
+    localStorage.setItem(DZ_PORTA, JSON.stringify(porta));
+  } catch {
+    return;
+  }
+  const n = tablas.length;
+  let aviso = t(n === 1 ? "dz.stCopied1" : "dz.stCopied").replace("{n}", n);
+  // Que se pierden relaciones se DICE. Enterarse al pegar, viendo que faltan
+  // lineas, es enterarse tarde y sin saber de que.
+  if (sueltas) aviso += " \u00b7 " + t(sueltas === 1 ? "dz.stCutRel1" : "dz.stCutRels").replace("{n}", sueltas);
+  setDzStatus(aviso);
+}
+
+/** Pega lo copiado en el modelo de ahora. */
+function dzPegar() {
+  const p = dzPortaLeer();
+  if (!p) return;
+  const copia = (x) => JSON.parse(JSON.stringify(x));
+  // Se corre un poco en cada pegada para que la segunda no caiga encima de la
+  // primera, y para que se vea de un golpe que lo pegado es otra cosa.
+  const corre = 30 * (Number(p.veces) || 0) + 30;
+  const mapa = new Map();
+  const nuevas = [];
+  for (const vieja of p.tables) {
+    const n = copia(vieja);
+    // Los nombres ya puestos EN SU ESQUEMA, recalculados en cada vuelta para
+    // que dos copias de la misma tabla no se llamen las dos igual.
+    const usados = new Set(
+      design.tables.filter((x) => (x.schema || "") === (n.schema || "")).map((x) => x.name)
+    );
+    mapa.set(vieja.id, (n.id = "t" + design.seq++));
+    n.name = dzNombreLibre(n.name, usados);
+    n.x = Math.max(0, Math.round((vieja.x || 0) + corre));
+    n.y = Math.max(0, Math.round((vieja.y || 0) + corre));
+    design.tables.push(n);
+    dzJoinArea(n);
+    // Dentro de un area, la posicion es la de ESA area y no la del modelo.
+    setTblPos(n, n.x, n.y);
+    nuevas.push(n);
+  }
+  for (const vieja of p.relations) {
+    const r = copia(vieja);
+    r.id = "r" + design.seq++;
+    r.fromTable = mapa.get(vieja.fromTable);
+    r.toTable = mapa.get(vieja.toTable);
+    if (!r.fromTable || !r.toTable) continue;
+    // Un nombre vacio es un nombre AUTOMATICO: dejarlo vacio hace que se vuelva
+    // a calcular con los nombres nuevos, que es lo que se quiere. Uno escrito a
+    // mano se respeta, pero sin repetirlo.
+    if (r.name) {
+      const usados = new Set(design.relations.map((x) => x.name).filter(Boolean));
+      r.name = dzNombreLibre(r.name, usados);
+    }
+    design.relations.push(r);
+  }
+  for (const e of p.schemas || []) if (!design.schemas.includes(e)) design.schemas.push(e);
+  // Un dominio que ya existe con ese nombre NO se pisa. Pegar unas tablas no
+  // puede cambiarle el tipo a columnas de otras que el usuario no ha tocado;
+  // si los dos dominios no dicen lo mismo, manda el del modelo que recibe.
+  let chocados = 0;
+  for (const d of p.domains || []) {
+    const ya = dzDomain(d.name);
+    if (!ya) design.domains.push(copia(d));
+    else if (JSON.stringify(ya) !== JSON.stringify(d)) chocados++;
+  }
+  p.veces = (Number(p.veces) || 0) + 1;
+  try { localStorage.setItem(DZ_PORTA, JSON.stringify(p)); } catch {}
+  // Lo pegado queda marcado: casi siempre lo primero que se hace es moverlo.
+  dzVarias = new Set(nuevas.map((x) => x.id));
+  dzSel = nuevas.length ? { kind: "table", id: nuevas[0].id } : null;
+  saveDesign();
+  renderDesigner();
+  const n = nuevas.length;
+  let aviso = t(n === 1 ? "dz.stPasted1" : "dz.stPasted").replace("{n}", n);
+  if (chocados) aviso += " \u00b7 " + t(chocados === 1 ? "dz.stDomKept1" : "dz.stDomKept").replace("{n}", chocados);
+  // Pegar de un motor a otro no convierte los tipos, igual que cambiar de motor
+  // no los convierte: un `uuid` de PostgreSQL no se vuelve `uniqueidentifier`
+  // solo porque ahora el modelo sea de SQL Server, porque eso seria cambiar las
+  // columnas sin decirlo. El validador ya lo marca, pero se dice TAMBIEN aqui:
+  // el momento de enterarse es este, y no cuando vayas a mirar los problemas.
+  const ajenos = new Set(
+    nuevas.flatMap((x) => x.columns).map((c) => c.type).filter((ty) => ty && !dzFind(ty))
+  );
+  if (ajenos.size) {
+    aviso += " \u00b7 " + t(ajenos.size === 1 ? "dz.stAlien1" : "dz.stAliens")
+      .replace("{n}", ajenos.size)
+      .replace("{t}", [...ajenos].slice(0, 3).join(", "));
+  }
+  setDzStatus(aviso);
+}
+
 /** Suelta lo marcado. Se llama al CAMBIAR de modelo, no al cambiarlo.
  *
  *  Hace falta porque los ids se reparten por orden (t1, t2, t3…), asi que el
@@ -7210,7 +7393,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!e.ctrlKey && !e.metaKey) return;
   const k = e.key.toLowerCase();
-  if (k !== "z" && k !== "y" && k !== "e") return;
+  if (k !== "z" && k !== "y" && k !== "e" && k !== "c" && k !== "v") return;
   const d = document.getElementById("designer");
   if (!d || d.hidden) return;
   if (document.querySelector(".dz-modal-back")) return;
@@ -7219,7 +7402,9 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   // Ctrl+E y no Ctrl+A para marcar todas: Ctrl+A es «seleccionar todo el
   // texto» en cualquier caja, y robarselo aqui dentro confunde mas que ayuda.
-  if (k === "e") dzMarcarTodas();
+  if (k === "c") dzCopiar();
+  else if (k === "v") dzPegar();
+  else if (k === "e") dzMarcarTodas();
   else if (k === "y" || (k === "z" && e.shiftKey)) dzRehacer();
   else dzDeshacer();
 });
@@ -8044,6 +8229,10 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     { label: t("dz.mRedo"), hint: t("dz.mRedoHint"), off: !dzPuedeRehacer(), run: dzRehacer },
     null,
     { label: t("dz.mSelAll"), hint: t("dz.mSelAllHint"), off: dzVisible().length < 1, run: dzMarcarTodas },
+    null,
+    { label: t("dz.mCopy"), hint: t("dz.mCopyHint"), off: !dzTablasMarcadas().length, run: dzCopiar },
+    { label: t("dz.mPaste"), hint: t("dz.mPasteHint"), off: !dzPortaLeer(), run: dzPegar },
+    null,
     { label: t("dz.mAlign"), hint: dzTablasMarcadas().length < 2 ? t("dz.mAlignHint") : "",
       off: dzTablasMarcadas().length < 2, sub: () => [
       { label: t("dz.alLeft"), run: () => dzAlinear("izq") },

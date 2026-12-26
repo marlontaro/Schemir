@@ -160,6 +160,35 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Copiar y pegar tablas, tambien de un modelo a otro.** Ctrl+C se lleva las marcadas y
+  Ctrl+V las deja en el modelo que tengas abierto, con ids nuevos, nombres que no chocan y
+  un poco corridas para que se vean.
+    - **No viaja solo la tabla: viaja lo que necesita.** Las relaciones con LOS DOS
+      extremos dentro, los dominios a los que apunten sus columnas y el esquema. Una
+      columna que apunta a un dominio que en el otro modelo no existe llega coja.
+    - Una relacion con un pie fuera no se puede pegar —en el otro modelo no hay a quien
+      agarrarla, y recrear la tabla de enfrente seria traerse medio modelo sin que nadie
+      lo pidiera—, asi que **se dice al copiar**: «3 tablas copiadas · 1 relacion se queda
+      fuera». Enterarse al pegar, viendo que faltan lineas, es enterarse tarde y sin saber
+      de que.
+    - Vive en `localStorage` y no en una variable, porque entre abrir un modelo y abrir el
+      otro cabe perfectamente un cierre del programa.
+    - **Un dominio que ya existe con ese nombre no se pisa.** Pegar unas tablas no puede
+      cambiarle el tipo a columnas de otras que no has tocado; si los dos no dicen lo
+      mismo, manda el del modelo que recibe, y se avisa.
+    - Los nombres se desduplican por ESQUEMA, con sufijo `_2`: dos tablas que se llaman
+      igual en esquemas distintos no chocan, y el sufijo tiene que seguir siendo un
+      identificador porque se escribe tal cual en el `CREATE TABLE`. El nombre de una
+      relacion que estaba VACIO se deja vacio, para que se vuelva a calcular con los
+      nombres nuevos.
+    - **Pegar de un motor a otro no convierte los tipos**, igual que cambiar de motor
+      tampoco los convierte: un `uuid` de PostgreSQL no se vuelve `uniqueidentifier` solo
+      porque el modelo sea ahora de SQL Server, porque eso seria cambiar las columnas sin
+      decirlo. El validador ya lo marca, y ademas se avisa al pegar, que es cuando toca
+      enterarse.
+    - Lo pegado queda marcado, que casi siempre lo primero que se hace es moverlo, y un
+      Ctrl+Z lo quita entero de un golpe.
+
 - **Marcar varias tablas, moverlas juntas y alinearlas.** Ctrl+clic suma y resta,
   Ctrl+E marca todas las que se ven, y arrastrando sobre el lienzo vacio sale un
   recuadro. En el menu Editar: alinear a izquierda, derecha, arriba, abajo y centrar en
