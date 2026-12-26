@@ -886,6 +886,19 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Comparar datos entre motores DISTINTOS.** Antes se exigía el mismo motor a los dos lados:
+  las filas se comparan como texto y cada motor escribe el mismo valor a su manera —un
+  booleano es `t` en PostgreSQL y `1` en los otros tres, un `decimal(18,2)` sale `1.50` en
+  unos y `1.5` en otros—, así que entre dos motores distintos salía que **todas** las filas
+  eran diferentes, que es peor que no comparar: parece una respuesta. Ahora los valores se
+  normalizan por su clase antes de compararlos, y también la **clave**, porque una fila cuya
+  clave estuviera escrita distinto no se emparejaría y el script la insertaría otra vez. El
+  **texto no se toca**: un espacio al final de un `varchar` es un dato, no un adorno, y
+  recortarlo diría que dos filas distintas son iguales —el error grave aquí; el otro solo
+  molesta con un `UPDATE` de más—. Un número se limpia como **texto** y no pasando por coma
+  flotante: un `decimal(38,10)` no cabe exacto en un `double`, y dos valores que el motor
+  distingue acabarían siendo el mismo. Lo que no tenga forma de número —un `1e3`, un `NaN`,
+  una fecha mal clasificada— se deja tal cual.
 - **Permisos.** Se leen en los tres motores que tienen usuarios y se comparan, pero la opción
   nace **apagada**: quien compara dos bases para igualarlas casi nunca quiere igualar también
   quién puede entrar en ellas, y los usuarios de desarrollo y los de producción no son los
@@ -1050,10 +1063,6 @@ autogenera — pero nada más —.
 
 ## 🚀 Funcionalidad grande
 
-- **Comparar datos entre motores DISTINTOS.** Hoy se exige que origen y destino sean el mismo
-  motor: las filas se comparan como texto y cada motor lo escribe a su manera (un booleano es
-  `t` en PostgreSQL y `1` en los otros tres), así que entre dos motores distintos saldría que
-  todas las filas son diferentes. Haría falta normalizar por tipo antes de comparar.
 - **Validación de CA en TLS** (hoy se confía en el certificado del servidor).
 
 ## 📦 Pulido y distribución

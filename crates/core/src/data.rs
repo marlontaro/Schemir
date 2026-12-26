@@ -172,12 +172,81 @@ fn qname(d: Dialect, table: &str) -> String {
 }
 
 /// Clave de emparejamiento de una fila a partir de las columnas de la PK.
-fn row_key(row: &[Option<String>], pk_idx: &[usize]) -> String {
+/// El valor escrito de UNA sola manera, para poder compararlo entre motores.
+///
+/// Las filas se comparan como texto, y cada motor escribe el mismo valor a su
+/// manera: un booleano es `t` en PostgreSQL y `1` en los otros tres, y un
+/// `decimal(18,2)` sale `1.50` en unos y `1.5` en otros. Sin esto, comparar dos
+/// motores distintos decia que TODAS las filas eran diferentes, que es peor que
+/// no comparar: parece una respuesta.
+///
+/// Lo que NO se toca es el texto. Un espacio al final de un `varchar` es un
+/// dato, no un adorno, y recortarlo diria que dos filas distintas son iguales
+/// —que es el error grave aqui: el otro solo molesta con un UPDATE de mas—.
+fn normalized(kind: ColumnKind, v: &Option<String>) -> Option<String> {
+    let s = v.as_deref()?;
+    Some(match kind {
+        // `t`, `true`, `1`, `yes`: lo mismo dicho de cuatro maneras.
+        ColumnKind::Bool => {
+            let truthy = matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "t" | "yes" | "y");
+            if truthy { "1".into() } else { "0".into() }
+        }
+        // El hexadecimal, siempre en mayusculas. Los lectores ya lo piden asi,
+        // pero una comparacion guardada de antes puede traerlo en minusculas.
+        ColumnKind::Blob => s.trim().to_ascii_uppercase(),
+        ColumnKind::Numeric => normalized_number(s),
+        ColumnKind::Text => s.to_string(),
+    })
+}
+
+/// Un numero sin las diferencias que son solo de escritura.
+///
+/// `1.50` y `1.5` son el mismo numero, y `+7`, `7` y `007` tambien. Lo que NO se
+/// hace es convertirlo a `f64` para compararlo: un `decimal(38,10)` no cabe
+/// exacto en un flotante, y dos valores que el motor distingue acabarian siendo
+/// el mismo. Se limpia el TEXTO y nada mas; lo que no tenga esta forma se deja
+/// tal cual, que es lo seguro.
+fn normalized_number(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let (signo, resto) = match t.as_bytes()[0] {
+        b'-' => ("-", &t[1..]),
+        b'+' => ("", &t[1..]),
+        _ => ("", t),
+    };
+    // Solo digitos y como mucho un punto. Un `1e3`, un `NaN` o una fecha mal
+    // clasificada se quedan como estan.
+    if resto.is_empty() || !resto.bytes().all(|c| c.is_ascii_digit() || c == b'.') || resto.matches('.').count() > 1 {
+        return t.to_string();
+    }
+    let (mut ent, dec) = match resto.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (resto, ""),
+    };
+    // Ceros de delante: `007` es `7`. Pero no se deja vacio.
+    ent = ent.trim_start_matches('0');
+    let ent = if ent.is_empty() { "0" } else { ent };
+    // Ceros de detras de la coma: `1.50` es `1.5`, y `1.00` es `1`.
+    let dec = dec.trim_end_matches('0');
+    let n = if dec.is_empty() { ent.to_string() } else { format!("{ent}.{dec}") };
+    // `-0` es `0`: el signo de un cero no distingue nada.
+    if n == "0" {
+        return n;
+    }
+    format!("{signo}{n}")
+}
+
+fn row_key(columns: &[DataColumn], row: &[Option<String>], pk_idx: &[usize]) -> String {
     pk_idx
         .iter()
-        .map(|&i| match row.get(i) {
-            Some(Some(v)) => format!("v:{v}"),
-            _ => "NULL".to_string(),
+        .map(|&i| {
+            let kind = columns.get(i).map(|c| c.kind).unwrap_or(ColumnKind::Text);
+            match normalized(kind, row.get(i).unwrap_or(&None)) {
+                Some(v) => format!("v:{v}"),
+                None => "NULL".to_string(),
+            }
         })
         .collect::<Vec<_>>()
         .join("\u{1}")
@@ -263,7 +332,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
 
     out.columns = left.columns.iter().map(|c| c.name.clone()).collect();
 
-    let rmap: BTreeMap<String, &Vec<Option<String>>> = right.rows.iter().map(|r| (row_key(r, &rpk), r)).collect();
+    let rmap: BTreeMap<String, &Vec<Option<String>>> = right.rows.iter().map(|r| (row_key(&right.columns, r, &rpk), r)).collect();
 
     let mut left_keys: BTreeSet<String> = BTreeSet::new();
     let mut inserts = String::new();
@@ -273,7 +342,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
     let mut escritas = 0usize;
 
     for lrow in &left.rows {
-        let k = row_key(lrow, &lpk);
+        let k = row_key(&left.columns, lrow, &lpk);
         left_keys.insert(k.clone());
         match rmap.get(&k) {
             None => {
@@ -311,7 +380,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
 
     let mut deletes = String::new();
     for rrow in &right.rows {
-        let k = row_key(rrow, &rpk);
+        let k = row_key(&right.columns, rrow, &rpk);
         if !left_keys.contains(&k) {
             out.only_in_right += 1;
             if escritas < DML_STMT_CAP {
@@ -370,14 +439,19 @@ fn row_values_differ(left: &DataTable, right: &DataTable, lrow: &[Option<String>
         }
         match ridx.get(c.name.as_str()) {
             Some(&j) => {
-                if lrow.get(i).unwrap_or(&None) != rrow.get(j).unwrap_or(&None) {
+                // Normalizados los DOS, y cada uno con SU clase: la del destino
+                // puede no ser la misma —un booleano de PostgreSQL es un
+                // `tinyint(1)` en MySQL— y comparar `t` contra `1` a pelo diría
+                // que la fila cambió.
+                let kl = c.kind;
+                let kr = right.columns.get(j).map(|x| x.kind).unwrap_or(kl);
+                if normalized(kl, lrow.get(i).unwrap_or(&None)) != normalized(kr, rrow.get(j).unwrap_or(&None)) {
                     return true;
                 }
             }
             None => return true,
         }
     }
-    let _ = right; // sólo se usa right.columns vía ridx
     false
 }
 
@@ -418,6 +492,128 @@ fn assemble_dml(d: Dialect, dt: &DataTable, inserts: &str, updates: &str, delete
 
 #[cfg(test)]
 mod tests {
+    /// Una tabla de datos con las clases dadas.
+    fn tabla(clases: &[(&str, ColumnKind)], pk: &[&str], filas: Vec<Vec<Option<String>>>) -> DataTable {
+        DataTable {
+            table: "dbo.pedido".into(),
+            columns: clases.iter().map(|(n, k)| DataColumn { name: n.to_string(), kind: *k }).collect(),
+            pk: pk.iter().map(|x| x.to_string()).collect(),
+            rows: filas,
+            truncated: false,
+        }
+    }
+
+    fn v(x: &str) -> Option<String> {
+        Some(x.to_string())
+    }
+
+    #[test]
+    fn un_booleano_dicho_de_cuatro_maneras_es_el_mismo() {
+        // `t` en PostgreSQL, `1` en los otros tres. Sin normalizar, comparar dos
+        // motores distintos decia que TODAS las filas eran diferentes.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Bool)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("t")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("1")]]);
+        let r = compare_table_data(&a, &b, Dialect::SqlServer);
+        assert_eq!(r.different, 0, "{r:?}");
+        assert!(r.dml.trim().is_empty() || !r.dml.contains("UPDATE"), "{}", r.dml);
+        // Y uno que de VERDAD cambia si sale.
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("f")]]);
+        let r2 = compare_table_data(&a, &c, Dialect::SqlServer);
+        assert_eq!(r2.different, 1, "{r2:?}");
+    }
+
+    #[test]
+    fn un_decimal_escrito_con_otros_ceros_es_el_mismo_numero() {
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("total", ColumnKind::Numeric)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("1.50")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("1.5")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 0);
+        // Y `1.00` contra `1`.
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("1.00")]]);
+        let dd = tabla(cols, &["id"], vec![vec![v("1"), v("1")]]);
+        assert_eq!(compare_table_data(&c, &dd, Dialect::SqlServer).different, 0);
+        // Pero `1.5` y `1.6` no.
+        let e = tabla(cols, &["id"], vec![vec![v("1"), v("1.6")]]);
+        assert_eq!(compare_table_data(&a, &e, Dialect::SqlServer).different, 1);
+    }
+
+    #[test]
+    fn la_clave_tambien_se_normaliza_para_emparejar() {
+        // Si no, una fila con la clave escrita distinto no se emparejaria: el
+        // script la insertaria otra vez y chocaria contra la que ya esta.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("nombre", ColumnKind::Text)];
+        let a = tabla(cols, &["id"], vec![vec![v("007"), v("Ana")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("7"), v("Ana")]]);
+        let r = compare_table_data(&a, &b, Dialect::SqlServer);
+        assert_eq!(r.only_in_left, 0, "la insertaria de nuevo: {r:?}");
+        assert_eq!(r.only_in_right, 0, "{r:?}");
+        assert_eq!(r.different, 0, "{r:?}");
+    }
+
+    #[test]
+    fn el_texto_no_se_toca() {
+        // Un espacio al final de un `varchar` es un dato, no un adorno.
+        // Recortarlo diria que dos filas DISTINTAS son iguales, que es el error
+        // grave: el otro solo molesta con un UPDATE de mas.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("nombre", ColumnKind::Text)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("Ana ")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("Ana")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 1);
+    }
+
+    #[test]
+    fn un_binario_en_minusculas_es_el_mismo() {
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("foto", ColumnKind::Blob)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("4142")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("4142")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 0);
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("4142ab")]]);
+        let dd = tabla(cols, &["id"], vec![vec![v("1"), v("4142AB")]]);
+        assert_eq!(compare_table_data(&c, &dd, Dialect::SqlServer).different, 0);
+    }
+
+    #[test]
+    fn la_clase_de_cada_lado_puede_ser_distinta() {
+        // Un booleano de PostgreSQL es un `tinyint(1)` en MySQL, que el lector
+        // de alli clasifica como Bool igual; pero si un lado lo trajera como
+        // numero, comparar `t` contra `1` a pelo diria que la fila cambio.
+        let izq: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Bool)];
+        let der: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Numeric)];
+        let a = tabla(izq, &["id"], vec![vec![v("1"), v("true")]]);
+        let b = tabla(der, &["id"], vec![vec![v("1"), v("1")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::MySql).different, 0);
+    }
+
+    #[test]
+    fn lo_que_no_parece_un_numero_se_deja_como_esta() {
+        // Un `1e3`, un `NaN` o una fecha mal clasificada: tocarlos seria
+        // arriesgarse a decir que dos valores distintos son el mismo.
+        assert_eq!(normalized_number("1e3"), "1e3");
+        assert_eq!(normalized_number("NaN"), "NaN");
+        assert_eq!(normalized_number("2024-01-15"), "2024-01-15");
+        assert_eq!(normalized_number("1.2.3"), "1.2.3");
+        assert_eq!(normalized_number(""), "");
+        // Y los que si lo parecen.
+        assert_eq!(normalized_number("007"), "7");
+        assert_eq!(normalized_number("+7"), "7");
+        assert_eq!(normalized_number("-0"), "0");
+        assert_eq!(normalized_number("-0.00"), "0");
+        assert_eq!(normalized_number("0.50"), "0.5");
+        assert_eq!(normalized_number("-1.250"), "-1.25");
+        assert_eq!(normalized_number(".5"), "0.5");
+    }
+
+    #[test]
+    fn un_decimal_grande_no_pasa_por_coma_flotante() {
+        // Un `decimal(38,10)` no cabe exacto en un flotante: convertirlo para
+        // compararlo haria que dos valores que el motor DISTINGUE acabaran
+        // siendo el mismo.
+        let a = "12345678901234567890.1234567891";
+        let b = "12345678901234567890.1234567892";
+        assert_ne!(normalized_number(a), normalized_number(b));
+    }
+
     use super::*;
 
     fn num(n: &str) -> Option<String> {
