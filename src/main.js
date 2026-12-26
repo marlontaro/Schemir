@@ -96,6 +96,8 @@ const I18N = {
     "dz.mZoomOut": "Alejar",
     "dz.mZoom100": "Tama\u00f1o real",
     "dz.mFull": "Pantalla completa",
+    "dz.mMap": "Mapa del modelo",
+    "dz.mMapHint": "Para moverte: pulsa o arrastra dentro",
     "dz.mFullHint": "Solo el lienzo. Esc para volver",
     "dz.mZoomFit": "Ajustar el modelo",
     "dz.mZoomFitHint": "Lo m\u00e1s grande que quepa entero",
@@ -668,6 +670,8 @@ const I18N = {
     "dz.mZoomOut": "Zoom out",
     "dz.mZoom100": "Actual size",
     "dz.mFull": "Fullscreen",
+    "dz.mMap": "Model map",
+    "dz.mMapHint": "To move around: click or drag inside",
     "dz.mFullHint": "The canvas alone. Esc to come back",
     "dz.mZoomFit": "Fit the model",
     "dz.mZoomFitHint": "As big as it can be and still fit",
@@ -2925,6 +2929,8 @@ function dzAplicaZoom() {
   // Fuera, lo que ocupa en pantalla: de aqui saca el lienzo cuanto desplazar.
   fuera.style.width = Math.ceil(ancho * dzZoom) + "px";
   fuera.style.height = Math.ceil(alto * dzZoom) + "px";
+  // El zoom cambia si el modelo cabe o no, y de eso depende que el mapa salga.
+  dzPintaMapa();
 }
 
 function dzSetZoom(k) {
@@ -2938,12 +2944,129 @@ function dzSetZoom(k) {
 /** El porcentaje de los mandos del lienzo, y apagar el boton que ya no hace
  *  nada: un `+` que se puede pulsar en el tope maximo miente. */
 function dzPintaZoombar() {
+  // El zoom cambia lo que cabe, asi que el recuadro del mapa cambia con el.
+  dzMapaVista();
   const pct = document.getElementById("dz-zoom-pct");
   if (pct) pct.textContent = Math.round(dzZoom * 100) + "%";
   const mas = document.getElementById("dz-zoom-in");
   const menos = document.getElementById("dz-zoom-out");
   if (mas) mas.disabled = dzZoom >= DZ_ZOOM_MAX;
   if (menos) menos.disabled = dzZoom <= DZ_ZOOM_MIN;
+}
+
+// ── Moverse por un modelo grande ───────────────────────────────────────────
+//
+// Con ochenta tablas, el lienzo se desplazaba solo con las barras y la rueda, y
+// arrastrar sobre el abria el marco de seleccion. Faltaba lo de siempre: coger
+// el lienzo y moverlo, y un mapa para saber hacia donde.
+
+/** Arrastrar el lienzo con el boton de en medio, o con espacio y el izquierdo.
+ *
+ *  El izquierdo a secas NO, porque ya abre el marco de seleccion y quitarselo
+ *  seria cambiar algo que funciona por algo que tambien hace falta. Las dos
+ *  formas que quedan son las que usa todo el mundo. */
+let dzEspacio = false;
+function dzArrastraLienzo(e) {
+  const canvas = document.getElementById("design-canvas");
+  if (!canvas) return;
+  e.preventDefault();
+  const x0 = e.clientX;
+  const y0 = e.clientY;
+  const sx = canvas.scrollLeft;
+  const sy = canvas.scrollTop;
+  document.body.classList.add("dz-pan");
+  const mueve = (ev) => {
+    canvas.scrollLeft = sx - (ev.clientX - x0);
+    canvas.scrollTop = sy - (ev.clientY - y0);
+  };
+  const suelta = () => {
+    document.removeEventListener("mousemove", mueve);
+    document.removeEventListener("mouseup", suelta);
+    document.body.classList.remove("dz-pan");
+  };
+  document.addEventListener("mousemove", mueve);
+  document.addEventListener("mouseup", suelta);
+}
+
+/** El mapa: el modelo entero encogido, con un recuadro de lo que se esta
+ *  viendo. Los rectangulos se repintan solo cuando cambia el modelo; el
+ *  recuadro se mueve en cada desplazamiento, que es un solo `style`. */
+function dzPintaMapa() {
+  const mapa = document.getElementById("dz-map");
+  const dentro = document.getElementById("dz-map-inner");
+  const canvas = document.getElementById("design-canvas");
+  if (!mapa || !dentro || !canvas) return;
+
+  // Se ensena cuando hay a donde ir. Un modelo que cabe entero en la pantalla
+  // no necesita mapa, y uno que no cabe lo necesita sin que nadie lo pida. La
+  // eleccion del usuario, si la hizo, manda sobre las dos cosas.
+  let quiere;
+  try { quiere = localStorage.getItem("schemir.mapa"); } catch { quiere = null; }
+  const { w, h } = dzLienzoTam();
+  // Se mide contra LO QUE OCUPAN LAS TABLAS, no contra `scrollWidth`: el lienzo
+  // lleva siempre un margen de sobra para poder soltar una tabla mas alla de la
+  // ultima, asi que por `scrollWidth` siempre habria algo que desplazar y el
+  // mapa no se esconderia nunca.
+  //
+  // Y no basta con que se salga un poco. Un modelo de cuatro tablas se sale
+  // ciento sesenta pixeles, y para eso estan la rueda y el arrastre; el mapa
+  // sirve cuando NO VES LA MAYOR PARTE. A partir de vez y media ya se ve menos
+  // de dos tercios, que es cuando uno empieza a no saber donde esta.
+  const DE_SOBRA = 1.4;
+  const hayDondeIr = w * dzZoom > canvas.clientWidth * DE_SOBRA || h * dzZoom > canvas.clientHeight * DE_SOBRA;
+  mapa.hidden = quiere === null ? !hayDondeIr : quiere !== "1";
+  if (mapa.hidden) return;
+  if (!w || !h) { mapa.hidden = true; return; }
+  // Una sola escala para los dos ejes: con una por eje el modelo saldria
+  // estirado y la forma, que es lo unico que se busca aqui, dejaria de
+  // parecerse a la de verdad.
+  const k = Math.min((mapa.clientWidth - 8) / w, (mapa.clientHeight - 8) / h);
+  dentro.dataset.k = String(k);
+  dentro.style.left = Math.round((mapa.clientWidth - w * k) / 2) + "px";
+  dentro.style.top = Math.round((mapa.clientHeight - h * k) / 2) + "px";
+  dentro.style.width = Math.round(w * k) + "px";
+  dentro.style.height = Math.round(h * k) + "px";
+
+  const z = document.getElementById("dz-scale");
+  const trozos = [];
+  for (const c of z ? z.querySelectorAll(".dz-table") : []) {
+    // Minimo un pixel: una tabla de una columna a escala 1:40 se quedaria en
+    // medio pixel y no se veria, que es justo la que cuesta encontrar.
+    trozos.push(`<i class="dz-map-t${c.classList.contains("sel") ? " sel" : ""}" style="left:${c.offsetLeft * k}px;top:${c.offsetTop * k}px;width:${Math.max(1, c.offsetWidth * k)}px;height:${Math.max(1, c.offsetHeight * k)}px"></i>`);
+  }
+  dentro.innerHTML = trozos.join("");
+  dzMapaVista();
+}
+
+/** El recuadro de lo que se ve. Se llama en cada desplazamiento. */
+function dzMapaVista() {
+  const mapa = document.getElementById("dz-map");
+  const dentro = document.getElementById("dz-map-inner");
+  const vista = document.getElementById("dz-map-view");
+  const canvas = document.getElementById("design-canvas");
+  if (!mapa || mapa.hidden || !dentro || !vista || !canvas) return;
+  const k = Number(dentro.dataset.k || 0);
+  if (!k) return;
+  const x0 = dentro.offsetLeft;
+  const y0 = dentro.offsetTop;
+  vista.style.left = x0 + (canvas.scrollLeft / dzZoom) * k + "px";
+  vista.style.top = y0 + (canvas.scrollTop / dzZoom) * k + "px";
+  vista.style.width = (canvas.clientWidth / dzZoom) * k + "px";
+  vista.style.height = (canvas.clientHeight / dzZoom) * k + "px";
+}
+
+/** Lleva la vista a donde se ha pulsado en el mapa, centrada ahi. */
+function dzMapaVaA(e) {
+  const dentro = document.getElementById("dz-map-inner");
+  const canvas = document.getElementById("design-canvas");
+  if (!dentro || !canvas) return;
+  const k = Number(dentro.dataset.k || 0);
+  if (!k) return;
+  const r = dentro.getBoundingClientRect();
+  const mx = (e.clientX - r.left) / k;
+  const my = (e.clientY - r.top) / k;
+  canvas.scrollLeft = mx * dzZoom - canvas.clientWidth / 2;
+  canvas.scrollTop = my * dzZoom - canvas.clientHeight / 2;
 }
 
 /** El lienzo solo: fuera la cabecera, los menus, la barra y el arbol.
@@ -2956,6 +3079,7 @@ function dzPantallaCompleta(on) {
   // El lienzo cambia de tamano, asi que lo que cabia antes ya no es lo que cabe
   // ahora: sin esto el zoom «ajustar» se queda contando con la ventana vieja.
   dzAplicaZoom();
+  dzPintaMapa();
   return b;
 }
 
@@ -4635,6 +4759,9 @@ function renderDesigner() {
   // que la condición tiene que estar entera aquí.
   const verSchemas = !!dz?.supports_schemas && !dzLogical();
   document.querySelectorAll(".dz-schema-only").forEach((el) => { el.hidden = !verSchemas; });
+
+  // El mapa, al final: necesita las tarjetas ya puestas para medirlas.
+  dzPintaMapa();
 }
 
 /** La línea que dice qué versión exige el modelo, y avisa si es más nueva que
@@ -9057,6 +9184,9 @@ function dzEmpiezaBanda(e) {
 // la deja donde le toca por orden, y en un modelo grande eso casi nunca es
 // donde la quieres.
 document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
+  // El de en medio y espacio + el izquierdo mueven el lienzo, tambien encima de
+  // una tabla: si solo valiera en el hueco, en un modelo apretado no hay hueco.
+  if (e.button === 1 || (dzEspacio && e.button === 0)) { dzArrastraLienzo(e); return; }
   if (e.target.closest(".dz-table")) return;
   if (dzTool === "select" && e.button === 0) { dzEmpiezaBanda(e); return; }
   if (dzTool !== "table") return;
@@ -9078,6 +9208,33 @@ document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
   dzSetTool("select");
 });
 
+// El navegador pone su propio desplazamiento automatico en el boton de en
+// medio; sin esto sale su icono y el arrastre no llega.
+document.getElementById("design-canvas").addEventListener("auxclick", (e) => {
+  if (e.button === 1) e.preventDefault();
+});
+
+// El mapa: una pulsacion lleva la vista ahi, y se puede seguir arrastrando.
+document.getElementById("dz-map").addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  document.body.classList.add("dz-map-drag");
+  dzMapaVaA(e);
+  const mueve = (ev) => dzMapaVaA(ev);
+  const suelta = () => {
+    document.removeEventListener("mousemove", mueve);
+    document.removeEventListener("mouseup", suelta);
+    document.body.classList.remove("dz-map-drag");
+  };
+  document.addEventListener("mousemove", mueve);
+  document.addEventListener("mouseup", suelta);
+});
+document.getElementById("design-canvas").addEventListener("scroll", dzMapaVista, { passive: true });
+document.getElementById("dz-map-btn").addEventListener("click", () => {
+  const mapa = document.getElementById("dz-map");
+  try { localStorage.setItem("schemir.mapa", mapa.hidden ? "1" : "0"); } catch {}
+  dzPintaMapa();
+});
+
 // Ctrl + rueda, que es como se hace el zoom en todas partes. Sin Ctrl la rueda
 // desplaza el lienzo, que es lo que uno espera al mirar un modelo largo.
 document.getElementById("design-canvas").addEventListener("wheel", (e) => {
@@ -9086,6 +9243,43 @@ document.getElementById("design-canvas").addEventListener("wheel", (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   dzZoomHacia(e.clientX - r.left, e.clientY - r.top, dzZoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
 }, { passive: false });
+
+// Espacio apretado = modo mano, como en cualquier programa de dibujo.
+document.addEventListener("keyup", (e) => {
+  if (e.code !== "Space") return;
+  dzEspacio = false;
+  document.body.classList.remove("dz-pan-ready");
+});
+
+// Las flechas mueven la vista, que es lo que se pide al mirar un modelo que no
+// cabe. Con Mayus, a zancadas.
+document.addEventListener("keydown", (e) => {
+  const d = document.getElementById("designer");
+  if (!d || d.hidden || document.querySelector(".dz-modal-back")) return;
+  // Ni dentro de un campo ni con Ctrl: alli las flechas y el espacio son del
+  // campo y de los atajos, no del lienzo.
+  const f = document.activeElement;
+  if (f && (f.tagName === "INPUT" || f.tagName === "TEXTAREA" || f.tagName === "SELECT" || f.isContentEditable)) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  if (e.code === "Space" && !e.repeat) {
+    // Encima de un boton, el espacio es del boton: quitarselo dejaria la barra
+    // de herramientas sin teclado.
+    if (f && (f.tagName === "BUTTON" || f.tagName === "A" || f.getAttribute("role") === "button")) return;
+    e.preventDefault();
+    dzEspacio = true;
+    document.body.classList.add("dz-pan-ready");
+    return;
+  }
+  const paso = e.shiftKey ? 320 : 70;
+  const d2 = { ArrowLeft: [-paso, 0], ArrowRight: [paso, 0], ArrowUp: [0, -paso], ArrowDown: [0, paso] }[e.key];
+  if (!d2) return;
+  const canvas = document.getElementById("design-canvas");
+  if (!canvas) return;
+  e.preventDefault();
+  canvas.scrollLeft += d2[0];
+  canvas.scrollTop += d2[1];
+});
 
 document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
@@ -10163,6 +10357,8 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     null,
     { label: t("dz.mFull"), hint: t("dz.mFullHint"), on: document.body.classList.contains("dz-max"),
       run: () => dzPantallaCompleta() },
+    { label: t("dz.mMap"), hint: t("dz.mMapHint"), on: !document.getElementById("dz-map")?.hidden,
+      run: () => document.getElementById("dz-map-btn").click() },
     null,
     { label: t("dz.mZoom"), hint: Math.round(dzZoom * 100) + "%", sub: () => [
       { label: t("dz.mZoomIn"), hint: "Ctrl +", off: dzZoom >= DZ_ZOOM_MAX, run: () => dzZoomPaso(1.25) },

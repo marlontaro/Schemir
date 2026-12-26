@@ -388,6 +388,15 @@
               <button type="button" id="dz-zoom-out" data-i18n-title="zoom.out" title="Alejar">−</button>
               <button type="button" id="dz-zoom-fit" data-i18n-title="dz.mZoomFit" title="Ajustar">⤢</button>
               <button type="button" id="dz-zoom-max" data-i18n-title="zoom.full" title="Pantalla completa">⛶</button>
+              <button type="button" id="dz-map-btn" data-i18n-title="dz.mMap" title="Mapa del modelo">▣</button>
+            </div>
+
+            <!-- El mapa del modelo entero, abajo a la izquierda: con ochenta
+                 tablas, desplazarse a ciegas es buscar algo que no sabes donde
+                 esta. Es lo que ERwin llama el «overview». -->
+            <div class="dz-map" id="dz-map" hidden>
+              <div class="dz-map-inner" id="dz-map-inner"></div>
+              <div class="dz-map-view" id="dz-map-view"></div>
             </div>
             <p id="design-empty" class="empty dz-empty-over" data-i18n="dz.empty">Añade una tabla para empezar tu modelo.</p>
           </div>
