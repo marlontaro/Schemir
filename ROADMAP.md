@@ -886,6 +886,20 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Validación del certificado del servidor.** Hasta ahora se confiaba en cualquiera que
+  presentara el servidor, en los tres motores. El cifrado protege de quien **escucha**, pero no
+  de quien **contesta** en lugar del servidor, y validar es lo único que distingue las dos
+  cosas. Ahora se valida **de serie**, también en una conexión guardada de antes, y confiar en
+  cualquiera es una casilla que hay que tildar a propósito. Eso hace fallar la conexión a un
+  servidor con certificado autofirmado —lo normal en un SQL Server recién instalado—, y es
+  molesto y es correcto: una conexión que falla y **dice por qué** se arregla tildando una
+  casilla; una que confía en cualquiera no se nota nunca. Por eso el mensaje de error dice qué
+  tildar, que es la otra mitad del cambio y no un adorno. Para una CA propia de la empresa hay
+  un campo de **certificado PEM**: sin él, la única salida sería confiar a ciegas, porque una
+  base detrás de una CA interna no la valida el almacén del sistema. En MySQL, además, se
+  quitó el reintento en claro cuando se valida: estaba puesto para un MySQL local sin
+  certificados, pero habría anulado la validación entera —un servidor que no convence habría
+  caído a texto plano, que es **peor** que lo que había antes, porque antes al menos cifraba—.
 - **Comparar datos entre motores DISTINTOS.** Antes se exigía el mismo motor a los dos lados:
   las filas se comparan como texto y cada motor escribe el mismo valor a su manera —un
   booleano es `t` en PostgreSQL y `1` en los otros tres, un `decimal(18,2)` sale `1.50` en
@@ -1063,7 +1077,6 @@ autogenera — pero nada más —.
 
 ## 🚀 Funcionalidad grande
 
-- **Validación de CA en TLS** (hoy se confía en el certificado del servidor).
 
 ## 📦 Pulido y distribución
 

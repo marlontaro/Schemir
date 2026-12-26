@@ -9,7 +9,7 @@ pub mod sqlite;
 pub mod sqlserver;
 
 use schemir_core::{DataTable, Schema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Error genérico de la capa de datos.
 pub type DbError = Box<dyn std::error::Error + Send + Sync>;
@@ -24,6 +24,32 @@ pub enum EngineKind {
     Postgres,
     /// MySQL y MariaDB (mismo protocolo, mismo lector).
     MySql,
+}
+
+/// Qué se hace con el certificado del servidor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    /// Se valida: la cadena tiene que llegar a una CA de confianza y el nombre
+    /// tiene que ser el del servidor al que se llamó. Es lo que viene de serie,
+    /// también para una conexión guardada antes de que esto existiera.
+    ///
+    /// De serie y no al revés a sabiendas de que esto hace fallar una conexión
+    /// a un servidor con certificado autofirmado, que es lo normal en un SQL
+    /// Server recién instalado. Es molesto y es correcto: una conexión que falla
+    /// y dice por qué se arregla tildando una casilla; una que confía en
+    /// cualquiera no se nota nunca, y es la que hay que dejar de tener por
+    /// omisión. El mensaje de error dice qué tildar.
+    #[default]
+    Verify,
+    /// Se acepta cualquiera. Cifra, pero no comprueba con quién se habla.
+    TrustServer,
+}
+
+impl TlsMode {
+    pub fn trusts_anything(self) -> bool {
+        matches!(self, TlsMode::TrustServer)
+    }
 }
 
 /// Datos de conexión que llegan desde la interfaz. Es un único objeto "plano"
@@ -50,6 +76,23 @@ pub struct ConnectionConfig {
     #[serde(default)]
     pub windows_auth: bool,
 
+    /// Qué se hace con el certificado que presenta el servidor.
+    ///
+    /// Hasta ahora se confiaba en cualquiera, lo que deja la conexión abierta a
+    /// que alguien se ponga en medio: el cifrado protege de quien escucha, pero
+    /// no de quien contesta en lugar del servidor. Validar es lo que distingue
+    /// las dos cosas.
+    #[serde(default)]
+    pub tls: TlsMode,
+    /// Ruta a un certificado de CA en PEM, para un servidor con su propia
+    /// autoridad.
+    ///
+    /// Es lo que convierte «validar» en algo que se puede usar de verdad en una
+    /// empresa: una base detrás de una CA interna no la valida el almacén del
+    /// sistema, y sin esto la única salida sería confiar a ciegas.
+    #[serde(default)]
+    pub ca_file: String,
+
     // --- SQLite ---
     /// Ruta al archivo .db / .sqlite.
     #[serde(default)]
@@ -60,12 +103,45 @@ fn default_port() -> u16 {
     1433
 }
 
+/// Añade al error la pista de qué hacer cuando el certificado no convence.
+///
+/// Es la mitad de este cambio, no un adorno. Validar de serie hace fallar una
+/// conexión a un servidor con certificado autofirmado, que es lo normal en un
+/// SQL Server recién instalado; sin esta pista, el usuario ve un error de TLS
+/// que no dice qué hacer y lo razonable sería pensar que Schemir se rompió. Con
+/// ella se arregla tildando una casilla y sabiendo lo que la casilla significa,
+/// que es justo la diferencia entre elegir confiar y confiar sin enterarse.
+fn tls_hint(cfg: &ConnectionConfig, e: String) -> String {
+    if cfg.tls.trusts_anything() {
+        return e;
+    }
+    let b = e.to_lowercase();
+    // Lo que dicen los tres drivers cuando el certificado no les convence. No
+    // hay un tipo de error común entre ellos, así que se mira el texto: es
+    // burdo, pero fallar aquí solo deja el error sin pista, no lo estropea.
+    let es_cert = ["certificate", "certificado", "self-signed", "self signed", "unknown ca",
+                   "hostname", "not trusted", "tls", "ssl", "verify failed", "verificar"]
+        .iter()
+        .any(|p| b.contains(p));
+    if !es_cert {
+        return e;
+    }
+    format!(
+        "{e}\n\nSchemir comprueba el certificado del servidor. Si es autofirmado —lo \
+         normal en un servidor recién instalado—, tilda «Confiar en cualquier certificado \
+         del servidor» en la tarjeta de conexión, sabiendo que entonces seguirá cifrando \
+         pero ya no comprobará con quién habla. Si el servidor usa una CA propia de la \
+         empresa, mejor indica su certificado en «Certificado de CA (PEM)»: así se sigue \
+         comprobando."
+    )
+}
+
 /// Lee el esquema completo del motor correspondiente.
 pub async fn read_schema(cfg: &ConnectionConfig) -> Result<Schema, String> {
     match cfg.engine {
-        EngineKind::SqlServer => sqlserver::read_schema(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::Postgres => postgres::read_schema(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::MySql => mysql::read_schema(cfg).await.map_err(|e| e.to_string()),
+        EngineKind::SqlServer => sqlserver::read_schema(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::read_schema(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::read_schema(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::Sqlite => run_blocking(cfg.path.clone(), sqlite::read_schema).await,
     }
 }
@@ -74,9 +150,9 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> Result<Schema, String> {
 /// escribirla de memoria. En SQLite no aplica: ahí la base es un archivo.
 pub async fn list_databases(cfg: &ConnectionConfig) -> Result<Vec<String>, String> {
     match cfg.engine {
-        EngineKind::SqlServer => sqlserver::list_databases(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::Postgres => postgres::list_databases(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::MySql => mysql::list_databases(cfg).await.map_err(|e| e.to_string()),
+        EngineKind::SqlServer => sqlserver::list_databases(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::list_databases(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::list_databases(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::Sqlite => Ok(Vec::new()),
     }
 }
@@ -84,9 +160,9 @@ pub async fn list_databases(cfg: &ConnectionConfig) -> Result<Vec<String>, Strin
 /// Prueba la conexión y devuelve un mensaje legible.
 pub async fn test_connection(cfg: &ConnectionConfig) -> Result<String, String> {
     match cfg.engine {
-        EngineKind::SqlServer => sqlserver::test_connection(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::Postgres => postgres::test_connection(cfg).await.map_err(|e| e.to_string()),
-        EngineKind::MySql => mysql::test_connection(cfg).await.map_err(|e| e.to_string()),
+        EngineKind::SqlServer => sqlserver::test_connection(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::test_connection(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::test_connection(cfg).await.map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::Sqlite => run_blocking(cfg.path.clone(), sqlite::test_connection).await,
     }
 }
@@ -107,32 +183,32 @@ pub async fn read_table_data(cfg: &ConnectionConfig, table: &str) -> Result<Data
             tokio::task::spawn_blocking(move || sqlite::read_table_data(&path, &table))
                 .await
                 .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
-                .map_err(|e| e.to_string())
+                .map_err(|e| tls_hint(cfg, e.to_string()))
         }
         EngineKind::SqlServer => sqlserver::read_table_data(cfg, table)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::Postgres => postgres::read_table_data(cfg, table)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::MySql => mysql::read_table_data(cfg, table)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| tls_hint(cfg, e.to_string())),
     }
 }
 
 /// Ejecuta un script SQL contra la base indicada (aplica la migración).
 pub async fn apply_script(cfg: &ConnectionConfig, script: &str) -> Result<String, String> {
     match cfg.engine {
-        EngineKind::SqlServer => sqlserver::apply_script(cfg, script).await.map_err(|e| e.to_string()),
-        EngineKind::Postgres => postgres::apply_script(cfg, script).await.map_err(|e| e.to_string()),
-        EngineKind::MySql => mysql::apply_script(cfg, script).await.map_err(|e| e.to_string()),
+        EngineKind::SqlServer => sqlserver::apply_script(cfg, script).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::apply_script(cfg, script).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::apply_script(cfg, script).await.map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::Sqlite => {
             let (path, script) = (cfg.path.clone(), script.to_string());
             tokio::task::spawn_blocking(move || sqlite::apply_script(&path, &script))
                 .await
                 .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
-                .map_err(|e| e.to_string())
+                .map_err(|e| tls_hint(cfg, e.to_string()))
         }
     }
 }
@@ -147,5 +223,6 @@ where
     tokio::task::spawn_blocking(move || f(path.as_str()))
         .await
         .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
+        // Sin pista de TLS: SQLite no tiene servidor, la base es un archivo.
         .map_err(|e| e.to_string())
 }

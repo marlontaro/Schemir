@@ -105,6 +105,9 @@
                 <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
+                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
+                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
                 <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
                 <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
               </div>
@@ -156,6 +159,9 @@
                 <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
+                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
+                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
                 <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
                 <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
               </div>

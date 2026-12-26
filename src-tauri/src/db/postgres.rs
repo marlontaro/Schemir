@@ -23,10 +23,21 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
         .dbname(&cfg.database)
         .user(&cfg.user)
         .password(&cfg.password);
-    // TLS que confía en el certificado del servidor (como trust_cert en SQL Server).
-    // Con sslmode=prefer (por defecto) usa TLS si el servidor lo soporta y texto plano si no,
-    // así funciona con Postgres local y con la nube (RDS, Supabase…) que exige SSL.
-    let tls = TlsConnector::builder().danger_accept_invalid_certs(true).build()?;
+    // El certificado del servidor. De serie se VALIDA, y con `ca_file` se valida
+    // contra una CA propia: una base detrás de una CA interna no la valida el
+    // almacén del sistema, y sin eso la única salida sería confiar a ciegas.
+    let mut tb = TlsConnector::builder();
+    if !cfg.ca_file.trim().is_empty() {
+        let pem = std::fs::read(cfg.ca_file.trim())
+            .map_err(|e| -> super::DbError { format!("no se pudo leer el certificado de CA «{}»: {e}", cfg.ca_file.trim()).into() })?;
+        let ca = native_tls::Certificate::from_pem(&pem)
+            .map_err(|e| -> super::DbError { format!("el archivo «{}» no es un certificado PEM válido: {e}", cfg.ca_file.trim()).into() })?;
+        tb.add_root_certificate(ca);
+    }
+    if cfg.tls.trusts_anything() {
+        tb.danger_accept_invalid_certs(true);
+    }
+    let tls = tb.build()?;
     let (client, connection) = config.connect(MakeTlsConnector::new(tls)).await?;
     tokio::spawn(async move {
         let _ = connection.await;

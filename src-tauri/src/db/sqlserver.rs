@@ -44,8 +44,14 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<SqlClient> {
     } else {
         AuthMethod::sql_server(&cfg.user, &cfg.password)
     });
-    // En desarrollo confiamos en el certificado del servidor (TLS autofirmado).
-    config.trust_cert();
+    // El certificado del servidor. De serie se VALIDA; confiar en cualquiera es
+    // ahora una casilla que hay que tildar a propósito, porque el cifrado
+    // protege de quien escucha pero no de quien contesta en lugar del servidor.
+    if !cfg.ca_file.trim().is_empty() {
+        config.trust_cert_ca(cfg.ca_file.trim());
+    } else if cfg.tls.trusts_anything() {
+        config.trust_cert();
+    }
 
     let tcp = TcpStream::connect(config.get_addr()).await?;
     tcp.set_nodelay(true)?;
@@ -1395,6 +1401,8 @@ mod tests {
             user: "sa".into(),
             password: "clave".into(),
             windows_auth,
+            tls: crate::db::TlsMode::default(),
+            ca_file: String::new(),
             path: String::new(),
         }
     }

@@ -39,10 +39,17 @@ fn qname(schema: &str, name: &str) -> String {
     format!("{}.{}", q(schema), q(name))
 }
 
-/// Abre una conexión. Intenta primero con TLS (confiando en el certificado del
-/// servidor, igual que hace el lector de PostgreSQL) y, si el servidor no lo
-/// ofrece, reintenta en claro. Así funciona tanto con un MySQL local sin
-/// certificados como con uno en la nube que exige cifrado.
+/// Abre una conexión.
+///
+/// Con el certificado VALIDÁNDOSE —lo de serie— se exige TLS y no hay reintento
+/// en claro. Y eso es lo importante de todo este cambio: el reintento estaba
+/// pensado para un MySQL local sin certificados, pero con validación encendida
+/// habría anulado la validación entera. Un servidor cuyo certificado no
+/// convence habría caído a texto plano, que es peor que lo que había antes:
+/// antes al menos cifraba.
+///
+/// Confiando en cualquiera sí se reintenta en claro, que es como funcionaba
+/// hasta ahora y es lo que hace falta para un MySQL local recién instalado.
 async fn connect(cfg: &ConnectionConfig) -> DbResult<Conn> {
     let base = || {
         let db = (!cfg.database.is_empty()).then(|| cfg.database.clone());
@@ -53,16 +60,28 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Conn> {
             .pass(Some(cfg.password.clone()))
             .db_name(db)
     };
-    let tls = base().ssl_opts(
-        SslOpts::default()
-            .with_danger_accept_invalid_certs(true)
-            .with_danger_skip_domain_validation(true),
-    );
+    let confia = cfg.tls.trusts_anything();
+    let mut ssl = SslOpts::default()
+        .with_danger_accept_invalid_certs(confia)
+        .with_danger_skip_domain_validation(confia);
+    if !cfg.ca_file.trim().is_empty() {
+        ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(cfg.ca_file.trim()).into()]);
+    }
+    let tls = base().ssl_opts(ssl);
     match Conn::new(Opts::from(tls)).await {
         Ok(conn) => Ok(conn),
-        // Si falló por algo que no es el TLS (contraseña, host, permisos), el
-        // segundo intento falla igual y es ESE error el que se reporta.
-        Err(_) => Ok(Conn::new(Opts::from(base())).await?),
+        Err(e) => {
+            if !confia {
+                // Sin reintento: caer a texto plano aquí dejaría la conexión
+                // sin cifrar justo cuando se pidió comprobar con quién se
+                // habla. El error se reporta tal cual, que es lo que dice qué
+                // pasa de verdad.
+                return Err(e.into());
+            }
+            // Si falló por algo que no es el TLS (contraseña, host, permisos),
+            // el segundo intento falla igual y es ESE error el que se reporta.
+            Ok(Conn::new(Opts::from(base())).await?)
+        }
     }
 }
 

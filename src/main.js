@@ -409,6 +409,10 @@ const I18N = {
     "field.user": "Usuario",
     "field.password": "Contraseña",
     "field.winAuth": "Autenticación de Windows",
+    "field.trustCert": "Confiar en cualquier certificado del servidor",
+    "field.caFile": "Certificado de CA (PEM)",
+    "ph.caFile": "C:\\certs\\ca-empresa.pem",
+    "hint.tls": "Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.",
     "hint.sqlserver": "Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.",
     "field.sqliteFile": "Archivo SQLite",
     "ph.database": "ventas",
@@ -943,6 +947,10 @@ const I18N = {
     "field.user": "User",
     "field.password": "Password",
     "field.winAuth": "Windows authentication",
+    "field.trustCert": "Trust any server certificate",
+    "field.caFile": "CA certificate (PEM)",
+    "ph.caFile": "C:\\certs\\company-ca.pem",
+    "hint.tls": "Unticked, Schemir checks that the certificate is signed by a trusted authority and that the name is the server you called. Tick it only for a server with a self-signed certificate —normal on a freshly installed SQL Server— knowing what it means: it will still encrypt, but it no longer checks who it is talking to. For a company CA of your own, the file below is better.",
     "hint.sqlserver": "With the default port, Schemir connects the way SSMS does (shared memory or named pipes when the server is local). Set another port only to force TCP.",
     "field.sqliteFile": "SQLite file",
     "ph.database": "sales",
@@ -1353,6 +1361,11 @@ function readConfig(side) {
     password: val("password"),
     // Solo SQL Server la entiende; en los otros motores viaja siempre en false.
     windows_auth: engine === "sqlserver" && !!card.querySelector('input[name="windows_auth"]')?.checked,
+    // El certificado del servidor. La casilla dice «confiar en cualquiera», que
+    // es lo que el usuario entiende, y aquí se traduce al modo que espera Rust:
+    // sin tildar se VALIDA, que es lo de serie.
+    tls: card.querySelector('input[name="trust_cert"]')?.checked ? "trust_server" : "verify",
+    ca_file: val("ca_file"),
     path: "",
   };
 }
@@ -1450,7 +1463,7 @@ function rememberConn(c) {
   if (!c) return;
   const useful = c.engine === "sqlite" ? !!c.path : !!(c.host || c.database);
   if (!useful) return;
-  const profile = { engine: c.engine, host: c.host, port: c.port, database: c.database, user: c.user, path: c.path, windows_auth: !!c.windows_auth };
+  const profile = { engine: c.engine, host: c.host, port: c.port, database: c.database, user: c.user, path: c.path, windows_auth: !!c.windows_auth, tls: c.tls, ca_file: c.ca_file };
   const sig = connSig(c);
   recentConns = [profile, ...recentConns.filter((p) => connSig(p) !== sig)].slice(0, 8);
   try {
@@ -1493,6 +1506,13 @@ function applyConnProfile(card, p) {
     set("user", p.user);
     const winCb = card.querySelector('input[name="windows_auth"]');
     if (winCb) winCb.checked = !!p.windows_auth;
+    const tlsCb = card.querySelector('input[name="trust_cert"]');
+    // Un perfil guardado antes de que esto existiera no trae `tls`, y entonces
+    // la casilla queda sin tildar: se valida. Es lo correcto aunque haga fallar
+    // una conexión que hasta ayer funcionaba; el error dice qué tildar.
+    if (tlsCb) tlsCb.checked = p.tls === "trust_server";
+    const caIn = card.querySelector('input[name="ca_file"]');
+    if (caIn) caIn.value = p.ca_file || "";
     applyWinAuth(card);
     // El perfil trae un nombre de base, pero todavía no se ha conectado: hay
     // que devolver el selector a su estado inicial para que ese nombre se VEA
@@ -1525,7 +1545,7 @@ async function pickFile(title, filters) {
 
 /** Documento con la comparación actual (ambas conexiones SIN contraseña + opciones). */
 function currentComparisonDoc() {
-  const strip = (c) => ({ engine: c.engine, host: c.host, port: c.port, database: c.database, user: c.user, path: c.path, windows_auth: !!c.windows_auth });
+  const strip = (c) => ({ engine: c.engine, host: c.host, port: c.port, database: c.database, user: c.user, path: c.path, windows_auth: !!c.windows_auth, tls: c.tls || "verify", ca_file: c.ca_file || "" });
   return { schemir: "comparison", version: 1, options: compareOptions, a: strip(readConfig("a")), b: strip(readConfig("b")) };
 }
 
