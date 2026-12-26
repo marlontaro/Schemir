@@ -160,6 +160,45 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Comparar el modelo contra una base de datos real.** Es el caso de uso central de SSDT
+  y la razon de que Schemir tenga a la vez comparador y disenador: el modelo es lo que
+  QUIERES y la base es lo que HAY, asi que el script sale en la direccion de dejar la base
+  como dice el modelo. Base de datos → «Comparar el modelo con una base», y cae en la
+  pantalla de comparacion de siempre, con su resumen, su script y su «Sincronizar todo».
+    - Por dentro es `compare_databases` con el origen cambiado: en vez de leerlo de un
+      servidor, lo manda el disenador. La pantalla de resultados no se toco: el comando
+      devuelve lo mismo.
+    - **Tres salvaguardas, y van en el comando y no en la pantalla.** Son lo que separa un
+      script util de uno que destroza una base, y no pueden depender de que nadie se
+      acuerde de marcar una casilla:
+        1. **Ni vistas, ni procedimientos, ni funciones, ni disparadores.** El disenador no
+           los modela, asi que compararlos diria que TODOS los que tiene la base sobran y
+           el script los borraria. No es que no haya diferencia: es que el modelo no opina.
+        2. **No borra las tablas que el modelo no menciona** (`keep_extra_tables`). Es
+           «DropObjectsNotInSource» de SSDT, que alli viene apagada por lo mismo: lo normal
+           es haber dibujado un trozo de la base, y el script no puede llevarse por delante
+           las 47 tablas que no has dibujado. Entre dos bases si se borra, que es lo que se
+           quiere, y eso no ha cambiado.
+        3. **Los parentesis del DEFAULT** (`normalize_defaults`). SQL Server guarda
+           `DEFAULT 1` como `((1))`: los pone el, no los escribio nadie. El modelo dice `1`,
+           y sin esto CADA columna con valor por defecto saldria como diferencia. Solo se
+           quitan los que envuelven la expresion entera —en `(a) + (b)` quitarlos daria
+           `a) + (b)`— y lo que va entre comillas no se mira, para que un `'(hola'` no
+           descuadre el conteo.
+    - Lo otro que podia llenar la pantalla de diferencias falsas era **como se escribe cada
+      cosa**: el comparador compara CADENAS. El tipo se compone con `fullType`, que ya era
+      el espejo del `format_type` del nucleo. Y el nombre del esquema se pone como lo pone
+      el lector de cada motor: `main` en SQLite y el nombre de la base en MySQL, donde el
+      esquema ES la base. Sin eso, todas las tablas pareceria que estan solo en un lado.
+    - Los indices, foraneas y CHECK sin nombre viajan con `system_named`, y el comparador
+      entonces los empareja por su FORMA y no por el nombre. Asi que no hay que inventar
+      ninguno, y mejor, porque el inventado no seria el que el motor acabo poniendo.
+    - Una columna `uuid` viaja como DEFAULT y no como contador, que es como esta en la base.
+    - **Dentro de un area tematica se compara solo esa area**, porque es lo que se esta
+      mirando. Es util —desplegar un trozo del modelo— y con la salvaguarda 2 no borra
+      nada, pero se escribe en la cabecera para que se vea.
+    - La pestania de datos se esconde: un modelo no tiene filas que comparar.
+
 - **Copiar y pegar tablas, tambien de un modelo a otro.** Ctrl+C se lleva las marcadas y
   Ctrl+V las deja en el modelo que tengas abierto, con ids nuevos, nombres que no chocan y
   un poco corridas para que se vean.

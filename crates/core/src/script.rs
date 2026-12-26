@@ -1020,7 +1020,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
     }
 
     // ── Tablas eliminadas en el destino ──
-    if o.tables {
+    if o.tables && !o.keep_extra_tables {
         for t in &target.tables {
             if !src_tnames.contains(&t.qualified_name()) {
                 let drop = format!("DROP TABLE IF EXISTS {};", d.qname(&t.schema, &t.name));
@@ -1335,6 +1335,27 @@ mod tests {
         let s = generate_sync_script(&a, &b, Dialect::SqlServer);
         assert!(s.contains("CREATE TABLE [dbo].[Nueva]"), "{s}");
         assert!(s.contains("DROP TABLE IF EXISTS [dbo].[Vieja]"), "{s}");
+    }
+
+    /// Comparando un MODELO contra una base, lo normal es haber modelado solo
+    /// un trozo. El script tiene que crear lo que falta SIN llevarse por
+    /// delante las tablas que no has dibujado.
+    #[test]
+    fn con_keep_extra_tables_no_borra_lo_que_el_modelo_no_menciona() {
+        let modelo = Schema { tables: vec![table("Nueva", vec![col("Id", "int", false)])], ..Default::default() };
+        let base = Schema {
+            tables: vec![
+                table("Nueva", vec![col("Id", "int", false)]),
+                table("NiLaMencione", vec![col("Id", "int", false)]),
+            ],
+            ..Default::default()
+        };
+        let o = CompareOptions { keep_extra_tables: true, ..CompareOptions::default() };
+        let s = generate_sync_script_opts(&modelo, &base, Dialect::SqlServer, &o);
+        assert!(!s.contains("DROP TABLE"), "no puede borrar nada: {s}");
+        // Y sin la opcion si la borra, que es lo que se quiere entre dos bases.
+        let s2 = generate_sync_script(&modelo, &base, Dialect::SqlServer);
+        assert!(s2.contains("DROP TABLE IF EXISTS [dbo].[NiLaMencione]"), "{s2}");
     }
 
     #[test]

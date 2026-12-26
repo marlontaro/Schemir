@@ -87,6 +87,19 @@ pub struct CompareOptions {
     pub ignore_comments: bool,
     /// Tratar las columnas como iguales aunque cambie su valor por defecto.
     pub ignore_column_default: bool,
+    /// No quitar del destino las tablas que el origen no menciona.
+    ///
+    /// Es «DropObjectsNotInSource» de SSDT, que allí viene APAGADA por la misma
+    /// razón: un origen parcial no debería borrar medio destino. Comparando dos
+    /// bases, el origen es una base entera y quitar lo que sobra es justo lo
+    /// que se quiere; comparando un MODELO, lo normal es haber modelado solo un
+    /// trozo, y el script no puede llevarse por delante las 47 tablas que no
+    /// has dibujado.
+    pub keep_extra_tables: bool,
+    /// Quitar los paréntesis que el motor pone alrededor de un DEFAULT antes de
+    /// compararlo. Para comparar un MODELO contra una base; entre dos bases no
+    /// hace falta, porque las dos vienen del mismo lector.
+    pub normalize_defaults: bool,
     /// Anteponer un guardia que detiene el script antes de una operación
     /// destructiva (quitar una columna o una tabla, cambiar el tipo de una
     /// columna) si la tabla afectada tiene filas. Es el equivalente de
@@ -112,6 +125,8 @@ impl Default for CompareOptions {
             ignore_whitespace: true,
             ignore_comments: false,
             ignore_column_default: false,
+            keep_extra_tables: false,
+            normalize_defaults: false,
             block_on_data_loss: true,
             tables: true,
             views: true,
@@ -252,13 +267,91 @@ fn diff_columns(left: &[Column], right: &[Column], o: &CompareOptions) -> Vec<Fi
 /// La autogeneración entra en la comparación sin opción para apagarla: que una
 /// columna la tenga o no cambia cómo se escribe en ella, y pasarla por alto era
 /// justo lo que hacía que el destino se quedara sin `IDENTITY` en silencio.
+/// Quita los paréntesis que el motor pone alrededor de un DEFAULT.
+///
+/// SQL Server guarda `DEFAULT 1` como `((1))` y `DEFAULT getdate()` como
+/// `(getdate())`: esos paréntesis los pone él, no los escribió nadie.
+/// Comparando un MODELO contra una base, el modelo dice `1` y la base dice
+/// `((1))`, y sin esto CADA columna con valor por defecto saldría como
+/// diferencia. Entre dos bases no hacía falta: las dos vienen del mismo lector
+/// y dicen lo mismo, y por eso esto va detrás de una opción.
+///
+/// Solo se quitan los que envuelven la expresión ENTERA. En `(a) + (b)` el
+/// primer paréntesis no envuelve más que la `a`, así que no se toca: quitarlos
+/// ahí cambiaría la expresión. Y lo que va entre comillas no se mira, para que
+/// un `'(hola'` con el paréntesis descompensado dentro no engañe al conteo.
+pub(crate) fn strip_wrapping_parens(s: &str) -> &str {
+    let mut t = s.trim();
+    loop {
+        if !(t.starts_with('(') && t.ends_with(')')) {
+            return t;
+        }
+        let b: Vec<char> = t.chars().collect();
+        let mut hondura = 0i32;
+        let mut envuelve = true;
+        let mut i = 0usize;
+        while i < b.len() {
+            match b[i] {
+                '\'' => {
+                    // Hasta el cierre de la cadena. La comilla se escapa
+                    // repitiéndola, así que un par `''` se salta ENTERO: dar
+                    // por cerrada la cadena en el segundo dejaría el resto
+                    // contando paréntesis que están dentro del texto.
+                    i += 1;
+                    while i < b.len() {
+                        if b[i] == '\'' {
+                            if b.get(i + 1) == Some(&'\'') {
+                                i += 2;
+                                continue;
+                            }
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                '(' => hondura += 1,
+                ')' => {
+                    hondura -= 1;
+                    if hondura == 0 && i + 1 < b.len() {
+                        envuelve = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if !envuelve || hondura != 0 {
+            return t;
+        }
+        let dentro = &t[1..t.len() - 1];
+        let recortado = dentro.trim();
+        // Sin esto, un `()` daría vueltas para siempre.
+        if recortado.len() >= t.len() {
+            return t;
+        }
+        t = recortado;
+    }
+}
+
 pub(crate) fn columns_equal(a: &Column, b: &Column, o: &CompareOptions) -> bool {
     let type_eq = if o.ignore_case {
         a.data_type.eq_ignore_ascii_case(&b.data_type)
     } else {
         a.data_type == b.data_type
     };
-    let default_eq = o.ignore_column_default || a.default_value == b.default_value;
+    let default_eq = o.ignore_column_default
+        || if o.normalize_defaults {
+            let limpio = |d: &Option<String>| {
+                d.as_deref().map(|x| {
+                    let y = strip_wrapping_parens(x);
+                    if o.ignore_case { y.to_lowercase() } else { y.to_string() }
+                })
+            };
+            limpio(&a.default_value) == limpio(&b.default_value)
+        } else {
+            a.default_value == b.default_value
+        };
     type_eq && a.is_nullable == b.is_nullable && default_eq && a.identity == b.identity
 }
 
@@ -890,4 +983,65 @@ mod tests {
         let s = compare_schemas(&left, &right).summary();
         assert_eq!((s.only_in_left, s.only_in_right, s.equal), (1, 0, 1));
     }
+    #[test]
+    fn quita_los_parentesis_que_pone_el_motor() {
+        // Lo que de verdad devuelve SQL Server.
+        assert_eq!(strip_wrapping_parens("((1))"), "1");
+        assert_eq!(strip_wrapping_parens("(getdate())"), "getdate()");
+        assert_eq!(strip_wrapping_parens("('hola')"), "'hola'");
+        assert_eq!(strip_wrapping_parens("  ( ( 0 ) )  "), "0");
+        // Lo que ya viene limpio no se toca.
+        assert_eq!(strip_wrapping_parens("1"), "1");
+        assert_eq!(strip_wrapping_parens("now()"), "now()");
+        assert_eq!(strip_wrapping_parens(""), "");
+    }
+
+    #[test]
+    fn no_rompe_una_expresion_al_quitarlos() {
+        // El primer parentesis NO envuelve la expresion entera: quitar los de
+        // los extremos aqui daria `a) + (b`, que no es ni SQL.
+        assert_eq!(strip_wrapping_parens("(a) + (b)"), "(a) + (b)");
+        assert_eq!(strip_wrapping_parens("(1) * (2)"), "(1) * (2)");
+        // Este si envuelve, aunque lleve otros dentro.
+        assert_eq!(strip_wrapping_parens("((a) + (b))"), "(a) + (b)");
+        // Descompensado: no se toca nada.
+        assert_eq!(strip_wrapping_parens("(a"), "(a");
+        assert_eq!(strip_wrapping_parens("((a)"), "((a)");
+    }
+
+    #[test]
+    fn lo_que_va_entre_comillas_no_cuenta() {
+        // Un parentesis descompensado DENTRO de una cadena engania al conteo si
+        // no se salta lo entrecomillado.
+        assert_eq!(strip_wrapping_parens("('a)b')"), "'a)b'");
+        assert_eq!(strip_wrapping_parens("('(hola)')"), "'(hola)'");
+        // Y la comilla escapada repitiendola no cierra la cadena.
+        assert_eq!(strip_wrapping_parens("('O''Brien)')"), "'O''Brien)'");
+    }
+
+    /// El caso entero: un modelo que dice `1` contra una base que dice `((1))`.
+    #[test]
+    fn el_modelo_y_la_base_dicen_lo_mismo_de_otra_forma() {
+        let col = |def: &str| Column {
+            name: "activo".into(),
+            data_type: "int".into(),
+            is_nullable: false,
+            default_value: Some(def.to_string()),
+            ordinal: 0,
+            is_primary_key: false,
+            identity: None,
+        };
+        let modelo = col("1");
+        let base = col("((1))");
+        let o = CompareOptions::default();
+        assert!(!columns_equal(&modelo, &base, &o), "sin la opcion, distintas");
+        let o2 = CompareOptions { normalize_defaults: true, ..CompareOptions::default() };
+        assert!(columns_equal(&modelo, &base, &o2), "con la opcion, iguales");
+        // Pero una diferencia DE VERDAD sigue saliendo.
+        assert!(
+            !columns_equal(&col("1"), &col("((2))"), &o2),
+            "quitar parentesis no puede tapar que uno vale 1 y el otro 2"
+        );
+    }
+
 }

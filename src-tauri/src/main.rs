@@ -109,6 +109,56 @@ async fn compare_databases(
     Ok(CompareOutput { comparison, script, script_units, diagram_a, diagram_b, diagram_diff })
 }
 
+/// Compara un MODELO del disenador contra una base de datos real.
+///
+/// Es el caso de uso central de SSDT, y la razon de que Schemir tenga a la vez
+/// comparador y disenador: el modelo es lo que QUIERES y la base es lo que HAY,
+/// asi que el script sale en la direccion de dejar la base como dice el modelo.
+/// Por dentro es `compare_databases` con el origen cambiado: en vez de leerlo
+/// de un servidor, lo manda el disenador.
+///
+/// Las tres salvaguardas de abajo se ponen AQUI y no en la pantalla a
+/// proposito. Son lo que separa un script util de uno que destroza una base, y
+/// no pueden depender de que nadie se acuerde de marcar una casilla.
+#[tauri::command]
+async fn compare_model(
+    model: Schema,
+    target: ConnectionConfig,
+    options: Option<CompareOptions>,
+) -> Result<CompareOutput, String> {
+    let mut opts = options.unwrap_or_default();
+
+    // 1. El disenador NO modela vistas, procedimientos, funciones ni
+    //    disparadores. Compararlos diria que TODOS los que tiene la base
+    //    «sobran», y el script los borraria. No es que no haya diferencia: es
+    //    que el modelo no opina de eso.
+    opts.views = false;
+    opts.procedures = false;
+    opts.functions = false;
+    opts.triggers = false;
+
+    // 2. Y tampoco borra las tablas que el modelo no menciona. Lo normal es
+    //    haber dibujado un trozo de la base, no entera.
+    opts.keep_extra_tables = true;
+
+    // 3. El modelo escribe `1` donde SQL Server guarda `((1))`. Sin esto, cada
+    //    columna con valor por defecto saldria como diferencia.
+    opts.normalize_defaults = true;
+
+    let actual = db::read_schema(&target)
+        .await
+        .map_err(|e| format!("DESTINO: {e}"))?;
+
+    let comparison = compare_schemas_opts(&model, &actual, &opts);
+    let dialect = dialect_of(target.engine);
+    let script = generate_sync_script_opts(&model, &actual, dialect, &opts);
+    let script_units = generate_sync_units_opts(&model, &actual, dialect, &opts);
+    let diagram_a = to_diagram_model(&model);
+    let diagram_b = to_diagram_model(&actual);
+    let diagram_diff = to_diff_diagram_opts(&model, &actual, &opts);
+    Ok(CompareOutput { comparison, script, script_units, diagram_a, diagram_b, diagram_diff })
+}
+
 /// Lee el esquema de UNA base.
 ///
 /// `compare_databases` ya leia dos, pero leia DOS: el disenador solo quiere
@@ -185,6 +235,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             compare_databases,
+            compare_model,
             read_schema,
             test_connection,
             list_databases,

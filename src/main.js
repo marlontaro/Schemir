@@ -69,6 +69,12 @@ const I18N = {
     "dz.examplesPlain": "Ejemplos",
     "dz.mNaming": "Nomenclatura\u2026",
     "dz.mRead": "Leer de una base de datos\u2026",
+    "dz.mCmp": "Comparar el modelo con una base\u2026",
+    "dz.mCmpHint": "Qu\u00e9 habr\u00eda que cambiar en la base para que diga lo que dice el modelo",
+    "dz.cmpModel": "Modelo",
+    "dz.cmpEmpty": "No hay nada que comparar: el modelo est\u00e1 vac\u00edo.",
+    "dz.cmpWait": "Comparando el modelo con la base\u2026",
+    "dz.cmpFail": "No se ha podido comparar con la base de datos.",
     "dz.mReadHint": "Trae un esquema que ya existe, con las conexiones del comparador",
     "dz.mReadA": "Conexi\u00f3n A",
     "dz.mReadB": "Conexi\u00f3n B",
@@ -522,6 +528,12 @@ const I18N = {
     "dz.examplesPlain": "Examples",
     "dz.mNaming": "Naming standards\u2026",
     "dz.mRead": "Read from a database\u2026",
+    "dz.mCmp": "Compare the model with a database\u2026",
+    "dz.mCmpHint": "What the database would need so it says what the model says",
+    "dz.cmpModel": "Model",
+    "dz.cmpEmpty": "Nothing to compare: the model is empty.",
+    "dz.cmpWait": "Comparing the model with the database\u2026",
+    "dz.cmpFail": "Could not compare with the database.",
     "dz.mReadHint": "Brings in an existing schema, using the comparator connections",
     "dz.mReadA": "Connection A",
     "dz.mReadB": "Connection B",
@@ -8049,6 +8061,141 @@ function esquemaAModelo(sch) {
 
 /** Como se llama, para el menu, la conexion de un lado del comparador.
  *  Cadena vacia si ese lado no apunta a ninguna base todavia. */
+/** El modelo del disenador, escrito como el `Schema` que lee el comparador.
+ *
+ *  Es el reverso de `esquemaAModelo`, y lo que importa no es traducir sino
+ *  traducir IGUAL que escribe el lector del motor. El comparador compara
+ *  CADENAS: un `varchar(50)` escrito de otra manera sale como diferencia
+ *  aunque sea exactamente la misma columna. Por eso el tipo se compone con
+ *  `fullType`, que ya es el espejo del `format_type` del nucleo.
+ *
+ *  `cfg` hace falta de verdad y no es un extra: en los motores sin esquemas el
+ *  lector igualmente pone un nombre ahi, y hay que poner EL MISMO o todas las
+ *  tablas pareceran estar solo en un lado. */
+function modeloAEsquema(cfg) {
+  const nombreEsquema = (t) => {
+    // SQLite no tiene esquemas y su lector escribe «main».
+    if (cfg.engine === "sqlite") return "main";
+    // En MySQL el esquema ES la base, y eso es lo que escribe su lector.
+    if (cfg.engine === "mysql") return cfg.database || "";
+    return t.schema || dz?.default_schema || "";
+  };
+  const tables = dzVisible().map((t) => ({
+    schema: nombreEsquema(t),
+    name: t.name,
+    // El modelo no le pone nombre a su clave primaria, y el comparador no lo
+    // mira: compara que columnas la forman.
+    pk_name: null,
+    columns: t.columns.map((c, i) => ({
+      name: c.name,
+      data_type: fullType(c),
+      // Una clave primaria es NOT NULL en cualquier motor, la marques o no.
+      is_nullable: !(c.nn || c.pk),
+      // `uuid` no es un contador: en la base es un DEFAULT, y asi hay que
+      // escribirlo o la columna saldra distinta de la que ya existe.
+      default_value: c.auto === "uuid" ? dz?.uuid_default || null : c.def || null,
+      ordinal: i,
+      is_primary_key: !!c.pk,
+      identity: c.auto === "identity" ? { seed: 1, increment: 1, always: false } : null,
+    })),
+  }));
+  const califica = (t) => (nombreEsquema(t) ? nombreEsquema(t) + "." : "") + t.name;
+  const porId = new Map(dzVisible().map((t) => [t.id, t]));
+  const foreign_keys = dzVisibleRels()
+    .map((r) => {
+      const hija = porId.get(r.fromTable);
+      const padre = porId.get(r.toTable);
+      if (!hija || !padre) return null;
+      return {
+        name: r.name || "",
+        // Sin nombre escrito a mano lo pone el motor, y el comparador lo sabe:
+        // con `system_named` empareja por la FORMA de la foranea (tablas y
+        // columnas) en vez de por el nombre. Asi que aqui no hay que inventar
+        // ninguno, y mejor, porque el que inventara no seria el que el motor
+        // acabo poniendo.
+        system_named: !r.name,
+        from_table: califica(hija),
+        from_columns: (r.cols || []).map((c) => c.from),
+        to_table: califica(padre),
+        to_columns: (r.cols || []).map((c) => c.to),
+      };
+    })
+    .filter(Boolean);
+  const indexes = dzVisible().flatMap((t) =>
+    (tblIndexes(t) || []).map((ix) => ({
+      name: ix.name || "",
+      system_named: !ix.name,
+      table: califica(t),
+      columns: [...(ix.cols || [])],
+      is_unique: !!ix.unique,
+    }))
+  );
+  const checks = dzVisible().flatMap((t) =>
+    (t.checks || []).map((ck) => ({
+      name: ck.name || "",
+      system_named: !ck.name,
+      table: califica(t),
+      definition: ck.expr || "",
+    }))
+  );
+  // Vistas, procedimientos, funciones y disparadores van VACIOS porque el
+  // disenador no los modela. El comando los deja fuera de la comparacion por
+  // eso mismo: si se compararan, los de la base saldrian todos como que sobran.
+  return {
+    engine_label: "", tables, views: [], procedures: [], functions: [],
+    foreign_keys, indexes, checks, triggers: [],
+  };
+}
+
+/** Compara el modelo con una de las bases del comparador. */
+async function compararModeloCon(lado) {
+  const cfg = readConfig(lado);
+  const quien = cfg.engine === "sqlite" ? cfg.path : cfg.database;
+  if (!quien) { alert(t("dz.readNoConn")); return; }
+  if (!dzVisible().length) { alert(t("dz.cmpEmpty")); return; }
+  setDzStatus(t("dz.cmpWait"));
+  try {
+    const modelo = modeloAEsquema(cfg);
+    const result = await invoke("compare_model", { model: modelo, target: cfg, options: compareOptions });
+    rememberConn(cfg);
+    lastObjects = result.comparison?.objects || [];
+    lastScript = result.script || "";
+    lastUnits = result.script_units || [];
+    unitKeys = new Set(lastUnits.map((u) => unitKey(u.object_type, u.name)));
+    deselected = new Set();
+    lastDiagramA = result.diagram_a || { tables: [], relations: [] };
+    lastDiagramB = result.diagram_b || { tables: [], relations: [] };
+    lastDiagramDiff = result.diagram_diff || { tables: [], relations: [] };
+    renderResults();
+    updateScriptFromSelection();
+    // Comparar FILAS de un modelo no quiere decir nada: un modelo no tiene
+    // filas. La pestania se esconde en vez de ensenarla vacia.
+    dzPestanaDatos(false);
+    // Dentro de un area se compara SOLO esa area, porque `dzVisible` es lo que
+    // se esta mirando. Es util —desplegar un trozo del modelo— pero tiene que
+    // verse, o uno creeria haber comparado el modelo entero.
+    const area = design.area ? " \u00b7 " + design.area : "";
+    document.getElementById("phase-dbs").textContent = t("dz.cmpModel") + area + "  \u21c4  " + dbLabel(cfg);
+    hasCompared = true;
+    document.querySelector('.step[data-step="comparison"]').disabled = false;
+    await showDesigner(false);
+    goToStep("comparison");
+  } catch (e) {
+    alert(t("dz.cmpFail") + "\n\n" + (e?.message || e));
+    renderStatus();
+  }
+}
+
+/** Ensena o esconde la pestania de datos, y saca de ella si estaba puesta. */
+function dzPestanaDatos(on) {
+  const boton = document.querySelector('.tab[data-tab="data"]');
+  if (boton) boton.hidden = !on;
+  if (!on && boton && boton.classList.contains("active")) {
+    const otra = document.querySelector('.tab[data-tab="objects"]') || document.querySelector(".tab:not([hidden])");
+    if (otra) otra.click();
+  }
+}
+
 function dzConnDesc(lado) {
   let c;
   try { c = readConfig(lado); } catch { return ""; }
@@ -8286,6 +8433,11 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     return [
       { label: t("dz.dialect"), sub: () => dzSubDeSelect("design-dialect") },
       { label: t("dz.version"), sub: () => dzSubDeSelect("design-version") },
+      null,
+      { label: t("dz.mCmp"), hint: vacio ? t("dz.emptyNoModel") : t("dz.mCmpHint"), off: vacio, sub: () => [
+        { label: t("dz.mReadA"), hint: dzConnDesc("a") || t("dz.mReadEmpty"), off: !dzConnDesc("a"), run: () => compararModeloCon("a") },
+        { label: t("dz.mReadB"), hint: dzConnDesc("b") || t("dz.mReadEmpty"), off: !dzConnDesc("b"), run: () => compararModeloCon("b") },
+      ] },
       null,
       { label: t("dz.exportSql"), hint: vacio ? t("dz.emptyNoModel") : t("dz.exportSqlHint"), off: vacio,
         run: () => showDesignOutput(t("dz.sqlTitle"), designToSql(design.dialect)) },

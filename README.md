@@ -443,7 +443,7 @@ foráneas que no apuntan a una clave o que se quedaron sin índice, contadores d
 puestos— antes de
 exportar a **SQL** y **Prisma**. Trae **modelos de ejemplo** —seguridad, ventas y
 contenido— que se arman contra el motor que tengas puesto, con nombres físicos en inglés y
-claves uuid, **se trae una base de datos que ya existe** y la convierte en modelo,
+claves uuid, **se trae una base de datos que ya existe** y la convierte en modelo, **compara el modelo contra una base real** y genera el script que la pone al día,
 **organiza el diagrama solo** poniendo los padres arriba, **marca varias tablas** para moverlas juntas y alinearlas, las **copia y las pega** en otro modelo, **deshace y rehace** lo que toques, **baja el detalle** de las tarjetas para ver el modelo entero de una vez, **busca** por tabla, columna o relación con Ctrl+F, **acerca y aleja** el lienzo con Ctrl
 y la rueda, lo maneja desde una
 **barra de menús** con sus submenús, recorta un modelo grande en
