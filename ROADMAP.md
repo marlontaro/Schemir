@@ -886,6 +886,15 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **El README decía que faltaban cosas que ya están.** La versión en inglés ya existía —la
+  entrada del roadmap estaba desactualizada—, pero su sección de limitaciones afirmaba que no
+  se leían las columnas calculadas, que no se comparaban los tipos definidos por el usuario,
+  que no había ordenación por dependencias ni traducción de tipos entre motores, que los datos
+  solo se comparían en SQLite y que PostgreSQL confiaba en el certificado del servidor. Las
+  seis cosas estaban hechas. Un README que niega una funcionalidad que existe es tan malo como
+  uno que anuncia una que no: en los dos casos, quien lo lee decide con datos falsos. Ahora
+  dice lo que hay, y dice también lo que sigue sin verificarse contra un servidor de verdad,
+  que es el único hueco que no se cierra sin los servidores.
 - **CI en cada push, y en cualquier rama.** Las dos entradas que había aquí —«CI» e
   «instaladores para Windows y Linux»— estaban desactualizadas: los dos flujos ya existían y
   `release.yml` ya empaqueta el `.msi`, el `.AppImage`, el `.deb` y el `.dmg` en los tres
@@ -1096,7 +1105,9 @@ autogenera — pero nada más —.
 
 ## 📦 Pulido y distribución
 
-- **Capturas** en el README y una versión en inglés.
+- **Capturas del README**: las tres son de cuando el proyecto se llamaba *DataDiff* y enseñan
+  una interfaz que ya no existe. Hacerlas de nuevo pide una ejecución de la aplicación real
+  contra un par de bases reales; mientras tanto, el README avisa de que están viejas.
 
 ---
 

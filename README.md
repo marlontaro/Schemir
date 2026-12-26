@@ -36,6 +36,12 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
 
 ## 📸 Screenshots
 
+> ⚠️ **These three are out of date** — they were taken when the project was still called
+> *DataDiff*, and they show an interface that no longer exists (no menu bar, no subject areas,
+> no domains, a different designer altogether). Replacing them takes a run of the real app
+> against a real pair of databases; until then, read them as a rough idea rather than as what
+> you will see.
+
 **Object comparison** — summary by status and per-object detail:
 
 ![Object comparison](docs/img/comparacion.png)
@@ -65,7 +71,7 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
   (`UQ__Product__F25D9D35E79EE34A`), so two databases built from the same script would
   otherwise show differences that do not exist. Names a person chose are still compared as
   names: renaming your own index *is* a change.
-- 🗂️ **Connect first, then pick the database.**  reaches the *server*,
+- 🗂️ **Connect first, then pick the database.** **Test connection** reaches the *server*,
   not a database, and brings back the list of the ones your login can actually open
   (filtered by `HAS_DBACCESS` on SQL Server, `has_database_privilege` on PostgreSQL); the
   field turns into a real dropdown. Where the login cannot enumerate them, it falls back to a
@@ -86,8 +92,23 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
   defaults; and choose **which object types** to compare.
 - 🗂️ **Multi-schema:** reads and compares every schema (`dbo`, `public`, whatever you have).
   In MySQL / MariaDB the schema *is* the database, so that is what gets compared.
-- 📊 **Row-data comparison** (SQLite): matches by primary key and reports rows only in A /
-  only in B / different, with their DML (`INSERT` / `UPDATE` / `DELETE`).
+- 📊 **Row-data comparison on all four engines:** matches by primary key and reports rows
+  only in A / only in B / different, with their DML (`INSERT` / `UPDATE` / `DELETE`). The
+  conversion to text is done by the **server**, not by the reader: each driver decodes a
+  different set of types and none covers them all, so asking for the value already as text
+  means the reader needs to know none of them and two different readers return the same thing
+  for the same row.
+- 🔁 **Row data across *different* engines.** Each engine writes the same value its own way
+  —a boolean is `t` in PostgreSQL and `1` in the other three, a `decimal(18,2)` comes out
+  `1.50` in some and `1.5` in others— so this used to be refused outright: every row would
+  have come back different, which is worse than not comparing, because it looks like an
+  answer. Values are now normalized by kind before comparing, the **key** included — a row
+  whose key was spelled differently would not pair up and the script would insert it again.
+  **Text is left alone:** a trailing space in a `varchar` is data, not decoration, and
+  trimming it would say two *different* rows are the same, which is the serious error here;
+  the other one only costs a needless `UPDATE`. A number is cleaned up **as text**, never by
+  going through floating point: a `decimal(38,10)` does not fit exactly in a `double`, and two
+  values the engine distinguishes would end up the same.
 
 **Synchronize**
 - 📝 **Sync script** (`CREATE` / `ALTER` / `DROP`), dialect-aware, with **selective sync**:
@@ -96,12 +117,61 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
   a table, or changing a column's type, the script carries a guard that stops it if the
   affected table has rows. Each engine in its own way — `RAISERROR` in SQL Server,
   `RAISE EXCEPTION` in PostgreSQL, a violated CHECK in SQLite and a violated NOT NULL in
-  MySQL / MariaDB.
+  MySQL / MariaDB. It now tells **widening** from **narrowing**: going from `varchar(400)` to
+  `varchar(800)` cannot lose anything and no longer stops the script. It only says `true` where
+  it is **safe**, and says `false` whenever in doubt — a wrong «widens» lets a truncation
+  through in silence, which is the worst possible outcome. So `varchar(10)` → `char(10)` is
+  *not* a widening (char pads with spaces), nor is `decimal(10,2)` → `decimal(10,4)`, which
+  takes away a left-hand digit.
+- 🔐 **The server's certificate is validated** — by default, and on a connection saved before
+  this existed too. Encryption protects you from whoever **listens**, but not from whoever
+  **answers** in the server's place, and validating is the only thing that tells those two
+  apart. Trusting any certificate is now a box you tick on purpose, which does make a
+  self-signed server fail — normal on a freshly installed SQL Server. That is annoying and it
+  is correct: a connection that fails and **says why** is fixed by ticking a box, while one
+  that trusts anything is never noticed. The error message says what to tick. For a company CA
+  of your own there is a **PEM certificate** field, so validation stays on.
 - 🔢 **Auto-generated columns** are read and re-emitted per engine: SQL Server's
   `IDENTITY` (seed and increment included), PostgreSQL identity columns *and* `serial`,
   MySQL / MariaDB's `AUTO_INCREMENT`, SQLite's `AUTOINCREMENT`. Where the target dialect
   cannot express what the source has, the script says so in a comment instead of dropping it
   in silence.
+- 🔄 **Types are translated to the target engine** when the two sides are different engines.
+  Not engine to engine: four engines would mean twelve directions and twelve tables to keep in
+  step. Each type is reduced to **what it *is*** — a 32-bit integer, a variable-length string,
+  a timestamp with an offset — and written back out the way the target spells it, which needs
+  two tables per engine. Whatever the target **cannot** express is **said in a comment** rather
+  than silently changed or dropped: a `datetimeoffset` becomes a MySQL `datetime` and the
+  script says the offset is lost; a `uniqueidentifier` becomes `char(36)` and the script says
+  MySQL has no UUID type.
+- 🧮 **Computed / generated columns** on all four engines, each in its own shape: SQL Server
+  takes no type at all and marks a stored one `PERSISTED`, PostgreSQL requires both the type
+  and `STORED` (it has no virtual form, and the script says so), MySQL and SQLite take
+  `VIRTUAL` or `STORED`. No engine can `ALTER` the expression, so a changed one is dropped and
+  re-added — and it is left out of the data-loss guard, because a computed column holds no
+  data of its own.
+- 🔗 **Modules are ordered by what depends on what,** not by category. A view built on
+  another view used to be able to come out first and fail; now they are created in dependency
+  order and **dropped in reverse**, because the one that depends goes before the one depended
+  on — otherwise PostgreSQL refuses, since the view above still exists. Dependency cycles are
+  tolerated: the tangled ones come out last, in their original order.
+- 🔑 **A `UNIQUE` constraint is emitted as a constraint,** not as a unique index — same end
+  state, but now the same *shape* of script as SSDT. One the engine named itself is declared
+  **without a name**, so the target gets its own. A unique index with `INCLUDE`, a `WHERE` or
+  a `DESC` is still an index: a constraint cannot carry those.
+- 🔢 **Sequences and user-defined types.** Types and sequences are emitted **first** in the
+  whole script — a column of a type that does not exist yet cannot be created — and surplus
+  ones are dropped **last**, in reverse and for the same reason. A sequence has **state**, so
+  changing one is an `ALTER`, never `DROP` + `CREATE`: recreating it would send it back to its
+  start and any table drawing on it would begin repeating numbers. A `RESTART WITH` is written
+  **commented out**.
+- 👤 **Permissions** (off by default). Whoever compares two databases to make them match
+  rarely wants to match **who can get into them** as well. Missing `GRANT`s are written;
+  `REVOKE`s come out **commented**, and not for lack of nerve: taking a permission away is the
+  one operation in the whole script whose failure locks a **person** out of the database, and
+  a surplus permission in the target may be there because somebody granted it by hand for a
+  reason the source knows nothing about. It is written so it can be seen, and left commented
+  so that whoever *does* know can uncomment it.
 - ⚡ **Apply to target** from the app, with confirmation and — where the engine allows it —
   inside a **transaction** (only the checked objects). See the table below.
 
@@ -202,12 +272,18 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
 
 ## 🔌 Supported engines
 
-| Engine | Driver | Schema | Data | Apply in a transaction | Data-loss guard | Auto-generated columns |
-|---|---|:--:|:--:|:--:|:--:|:--:|
-| **SQL Server** | `tiberius` | ✅ | — | ✅ | ✅ | ✅ `IDENTITY(seed, step)` |
-| **PostgreSQL** | `tokio-postgres` (TLS) | ✅ | — | ✅ | ✅ | ✅ identity + `serial` (PG 10+) |
-| **MySQL / MariaDB** | `mysql_async` (TLS when offered) | ✅ | — | — | ✅ | ✅ `AUTO_INCREMENT` |
-| **SQLite** | `rusqlite` (bundled) | ✅ | ✅ | ✅ | ✅ | ⚠️ `AUTOINCREMENT` on the PK only |
+| Engine | Driver | Schema | Data | Apply in a transaction | Data-loss guard | Computed | Sequences | Types | Permissions |
+|---|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| **SQL Server** | `tiberius` / ODBC | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **PostgreSQL** | `tokio-postgres` (TLS, validated) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (PG 10+) | ✅ | ✅ |
+| **MySQL / MariaDB** | `mysql_async` (TLS, validated) | ✅ | ✅ | — | ✅ | ✅ | — | — | ✅ |
+| **SQLite** | `rusqlite` (bundled) | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | — |
+
+> A — in the last four columns is the engine, not a gap in Schemir: **MySQL and SQLite have
+> no sequences and no user-defined types**, and faking a sequence with a counter table would
+> give something that looks the same and does not behave the same under concurrency, which is
+> exactly what a sequence is for. **SQLite has no users at all** — the permission on a SQLite
+> database is the permission on the file, and that is the filesystem's business.
 
 > **MySQL and MariaDB** speak the same protocol and expose the same `information_schema`,
 > so a single reader covers both.
@@ -238,8 +314,11 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
 > composite key, a non-integer column, adding the column with `ALTER`) gets a warning
 > comment rather than a silent loss.
 >
-> **Data** comparison ships today for **SQLite** (covered by tests); the logic is
-> engine-agnostic, so extending it to the other engines is just adding their row reader.
+> **Data** comparison now covers all four engines, **including between two different ones**.
+> The conversion to text is done by the server rather than by the reader, so two different
+> readers return the same thing for the same row; and values are normalized by kind before
+> being compared, because each engine writes the same value its own way. Only the SQLite path
+> has been exercised against a real database.
 
 ---
 
@@ -332,7 +411,6 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
 
 ## 🗺️ Roadmap & limitations
 
-- **Data** comparison covers **SQLite** today (structure covers all four engines).
 - **SQL Server and SQLite are verified end-to-end against real databases.** SQL Server was
   read against a 151-object schema in daily use (25 tables, 21 views, 22 procedures, 23
   functions, 31 foreign keys, 30 indexes): Schemir read both sides with Windows
@@ -366,12 +444,11 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
     single sample. Rather than guess at a rule we only half understand, Schemir refreshes
     everything that could be stale: an unnecessary `sp_refreshsqlmodule` revalidates and
     moves on, whereas a missing one leaves a view lying about its own columns.
-  - **The data-loss guard is more cautious than SSDT's:** it treats every type change as
-    dangerous, widenings included. Going from `varchar(400)` to `varchar(800)` cannot lose
-    anything and SSDT does not flag it, but Schemir stops the script.
-  - A `UNIQUE` *constraint* is read as a unique *index*, so Schemir emits it as a separate
-    `CREATE UNIQUE INDEX` where SSDT folds it into the `CREATE TABLE`. Same end state,
-    different shape of script.
+  - **The data-loss guard is still a little more cautious than SSDT's,** though it no longer
+    flags a plain widening. It only says a change is safe where it is **certain**, and says
+    nothing is safe whenever in doubt — a wrong «widens» lets a truncation through in
+    silence, which is the worst possible outcome, so the cautious direction is the right one
+    to be wrong in.
   Not a defect, just a different strategy: for a table whose columns change, **SSDT rebuilds
   the whole table** (temp table, `IDENTITY_INSERT`, copy, drop, rename) and therefore also
   drops and recreates every foreign key pointing at it, while Schemir emits in-place `ALTER`
@@ -380,8 +457,6 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
 - **Large tables:** data comparison currently loads up to **100k rows** into memory. Comparing
   tables with **millions of rows** is planned via **streaming comparison by primary key + row
   hashing** (constant memory, minimal data transfer) — schema comparison is unaffected.
-- PostgreSQL uses TLS when the server supports it and **trusts its certificate**; enforcing CA
-  validation is a planned option.
 - In SQLite, adding or dropping a foreign key requires rebuilding the table, so the script
   marks it with a comment instead of emitting the `ALTER` (the other engines do emit it).
 - In MySQL / MariaDB, routines and triggers are emitted wrapped in `DELIMITER` (their bodies
@@ -403,21 +478,28 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
   on PostgreSQL needs version 10 or later** (`pg_attribute.attidentity`); a `serial` column
   is translated into a real identity column, so the target no longer needs the separate
   sequence that used to make the script fail.
-- **Computed / generated columns are a different thing and are still not read:**
-  `GENERATED ALWAYS AS (<expression>)` is read as a plain column of its result type.
-- **User-defined types are not compared, and there is no dependency ordering.** A procedure
-  or a column that uses a type of your own is emitted verbatim, so the script fails in the
-  target because the type was never created. Units are emitted by fixed category (tables →
-  columns → keys → indexes → constraints → views → routines → triggers), not sorted by what
-  depends on what, so a view built on another view can also come out in the wrong order.
-- **No type mapping between engines:** the column type is copied as the source engine
-  reported it, so comparing *different* engines produces a script that reads fine and does
-  not run (`nvarchar(50)` or `uniqueidentifier` against PostgreSQL, for instance).
-  Same-engine comparison — the real use today — is unaffected.
+- **Computed columns read from SQLite are parsed out of the `CREATE TABLE` text.** SQLite is
+  the only one of the four that does not give the expression in any catalog, so it is found by
+  a hand-written paren-counting scan over the stored DDL. It returns **nothing** rather than a
+  partial expression when it cannot be sure.
+- **`DENY` on SQL Server is deliberately not read.** There a `DENY` beats any `GRANT`, and
+  translating it into a missing permission would say something different from what it is.
+  Until it can be expressed as itself, saying nothing about it is more honest than saying it
+  wrong. Likewise left out: the owner's own permissions in PostgreSQL (the engine grants them
+  on creation, nobody put them there) and MySQL's database-wide permissions, which
+  `information_schema` does not give per table and which would need rights on the `mysql`
+  database to read.
+- **Row-data comparison still requires the table to be named the same on both sides.** It
+  compares a table against the one with the same name; pairing `dbo.pedido` with
+  `ventas.orders` is a different thing, and the user would have to say so table by table.
+- **Everything new is unverified against a real PostgreSQL or MySQL server.** The computed-column
+  readers, the `is_constraint` flag, sequences, user-defined types, permissions and the row
+  readers all compile and are unit-tested on the SQL they generate, but their catalog queries
+  have only ever run against SQL Server and SQLite. So is TLS validation against a server with
+  a real certificate. This is the one gap that cannot be closed without the servers.
 
-On the radar: row data for SQL Server / PostgreSQL / MySQL, a type map between engines,
-dependency ordering, computed columns, more objects (sequences, user-defined types),
-and a signed macOS build.
+On the radar: streaming row comparison for tables of millions of rows, pairing tables whose
+names differ between the two sides, and a signed macOS build.
 
 ---
 
@@ -449,7 +531,18 @@ y la rueda, lo maneja desde una
 **barra de menús** con sus submenús, recorta un modelo grande en
 **áreas temáticas** —cada una
 con su propia disposición— y **deriva los nombres físicos de los lógicos** con un glosario y
-unas reglas de nomenclatura. La interfaz es bilingüe
+unas reglas de nomenclatura. Comparando **dos motores distintos**,
+**traduce los tipos** al del destino por concepto y no motor a motor, y dice en un comentario
+lo que el destino no puede expresar; y compara también **las filas** entre motores distintos,
+normalizando cada valor por su clase —un booleano es `t` en PostgreSQL y `1` en los otros
+tres—, aunque sin tocar el texto, porque un espacio al final de un `varchar` es un dato.
+**Ordena los módulos por dependencias** y los borra al revés, lee y emite las **columnas
+calculadas**, las **secuencias** y los **tipos definidos por el usuario**, emite una `UNIQUE`
+como **restricción** y no como índice único, y compara los **permisos** si se lo pides —
+apagado de serie, con los `REVOKE` comentados, porque quitarle un permiso a alguien lo deja
+fuera de la base y eso no lo decide un generador—. **Valida el certificado del servidor** de
+serie, con la opción de confiar a ciegas tildándola a propósito y un campo para la CA de tu
+empresa. La interfaz es bilingüe
 (ES/EN, autodetecta el idioma del sistema) con tema claro/oscuro/sistema.
 
 Descarga el instalador de tu sistema desde la [**última versión**](https://github.com/marlontaro/Schemir/releases/latest).
