@@ -198,8 +198,12 @@ const I18N = {
     "dz.verbPh": "contiene",
     "dz.verbInvPh": "pertenece a",
     "dz.issues": "Problemas",
-    "dz.stIssue1": "1 problema",
-    "dz.stIssues": "{n} problemas",
+    "dz.stError1": "1 error",
+    "dz.stErrors": "{n} errores",
+    "dz.stWarn1": "1 aviso",
+    "dz.stWarns": "{n} avisos",
+    "dz.issuesErr": "Errores",
+    "dz.issuesWarn": "Avisos",
     "dz.vTableNoName": "Una tabla sin nombre",
     "dz.vTableDup": "{t}: hay otra tabla con este nombre",
     "dz.vTableNoCols": "{t}: sin columnas",
@@ -758,8 +762,12 @@ const I18N = {
     "dz.verbPh": "contains",
     "dz.verbInvPh": "belongs to",
     "dz.issues": "Issues",
-    "dz.stIssue1": "1 issue",
-    "dz.stIssues": "{n} issues",
+    "dz.stError1": "1 error",
+    "dz.stErrors": "{n} errors",
+    "dz.stWarn1": "1 warning",
+    "dz.stWarns": "{n} warnings",
+    "dz.issuesErr": "Errors",
+    "dz.issuesWarn": "Warnings",
     "dz.vTableNoName": "A table with no name",
     "dz.vTableDup": "{t}: another table has this name",
     "dz.vTableNoCols": "{t}: no columns",
@@ -7300,14 +7308,29 @@ function renderTree() {
   // dia que marca tres. Que la rama exista ya es el aviso.
   const problemas = validateDesign();
   if (problemas.length) {
-    const gIssues = treeGroup(ul, "issues", t("dz.issues"), problemas.length, (sub) => {
-      for (const p of problemas) {
+    const errores = problemas.filter((p) => p.nivel === "error");
+    const avisos = problemas.filter((p) => p.nivel !== "error");
+    const filas = (sub, lista) => {
+      for (const p of lista) {
         // Un clic lleva al objeto que tiene el problema y dos lo abren para
         // arreglarlo: ver el problema y llegar a el son el mismo gesto.
         treeItem(sub, p.kind, p.id, p.texto, p.abrir, null);
         // El nivel se marca en la fila ya hecha: `treeItem` sirve a todo el
         // arbol y no tiene por que saber que existen los problemas.
         sub.lastElementChild.classList.add("dz-tr-" + p.nivel);
+      }
+    };
+    const gIssues = treeGroup(ul, "issues", t("dz.issues"), problemas.length, (sub) => {
+      // Dos ramas SOLO cuando hay de los dos: con un solo nivel, una rama que
+      // envuelve a todas no separa nada y solo anade un clic. Con los dos, tres
+      // errores de verdad no pueden quedar enterrados bajo doscientos consejos.
+      if (errores.length && avisos.length) {
+        treeGroup(sub, "issues-err", t("dz.issuesErr"), errores.length, (s2) => filas(s2, errores));
+        sub.lastElementChild.classList.add("dz-tr-g-error");
+        treeGroup(sub, "issues-warn", t("dz.issuesWarn"), avisos.length, (s2) => filas(s2, avisos));
+        sub.lastElementChild.classList.add("dz-tr-g-aviso");
+      } else {
+        filas(sub, problemas);
       }
     });
     const peor = problemas.some((p) => p.nivel === "error") ? "error" : "aviso";
@@ -7424,8 +7447,18 @@ function renderStatus() {
   // la barra no, asi que es el unico sitio que esta siempre a la vista.
   // La validacion es del MODELO, no del recorte: un problema en una tabla que
   // ahora no se ve rompe el script igual.
-  const males = validateDesign().length;
-  const cola = males ? " \u00b7 " + plural(males, "dz.stIssue1", "dz.stIssues") : "";
+  // Separados, y no sumados en una sola cifra de «problemas». La regla del
+  // proyecto es que un ERROR es lo que el motor va a rechazar y un AVISO es un
+  // consejo de modelado, y la barra tiraba esa distincion justo donde mas
+  // importa: un modelo con cero errores y 197 avisos de indice anunciaba «197
+  // problemas», que se lee como que hay 197 cosas rotas y no hay ninguna.
+  const todos = validateDesign();
+  const nErr = todos.filter((p) => p.nivel === "error").length;
+  const nAvi = todos.length - nErr;
+  const trozos = [];
+  if (nErr) trozos.push(plural(nErr, "dz.stError1", "dz.stErrors"));
+  if (nAvi) trozos.push(plural(nAvi, "dz.stWarn1", "dz.stWarns"));
+  const cola = trozos.length ? " \u00b7 " + trozos.join(" \u00b7 ") : "";
   const ar = dzArea();
   const nT = dzVisible().length;
   const nR = dzVisibleRels().length;

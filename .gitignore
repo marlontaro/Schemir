@@ -32,3 +32,7 @@ src-tauri/icons/ios/
 src/_harness.html
 # Paginas de un solo uso para sacar las capturas del README.
 src/_captura*.html
+
+# Esquemas de fuera que se traen para probar el importador. Suelen ser de un
+# cliente y no tienen por que acabar en este repositorio ni por descuido.
+src/_*.prisma
