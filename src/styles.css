@@ -1116,7 +1116,36 @@ body.dz-tree-resizing { user-select: none; cursor: col-resize; }
 .dz-modal.dz-editor { min-width: 0; width: min(1420px, 96vw); max-width: none; }
 .dz-ed-head { display: flex; gap: 12px; }
 .dz-ed-head label { flex: 1; }
-.dz-ed-cols { gap: 5px; margin-top: 0; max-height: 62vh; overflow-y: auto; }
+/* Las pestanas del editor de tabla. */
+.dz-ed-tabs {
+  display: flex; gap: 4px; flex: 0 0 auto;
+  border-bottom: 1px solid var(--border); margin-top: 2px;
+}
+.dz-ed-tabs button {
+  display: flex; align-items: center; gap: 6px;
+  background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 7px 12px; margin-bottom: -1px;
+  font-size: 12.5px; font-weight: 600; cursor: pointer; border-radius: 6px 6px 0 0;
+}
+.dz-ed-tabs button:hover { background: var(--surface-2); color: var(--text); }
+.dz-ed-tabs button.sel { color: var(--accent); border-bottom-color: var(--accent); }
+/* El numero: es lo que se pierde al esconder una seccion detras de una
+   pestana, asi que se devuelve aqui. En cero va apagado, para que un cero no
+   pese lo mismo que un tres. */
+.dz-ed-tabn {
+  font-style: normal; font-size: 11px; font-variant-numeric: tabular-nums;
+  min-width: 18px; padding: 1px 5px; border-radius: 9px;
+  background: var(--surface-3); color: var(--muted);
+}
+.dz-ed-tabs button.sel .dz-ed-tabn { background: var(--accent); color: var(--bg); }
+.dz-ed-tabn.cero { opacity: 0.4; }
+
+/* El panel que se ve se queda con TODO el alto que sobra, y lo que se
+   desplaza es su lista, no el dialogo entero. */
+.dz-ed-panel { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+.dz-ed-panel[hidden] { display: none; }
+.dz-ix-box:not([hidden]) { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.dz-ed-cols { gap: 5px; margin-top: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 
 /* ── El editor es una REJILLA, no filas sueltas ──────────────────────────────
    Cada tipo trae controles distintos —`varchar` tiene longitud y MAX,

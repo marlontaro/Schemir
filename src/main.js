@@ -379,6 +379,7 @@ const I18N = {
     "dz.prismaTitle": "Esquema Prisma",
     "dz.schema": "Esquema",
     "dz.tableTitle": "Tabla",
+    "dz.tabCols": "Columnas",
     "dz.tableName": "Nombre de la tabla",
     "dz.editCols": "Editar columnas",
     "dz.editHint": "Doble clic para editar las columnas",
@@ -953,6 +954,7 @@ const I18N = {
     "dz.prismaTitle": "Prisma schema",
     "dz.schema": "Schema",
     "dz.tableTitle": "Table",
+    "dz.tabCols": "Columns",
     "dz.tableName": "Table name",
     "dz.editCols": "Edit columns",
     "dz.editHint": "Double-click to edit the columns",
@@ -5683,10 +5685,62 @@ function openTableEditor(tbl) {
   // de `uniqueidentifier` (sin longitud) y una de `varchar(500)` se lean como
   // una tabla y no como dos filas de anchos distintos.
   const th = document.createElement("div");
-  body.appendChild(th);
+  // Columnas, indices y comprobaciones son PESTANAS, no tres bloques uno
+  // debajo de otro.
+  //
+  // Apiladas se repartian el alto del dialogo, y el reparto salia al reves de
+  // lo que uno quiere: una tabla de quince columnas ensenaba cinco —el resto
+  // habia que buscarlo desplazando una lista dentro de un dialogo que ya se
+  // desplaza— mientras «Sin indices» y «Sin comprobaciones» se llevaban
+  // doscientos cincuenta pixeles para no decir nada. Con pestanas, la que
+  // miras se queda con TODO el alto.
+  //
+  // Lo que se pierde con pestanas es ver de un vistazo si la tabla tiene
+  // indices sin ir a mirar, y por eso cada pestana lleva su numero.
+  const panelCols = document.createElement("div");
+  panelCols.className = "dz-ed-panel";
+
+  const tiras = document.createElement("div");
+  tiras.className = "dz-ed-tabs";
+  tiras.setAttribute("role", "tablist");
+  const botones = {};
+  for (const [clave, texto] of [["cols", t("dz.tabCols")], ["ix", t("dz.indexes")], ["chk", t("dz.checks")]]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.dataset.pest = clave;
+    const sp = document.createElement("span");
+    sp.textContent = texto;
+    const n = document.createElement("i");
+    n.className = "dz-ed-tabn";
+    b.append(sp, n);
+    b.addEventListener("click", () => verPestana(clave));
+    tiras.appendChild(b);
+    botones[clave] = { b, n };
+  }
+
+  let pestana = "cols";
+  const verPestana = (cual) => {
+    // En logico solo hay columnas: un indice no existe en un modelo de negocio,
+    // igual que el esquema y el tipo del motor. Sin nada que elegir, la tira de
+    // pestanas sobra.
+    const soloCols = dzLogical();
+    tiras.hidden = soloCols;
+    if (soloCols) cual = "cols";
+    pestana = cual;
+    panelCols.hidden = cual !== "cols";
+    ixCaja.hidden = cual !== "ix";
+    chkCaja.hidden = cual !== "chk";
+    for (const [clave, o] of Object.entries(botones)) {
+      o.b.classList.toggle("sel", clave === cual);
+      o.b.setAttribute("aria-selected", String(clave === cual));
+    }
+  };
+
+  panelCols.appendChild(th);
 
   const ul = document.createElement("ul");
-  body.appendChild(ul);
+  panelCols.appendChild(ul);
 
   // La cabecera y la rejilla se rehacen en cada pasada, no una sola vez: con el
   // dialogo abierto se puede cambiar de vista, y la plantilla de columnas de
@@ -5706,19 +5760,16 @@ function openTableEditor(tbl) {
     }
   };
 
-  // Los indices van debajo de las columnas, en el mismo dialogo: un indice es
-  // una propiedad fisica de la tabla y se decide mirando sus columnas, no en
-  // otra ventana. En logico no se ensenan: un indice no existe en un modelo de
-  // negocio, igual que el esquema y el tipo del motor.
+  // Los indices y las comprobaciones viven en el mismo dialogo que las
+  // columnas, no en otra ventana: son propiedades fisicas de la tabla y se
+  // deciden mirando sus columnas, que estan a una pestana.
   const ixCaja = document.createElement("div");
   ixCaja.className = "dz-ix-box";
-  ixCaja.hidden = dzLogical();
 
   // Las comprobaciones, debajo de los indices y en el mismo dialogo, por lo
   // mismo: son fisicas y se escriben mirando las columnas que tienen al lado.
   const chkCaja = document.createElement("div");
   chkCaja.className = "dz-ix-box";
-  chkCaja.hidden = dzLogical();
 
   const pintar = () => {
     pintarCabecera();
@@ -5734,7 +5785,12 @@ function openTableEditor(tbl) {
     inNombre.value = dzLogical() ? tbl.logical : tbl.name;
     inNombre.placeholder = dzLogical() ? tbl.name : "";
     if (lblEsquema) lblEsquema.hidden = dzLogical();
-    ixCaja.hidden = dzLogical();
+    for (const [clave, cuantos] of [["cols", tbl.columns.length], ["ix", tblIndexes(tbl).length], ["chk", tblChecks(tbl).length]]) {
+      botones[clave].n.textContent = String(cuantos);
+      // Un cero no pesa lo mismo que un tres: se dice, pero apagado.
+      botones[clave].n.classList.toggle("cero", cuantos === 0);
+    }
+    verPestana(pestana);
     ixCaja.replaceChildren();
     const tt = document.createElement("div");
     tt.className = "dz-ix-tt";
@@ -5756,7 +5812,6 @@ function openTableEditor(tbl) {
     tt.append(sp, mas);
     ixCaja.append(tt, buildIndexRows(tbl, pintar));
 
-    chkCaja.hidden = dzLogical();
     chkCaja.replaceChildren();
     const ct = document.createElement("div");
     ct.className = "dz-ix-tt";
@@ -5787,9 +5842,9 @@ function openTableEditor(tbl) {
     saveDesign();
     renderDesigner();
   });
-  body.appendChild(addCol);
-  body.appendChild(ixCaja);
-  body.appendChild(chkCaja);
+  panelCols.appendChild(addCol);
+  body.append(tiras, panelCols, ixCaja, chkCaja);
+  verPestana("cols");
   caja.appendChild(body);
 
   const foot = document.createElement("div");
