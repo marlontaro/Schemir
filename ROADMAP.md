@@ -160,6 +160,23 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Que una base enorme no tumbe el programa.** Dos arreglos en la capa de datos, de los
+  que salieron al mirar que pasaria con una tabla de millones de filas.
+    - **El tope de filas sube al nucleo** (`DATA_ROW_CAP`). Vivia en el lector de SQLite,
+      que es el unico escrito, pero el tope no es un detalle de SQLite: es lo que impide
+      cargar una tabla entera en memoria DOS VECES, una por cada lado. El dia que se
+      escriba el lector de PostgreSQL, quien lo escriba no tiene por que saber que en otro
+      fichero habia un numero. Va con `DataTable::too_big`, que devuelve la tabla con sus
+      columnas y su clave y sin filas: comparar contra cero filas diria que sobra todo lo
+      del otro lado, que es peor que no comparar.
+    - **El script deja de crecer sin tope** (`DML_STMT_CAP`, 20 000 sentencias). Un millon
+      de diferencias daba un texto de cientos de megas que se serializa ENTERO para cruzar
+      hacia la interfaz, y ahi es donde el programa se cae. Las **cuentas siguen siendo
+      exactas** —se cuentan todas las diferencias—; lo que se corta es el texto.
+    - Se corta **por sentencias enteras**, nunca a mitad de un `INSERT`, y el script lo
+      dice en su propia cabecera, como los errores del disenador: quien copie el texto y lo
+      ejecute lee ahi por que su destino se quedo a medias. En pantalla el aviso sale junto
+      al boton de aplicar, porque quien lo pulsa no ha leido la cabecera.
 - **Nivel de detalle, como el de ERwin.** Un diagrama de veinte tablas no se lee con todas
   las columnas a la vista. Tres niveles en el menu Ver: **Todo**, **Solo las claves** y
   **Solo el nombre**.

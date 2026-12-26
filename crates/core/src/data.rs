@@ -65,6 +65,36 @@ pub struct SampleRow {
 /// Cuántas filas de diferencia se incluyen en la muestra (para no cargar miles).
 const SAMPLE_CAP: usize = 200;
 
+/// Cuántas filas se leen como mucho de una tabla para comparar datos.
+///
+/// Vivía en el lector de SQLite, que es el único que hay escrito. Pero el tope
+/// no es un detalle de SQLite: es lo que impide que una tabla de millones de
+/// filas se cargue entera en memoria DOS VECES, una por cada lado. El día que
+/// se escriba el lector de PostgreSQL, quien lo escriba no tiene por qué saber
+/// que en otro fichero había un número; aquí lo encuentra.
+pub const DATA_ROW_CAP: i64 = 100_000;
+
+/// Cuántas sentencias del script se guardan en memoria.
+///
+/// Un comparador que encuentra un millón de diferencias no tiene por qué
+/// devolver un script de cientos de megas: ese texto se serializa entero para
+/// cruzar el puente hacia la interfaz, y ahí es donde el programa se cae. Las
+/// CUENTAS siguen siendo exactas —se cuentan todas las diferencias—; lo que se
+/// corta es el texto, y el propio script lo dice.
+pub const DML_STMT_CAP: usize = 20_000;
+
+impl DataTable {
+    /// La tabla que no se leyó porque no cabía.
+    ///
+    /// Se devuelve con las columnas y la clave puestas y SIN filas: la interfaz
+    /// quiere seguir sabiendo qué tabla es y qué forma tiene, y comparar con
+    /// cero filas diría que sobra todo lo del otro lado, que es peor que no
+    /// comparar. `truncated` es lo que hace que no se compare.
+    pub fn too_big(table: &str, columns: Vec<DataColumn>, pk: Vec<String>) -> Self {
+        DataTable { table: table.to_string(), columns, pk, rows: Vec::new(), truncated: true }
+    }
+}
+
 /// Resultado de comparar los datos de una tabla entre A y B.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DataComparison {
@@ -86,6 +116,10 @@ pub struct DataComparison {
     pub sample: Vec<SampleRow>,
     /// Script DML para dejar los datos de B iguales que los de A.
     pub dml: String,
+    /// El script se cortó en `DML_STMT_CAP` sentencias. Las cuentas de arriba
+    /// siguen siendo las de verdad; lo que no está entero es el texto.
+    #[serde(default)]
+    pub dml_truncated: bool,
     #[serde(default)]
     pub truncated: bool,
     /// Mensaje informativo cuando no se puede comparar (sin PK, tabla enorme…).
@@ -234,6 +268,9 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
     let mut left_keys: BTreeSet<String> = BTreeSet::new();
     let mut inserts = String::new();
     let mut updates = String::new();
+    // Una sola cuenta para los tres bloques: lo que se escribe es el PRINCIPIO
+    // del script entero, no un trozo de cada parte.
+    let mut escritas = 0usize;
 
     for lrow in &left.rows {
         let k = row_key(lrow, &lpk);
@@ -241,7 +278,10 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
         match rmap.get(&k) {
             None => {
                 out.only_in_left += 1;
-                let _ = writeln!(inserts, "{}", insert_stmt(d, left, lrow));
+                if escritas < DML_STMT_CAP {
+                    let _ = writeln!(inserts, "{}", insert_stmt(d, left, lrow));
+                    escritas += 1;
+                }
                 if out.sample.len() < SAMPLE_CAP {
                     out.sample.push(SampleRow { op: "insert".into(), cells: lrow.clone(), old_cells: None });
                 }
@@ -249,7 +289,10 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
             Some(rrow) => {
                 if row_values_differ(left, right, lrow, rrow, &ridx) {
                     out.different += 1;
-                    let _ = writeln!(updates, "{}", update_stmt(d, left, lrow, &lpk));
+                    if escritas < DML_STMT_CAP {
+                        let _ = writeln!(updates, "{}", update_stmt(d, left, lrow, &lpk));
+                        escritas += 1;
+                    }
                     if out.sample.len() < SAMPLE_CAP {
                         // Valores actuales de B, reordenados al orden de columnas de A.
                         let old = left
@@ -271,7 +314,10 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
         let k = row_key(rrow, &rpk);
         if !left_keys.contains(&k) {
             out.only_in_right += 1;
-            let _ = writeln!(deletes, "{}", delete_stmt_right(d, left, rrow, &rpk));
+            if escritas < DML_STMT_CAP {
+                let _ = writeln!(deletes, "{}", delete_stmt_right(d, left, rrow, &rpk));
+                escritas += 1;
+            }
             if out.sample.len() < SAMPLE_CAP {
                 // Reordenamos la fila de B al orden de columnas de A para la cuadrícula.
                 let cells = left
@@ -284,6 +330,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
         }
     }
 
+    out.dml_truncated = escritas < out.only_in_left + out.different + out.only_in_right;
     out.dml = assemble_dml(d, left, &inserts, &updates, &deletes, &out);
     out
 }
@@ -346,6 +393,16 @@ fn assemble_dml(d: Dialect, dt: &DataTable, inserts: &str, updates: &str, delete
     if cmp.only_in_left == 0 && cmp.only_in_right == 0 && cmp.different == 0 {
         let _ = writeln!(out, "-- Sin diferencias de datos: las filas ya coinciden.");
         return out;
+    }
+    // Va en el SCRIPT y no solo en la pantalla: quien copie este texto y lo
+    // ejecute tiene que leer aquí mismo por qué su destino se quedó a medias,
+    // sin tener que volver al programa a preguntarlo.
+    if cmp.dml_truncated {
+        let total = cmp.only_in_left + cmp.different + cmp.only_in_right;
+        let _ = writeln!(out, "-- (!) CORTADO: aquí van {DML_STMT_CAP} sentencias de {total}.");
+        let _ = writeln!(out, "--     Las cuentas de arriba sí son las de verdad; el texto no.");
+        let _ = writeln!(out, "--     Ejecutarlo deja el destino A MEDIAS: vuelve a comparar");
+        let _ = writeln!(out, "--     después para generar lo que falte.\n");
     }
     if !inserts.is_empty() {
         let _ = write!(out, "-- ─── Filas nuevas (solo en A) ───\n{inserts}\n");
@@ -447,5 +504,70 @@ mod tests {
         let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
         assert!(c.dml.contains("'O''Brien'"), "{}", c.dml);
+    }
+
+    #[test]
+    fn el_script_se_corta_pero_las_cuentas_no() {
+        // Mas diferencias de las que caben en el texto: lo que se recorta es el
+        // script, nunca el recuento, porque el recuento es la respuesta a «¿que
+        // hay distinto?» y el script solo una de las formas de arreglarlo.
+        let de_mas = 37;
+        let filas: Vec<Vec<Option<String>>> = (0..DML_STMT_CAP + de_mas)
+            .map(|i| vec![num(&i.to_string()), txt("Ana")])
+            .collect();
+        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let c = compare_table_data(&a, &b, Dialect::Sqlite);
+
+        assert_eq!(c.only_in_left, DML_STMT_CAP + de_mas, "la cuenta es la de verdad");
+        assert!(c.dml_truncated);
+        let sentencias = c.dml.matches("INSERT INTO").count();
+        assert_eq!(sentencias, DML_STMT_CAP, "el texto se queda en el tope");
+        assert!(c.dml.contains("CORTADO"), "el script tiene que decirlo el mismo");
+        // Y lo que hay escrito son sentencias ENTERAS: cortar a mitad de un
+        // INSERT daria un script que el motor rechaza en la ultima linea.
+        assert_eq!(c.dml.matches(");").count(), DML_STMT_CAP);
+    }
+
+    #[test]
+    fn el_script_entero_no_avisa_de_nada() {
+        let filas: Vec<Vec<Option<String>>> = (0..5).map(|i| vec![num(&i.to_string()), txt("Ana")]).collect();
+        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let c = compare_table_data(&a, &b, Dialect::Sqlite);
+        assert!(!c.dml_truncated);
+        assert!(!c.dml.contains("CORTADO"));
+        assert_eq!(c.dml.matches("INSERT INTO").count(), 5);
+    }
+
+    #[test]
+    fn la_tabla_que_no_cabe_no_se_compara() {
+        // `too_big` conserva columnas y clave: la interfaz sigue sabiendo que
+        // tabla es. Lo que no puede pasar es que se compare contra cero filas,
+        // porque entonces diria que sobra TODO lo del otro lado.
+        let grande = DataTable::too_big("main.t", cols(), vec!["id".into()]);
+        assert!(grande.truncated);
+        assert_eq!(grande.pk, vec!["id".to_string()]);
+        assert!(grande.rows.is_empty());
+
+        let b = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: vec![vec![num("1"), txt("Ana")]],
+            truncated: false,
+        };
+        let c = compare_table_data(&grande, &b, Dialect::Sqlite);
+        assert!(c.truncated);
+        assert_eq!(c.only_in_right, 0, "no puede decir que sobra lo que no ha leido");
+        assert!(!c.note.is_empty());
+    }
+
+    #[test]
+    fn el_tope_de_filas_es_del_nucleo_y_no_de_un_motor() {
+        // Si alguien lo baja a cero o lo quita, esta prueba lo dice: el tope es
+        // lo unico que impide cargar dos tablas enteras en memoria.
+        assert!(DATA_ROW_CAP > 0);
+        assert!(DATA_ROW_CAP <= 1_000_000, "un tope que no acota no es un tope");
     }
 }

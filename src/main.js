@@ -352,6 +352,7 @@ const I18N = {
     "data.wasLabel": "antes",
     "data.info": "DML para dejar los datos de B iguales que A · revísalo antes de ejecutarlo.",
     "data.none": "-- Sin diferencias de datos.",
+    "data.cut": "El script est\u00e1 cortado: hay {n} diferencias y solo caben las primeras. Aplicarlo deja B a medias; vuelve a comparar despu\u00e9s para generar lo que falte.",
     "data.noTables": "No hay tablas en ambas bases.",
     "data.hint": "Elige una tabla y pulsa «Comparar datos».",
     "search.ph": "Buscar objeto…",
@@ -759,6 +760,7 @@ const I18N = {
     "data.wasLabel": "was",
     "data.info": "DML to make B's data match A · review it before running.",
     "data.none": "-- No data differences.",
+    "data.cut": "The script is cut short: there are {n} differences and only the first ones fit. Applying it leaves B half done \u2014 compare again afterwards to generate the rest.",
     "data.noTables": "No tables in both databases.",
     "data.hint": "Pick a table and click “Compare data”.",
     "search.ph": "Search object…",
@@ -2217,6 +2219,14 @@ function renderDataResult(cmp) {
     .join("");
   renderDataGrid(cmp);
   lastDataDml = cmp.dml || "";
+  // El script ya lo dice en su cabecera, pero quien pulsa «Aplicar a B» no lo
+  // ha leido: el aviso tiene que estar donde esta el boton.
+  const cortado = document.getElementById("data-cut");
+  cortado.hidden = !cmp.dml_truncated;
+  if (cmp.dml_truncated) {
+    const total = cmp.only_in_left + cmp.different + cmp.only_in_right;
+    cortado.textContent = t("data.cut").replace("{n}", total.toLocaleString(lang === "en" ? "en" : "es"));
+  }
   document.getElementById("data-box").innerHTML = highlightSql(lastDataDml || t("data.none"));
   result.hidden = false;
 }

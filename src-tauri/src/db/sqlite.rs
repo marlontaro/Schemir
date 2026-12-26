@@ -4,7 +4,10 @@
 //! así que esas listas quedan vacías. Sí tiene tablas y vistas.
 //! Abrimos el archivo en modo SOLO LECTURA: nunca creamos ni modificamos nada.
 
-use schemir_core::{Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use schemir_core::{
+    Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index, Routine, RoutineKind,
+    Schema, Table, Trigger, DATA_ROW_CAP,
+};
 use rusqlite::{Connection, OpenFlags};
 
 use super::DbResult;
@@ -263,9 +266,6 @@ fn read_triggers(conn: &Connection) -> DbResult<Vec<Trigger>> {
     Ok(triggers)
 }
 
-/// Límite de filas por tabla para comparar datos (evita leer tablas enormes).
-const DATA_ROW_CAP: i64 = 100_000;
-
 /// Clasifica el tipo declarado de SQLite para saber cómo entrecomillar en el DML.
 fn sqlite_kind(ty: &str) -> ColumnKind {
     let t = ty.to_lowercase();
@@ -329,7 +329,7 @@ pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
     // ¿Demasiado grande? No la comparamos (sería parcial y peligroso).
     let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;
     if count > DATA_ROW_CAP {
-        return Ok(DataTable { table: qualified.to_string(), columns, pk, rows: Vec::new(), truncated: true });
+        return Ok(DataTable::too_big(qualified, columns, pk));
     }
 
     // Filas.
