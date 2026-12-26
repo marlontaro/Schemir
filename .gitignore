@@ -30,3 +30,5 @@ src-tauri/icons/ios/
 
 # El arnes de pruebas del navegador: se genera, nunca se versiona.
 src/_harness.html
+# Paginas de un solo uso para sacar las capturas del README.
+src/_captura*.html

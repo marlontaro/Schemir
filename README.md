@@ -36,23 +36,23 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
 
 ## 📸 Screenshots
 
-> ⚠️ **These three are out of date** — they were taken when the project was still called
-> *DataDiff*, and they show an interface that no longer exists (no menu bar, no subject areas,
-> no domains, a different designer altogether). Replacing them takes a run of the real app
-> against a real pair of databases; until then, read them as a rough idea rather than as what
-> you will see.
-
 **Object comparison** — summary by status and per-object detail:
 
 ![Object comparison](docs/img/comparacion.png)
 
-**Difference diagram** — interactive (zoom, pan, drag, fullscreen):
+**Difference diagram** — colour-coded by status, interactive (zoom, pan, drag, fullscreen):
 
 ![ER difference diagram](docs/img/diagrama.png)
 
 **ER designer** — build a model and export it to SQL / Prisma:
 
 ![ER diagram designer](docs/img/disenador.png)
+
+> The two comparison shots are a **real** comparison: the schemas and the counts come from
+> running Schemir's own readers, differ and script generator over two real SQLite databases.
+> `scripts/capturas.py` and `src-tauri/examples/captura_comparacion.rs` rebuild all three from
+> scratch, which is the point — the previous set went stale enough to still show the project's
+> **former name**, because redoing them was manual work that was written down nowhere.
 
 ---
 

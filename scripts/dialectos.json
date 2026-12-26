@@ -1,0 +1,1922 @@
+{
+ "mysql": {
+  "default_schema": "",
+  "default_version": {
+   "label": "8.0",
+   "major": 8,
+   "minor": 0
+  },
+  "identity_suffix": "AUTO_INCREMENT",
+  "identity_types": [
+   "tinyint",
+   "smallint",
+   "mediumint",
+   "int",
+   "bigint"
+  ],
+  "supports_schemas": false,
+  "types": [
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "int",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "bigint",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "smallint",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "mediumint",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "tinyint",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 65,
+     "precision": 10,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "decimal",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 65,
+     "precision": 10,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "numeric",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "double",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 53,
+     "kind": "precision",
+     "max": 53,
+     "optional": true
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "float",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "boolean",
+    "deprecated": false,
+    "instead": null,
+    "name": "boolean",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 1,
+     "kind": "length",
+     "max": 64,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "boolean",
+    "deprecated": false,
+    "instead": null,
+    "name": "bit",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 65535,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "varchar",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 10,
+     "kind": "length",
+     "max": 255,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "char",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "text",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "tinytext",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "mediumtext",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "longtext",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "date",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "datetime",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "timestamp",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "time",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "year",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 65535,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "varbinary",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 1,
+     "kind": "length",
+     "max": 255,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "binary",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "blob",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "tinyblob",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "mediumblob",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "longblob",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "json",
+    "since": {
+     "label": "5.7",
+     "major": 5,
+     "minor": 7
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "geometry",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "point",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "linestring",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "polygon",
+    "since": {
+     "label": "5.6",
+     "major": 5,
+     "minor": 6
+    }
+   }
+  ],
+  "uuid_default": "(UUID())",
+  "uuid_types": [
+   "char"
+  ],
+  "versions": [
+   {
+    "label": "5.6",
+    "major": 5,
+    "minor": 6
+   },
+   {
+    "label": "5.7",
+    "major": 5,
+    "minor": 7
+   },
+   {
+    "label": "8.0",
+    "major": 8,
+    "minor": 0
+   },
+   {
+    "label": "8.4",
+    "major": 8,
+    "minor": 4
+   }
+  ],
+  "identity_max": 1,
+  "identity_needs_key": true,
+  "identity_sole_pk": false,
+  "index_include": false,
+  "index_filter": false,
+  "index_desc": true
+ },
+ "postgres": {
+  "default_schema": "public",
+  "default_version": {
+   "label": "14",
+   "major": 14,
+   "minor": 0
+  },
+  "identity_suffix": "GENERATED BY DEFAULT AS IDENTITY",
+  "identity_types": [
+   "smallint",
+   "integer",
+   "bigint"
+  ],
+  "supports_schemas": true,
+  "types": [
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "integer",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "bigint",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "smallint",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 1000,
+     "precision": 18,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "numeric",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 1000,
+     "precision": 18,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "decimal",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "real",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "double precision",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "money",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": true,
+    "instead": "integer GENERATED BY DEFAULT AS IDENTITY",
+    "name": "serial",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": true,
+    "instead": "bigint GENERATED BY DEFAULT AS IDENTITY",
+    "name": "bigserial",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": true,
+    "instead": "smallint GENERATED BY DEFAULT AS IDENTITY",
+    "name": "smallserial",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "boolean",
+    "deprecated": false,
+    "instead": null,
+    "name": "boolean",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "text",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 10485760,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "varchar",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 10,
+     "kind": "length",
+     "max": 10485760,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "char",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "date",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "timestamptz",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "timestamp",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "time",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 6,
+     "kind": "precision",
+     "max": 6,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "timetz",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "interval",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "bytea",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "uuid",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "jsonb",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "json",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "xml",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "inet",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "cidr",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "macaddr",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "macaddr8",
+    "since": {
+     "label": "10",
+     "major": 10,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 1,
+     "kind": "length",
+     "max": 83886080,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "bit",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "default": 1,
+     "kind": "length",
+     "max": 83886080,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "varbit",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "tsvector",
+    "since": {
+     "label": "9.6",
+     "major": 9,
+     "minor": 6
+    }
+   }
+  ],
+  "uuid_default": "gen_random_uuid()",
+  "uuid_types": [
+   "uuid"
+  ],
+  "versions": [
+   {
+    "label": "9.6",
+    "major": 9,
+    "minor": 6
+   },
+   {
+    "label": "10",
+    "major": 10,
+    "minor": 0
+   },
+   {
+    "label": "12",
+    "major": 12,
+    "minor": 0
+   },
+   {
+    "label": "13",
+    "major": 13,
+    "minor": 0
+   },
+   {
+    "label": "14",
+    "major": 14,
+    "minor": 0
+   },
+   {
+    "label": "15",
+    "major": 15,
+    "minor": 0
+   },
+   {
+    "label": "16",
+    "major": 16,
+    "minor": 0
+   },
+   {
+    "label": "17",
+    "major": 17,
+    "minor": 0
+   },
+   {
+    "label": "18",
+    "major": 18,
+    "minor": 0
+   }
+  ],
+  "identity_max": null,
+  "identity_needs_key": false,
+  "identity_sole_pk": false,
+  "index_include": true,
+  "index_filter": true,
+  "index_desc": true
+ },
+ "sqlite": {
+  "default_schema": "",
+  "default_version": {
+   "label": "3.37",
+   "major": 3,
+   "minor": 37
+  },
+  "identity_suffix": "AUTOINCREMENT",
+  "identity_types": [
+   "INTEGER"
+  ],
+  "supports_schemas": false,
+  "types": [
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "INTEGER",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "REAL",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "TEXT",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "BLOB",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "NUMERIC",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 1000000000,
+     "optional": true,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "VARCHAR",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 1000,
+     "precision": 10,
+     "scale": 2
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "DECIMAL",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "boolean",
+    "deprecated": false,
+    "instead": null,
+    "name": "BOOLEAN",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "DATE",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "DATETIME",
+    "since": {
+     "label": "3.0",
+     "major": 3,
+     "minor": 0
+    }
+   }
+  ],
+  "uuid_default": "",
+  "uuid_types": [],
+  "versions": [
+   {
+    "label": "3.0",
+    "major": 3,
+    "minor": 0
+   },
+   {
+    "label": "3.31",
+    "major": 3,
+    "minor": 31
+   },
+   {
+    "label": "3.37",
+    "major": 3,
+    "minor": 37
+   },
+   {
+    "label": "3.45",
+    "major": 3,
+    "minor": 45
+   }
+  ],
+  "identity_max": 1,
+  "identity_needs_key": false,
+  "identity_sole_pk": true,
+  "index_include": false,
+  "index_filter": true,
+  "index_desc": true
+ },
+ "sqlserver": {
+  "default_schema": "dbo",
+  "default_version": {
+   "label": "2019",
+   "major": 2019,
+   "minor": 0
+  },
+  "identity_suffix": "IDENTITY(1,1)",
+  "identity_types": [
+   "tinyint",
+   "smallint",
+   "int",
+   "bigint",
+   "decimal",
+   "numeric"
+  ],
+  "supports_schemas": true,
+  "types": [
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "int",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "bigint",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "smallint",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "tinyint",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 38,
+     "precision": 18,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "decimal",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "precision_scale",
+     "max_precision": 38,
+     "precision": 18,
+     "scale": 0
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "numeric",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "money",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "smallmoney",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 53,
+     "kind": "precision",
+     "max": 53,
+     "optional": true
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "float",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "number",
+    "deprecated": false,
+    "instead": null,
+    "name": "real",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "boolean",
+    "deprecated": false,
+    "instead": null,
+    "name": "bit",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 8000,
+     "optional": false,
+     "supports_max": true
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "varchar",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 4000,
+     "optional": false,
+     "supports_max": true
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "nvarchar",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 10,
+     "kind": "length",
+     "max": 8000,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "char",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 10,
+     "kind": "length",
+     "max": 4000,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "text",
+    "deprecated": false,
+    "instead": null,
+    "name": "nchar",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": true,
+    "instead": "varchar(max)",
+    "name": "text",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "text",
+    "deprecated": true,
+    "instead": "nvarchar(max)",
+    "name": "ntext",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "date",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 7,
+     "kind": "precision",
+     "max": 7,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "time",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 7,
+     "kind": "precision",
+     "max": 7,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "datetime2",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 7,
+     "kind": "precision",
+     "max": 7,
+     "optional": true
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "datetimeoffset",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "datetime",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "date_time",
+    "deprecated": false,
+    "instead": null,
+    "name": "smalldatetime",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 8000,
+     "optional": false,
+     "supports_max": true
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "varbinary",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 50,
+     "kind": "length",
+     "max": 8000,
+     "optional": false,
+     "supports_max": false
+    },
+    "category": "binary",
+    "deprecated": false,
+    "instead": null,
+    "name": "binary",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "binary",
+    "deprecated": true,
+    "instead": "varbinary(max)",
+    "name": "image",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "uniqueidentifier",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "xml",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "rowversion",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "hierarchyid",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "geography",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "geometry",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "sql_variant",
+    "since": {
+     "label": "2008",
+     "major": 2008,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "kind": "plain"
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "json",
+    "since": {
+     "label": "2025",
+     "major": 2025,
+     "minor": 0
+    }
+   },
+   {
+    "args": {
+     "default": 1536,
+     "kind": "precision",
+     "max": 1998,
+     "optional": false
+    },
+    "category": "other",
+    "deprecated": false,
+    "instead": null,
+    "name": "vector",
+    "since": {
+     "label": "2025",
+     "major": 2025,
+     "minor": 0
+    }
+   }
+  ],
+  "uuid_default": "NEWSEQUENTIALID()",
+  "uuid_types": [
+   "uniqueidentifier"
+  ],
+  "versions": [
+   {
+    "label": "2008",
+    "major": 2008,
+    "minor": 0
+   },
+   {
+    "label": "2012",
+    "major": 2012,
+    "minor": 0
+   },
+   {
+    "label": "2014",
+    "major": 2014,
+    "minor": 0
+   },
+   {
+    "label": "2016",
+    "major": 2016,
+    "minor": 0
+   },
+   {
+    "label": "2017",
+    "major": 2017,
+    "minor": 0
+   },
+   {
+    "label": "2019",
+    "major": 2019,
+    "minor": 0
+   },
+   {
+    "label": "2022",
+    "major": 2022,
+    "minor": 0
+   },
+   {
+    "label": "2025",
+    "major": 2025,
+    "minor": 0
+   }
+  ],
+  "identity_max": 1,
+  "identity_needs_key": false,
+  "identity_sole_pk": false,
+  "index_include": true,
+  "index_filter": true,
+  "index_desc": true
+ }
+}

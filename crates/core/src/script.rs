@@ -884,7 +884,7 @@ fn order_routines<'a>(rs: &[(&'a str, &'a Routine)]) -> Vec<(&'a str, &'a Routin
 
     let mut necesita: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); n];
     for (i, (_, r)) in rs.iter().enumerate() {
-        let mut marca = |clave: &str, necesita: &mut Vec<std::collections::BTreeSet<usize>>| {
+        let marca = |clave: &str, necesita: &mut Vec<std::collections::BTreeSet<usize>>| {
             if let Some(js) = por_nombre.get(&clave.to_lowercase()) {
                 for &j in js {
                     if j != i {

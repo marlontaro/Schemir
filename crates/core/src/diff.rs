@@ -931,9 +931,6 @@ mod tests {
         }
     }
 
-    /// Un indice por (a) INCLUDE (c) y otro por (a) no son el mismo indice:
-    /// ocupan distinto y sirven para consultas distintas.
-    #[test]
     /// La trampa de tener dos listas paralelas: un motor puede devolver
     /// `[false, false]` y otro `[]`, y las dos cosas significan lo mismo. Si
     /// se compararan a pelo, el mismo indice saldria distinto cada vez.
@@ -989,6 +986,8 @@ mod tests {
         assert_eq!(ix2.status, DiffStatus::Equal, "{:?}", ix2.details);
     }
 
+    /// Un indice por (a) INCLUDE (c) y otro por (a) no son el mismo indice:
+    /// ocupan distinto y sirven para consultas distintas.
     #[test]
     fn el_include_y_el_filtro_cuentan_como_diferencia() {
         let izq = Schema { indexes: vec![idx("ix1", &["a"], &["c"], None)], ..Default::default() };
@@ -1017,10 +1016,6 @@ mod tests {
         assert_eq!(ix.status, DiffStatus::Equal, "{:?}", ix.details);
     }
 
-    /// La forma se usa para emparejar los indices que bautizo el motor. Si el
-    /// INCLUDE no entrara en ella, dos indices distintos se emparejarian como
-    /// si fueran el mismo y la diferencia se perderia.
-    #[test]
     /// Un indice guardado ANTES de que existieran estos campos —en un .ddcmp
     /// de hace dos versiones, o el que manda el disenador— tiene que seguir
     /// leyendose. Sin `serde(default)` reventaria al abrirlo.
@@ -1041,6 +1036,9 @@ mod tests {
         assert!(o.ignore_case);
     }
 
+    /// La forma se usa para emparejar los indices que bautizo el motor. Si el
+    /// INCLUDE no entrara en ella, dos indices distintos se emparejarian como
+    /// si fueran el mismo y la diferencia se perderia.
     #[test]
     fn la_forma_distingue_el_include_y_el_filtro() {
         let o = CompareOptions::default();

@@ -886,6 +886,18 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Capturas del README, y cómo rehacerlas.** Las tres eran de cuando el proyecto se llamaba
+  *DataDiff* — el README enseñaba el **nombre anterior** del programa y un diseñador que ya no
+  existe, y nadie se dio cuenta porque rehacerlas era un trabajo manual que no estaba escrito
+  en ninguna parte. Ahora lo está: `scripts/capturas.py` arma las dos bases SQLite de prueba y
+  las páginas de captura, y `src-tauri/examples/captura_comparacion.rs` corre el comparador
+  **de verdad** sobre esas dos bases y escupe el mismo JSON que recibiría la pantalla. Lo que
+  se ve en las capturas es la aplicación: el mismo `index.html`, el mismo CSS y el mismo
+  `main.js`; lo único que se sustituye es el puente a Rust, y no para inventarse las
+  respuestas. La alternativa era dibujar las pantallas a mano, que es justo lo que una captura
+  no debe ser. Se sacan con Chrome sin ventana a doble resolución; las páginas de captura
+  apagan toda transición porque si no la foto sale a mitad de una animación y la pantalla
+  aparece descolorida.
 - **El README decía que faltaban cosas que ya están.** La versión en inglés ya existía —la
   entrada del roadmap estaba desactualizada—, pero su sección de limitaciones afirmaba que no
   se leían las columnas calculadas, que no se comparaban los tipos definidos por el usuario,
@@ -1095,19 +1107,34 @@ _Última actualización: diciembre 2026._
 
 ## 🔜 Próximo
 
-El hueco que queda de aquellos dos es el del modelo común: de cada columna guarda nombre,
-tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
-autogenera — pero nada más —.
-
+- **Probarlo contra un PostgreSQL y un MySQL de verdad.** Es lo primero de la lista y no es
+  una funcionalidad: es que buena parte de lo escrito en los últimos meses —las columnas
+  calculadas, la `UNIQUE` como restricción, las secuencias, los tipos del usuario, los
+  permisos, los lectores de filas y la validación del certificado— **nunca ha corrido contra
+  un servidor**. Compila, y las pruebas cubren el SQL que genera, pero una consulta al
+  catálogo solo se sabe buena cuando un servidor la contesta. SQL Server y SQLite sí están
+  probados de punta a punta. Esto no se cierra escribiendo código.
 
 ## 🚀 Funcionalidad grande
 
+- **Comparar tablas que se llaman distinto en cada lado.** Hoy se compara una tabla contra la
+  del mismo nombre. Emparejar `dbo.pedido` con `ventas.orders` es otra cosa: el usuario
+  tendría que decirlo tabla por tabla, y hace falta dónde decirlo.
+- **Comparar filas de tablas de millones de registros.** Hoy se cargan hasta 100k filas en
+  memoria. Lo que hace falta es recorrerlas en orden de clave primaria comparando un resumen
+  de cada fila: memoria constante y casi nada de datos por la red. El esquema no se ve
+  afectado.
+- **El `DENY` de SQL Server.** Se deja fuera a propósito porque allí un `DENY` gana a
+  cualquier `GRANT`, y traducirlo a la falta de un permiso diría algo distinto de lo que es.
+  Hace falta poder expresarlo tal cual.
 
 ## 📦 Pulido y distribución
 
-- **Capturas del README**: las tres son de cuando el proyecto se llamaba *DataDiff* y enseñan
-  una interfaz que ya no existe. Hacerlas de nuevo pide una ejecución de la aplicación real
-  contra un par de bases reales; mientras tanto, el README avisa de que están viejas.
+- **Firmar la compilación de macOS.** Hoy sale sin firmar y hay que abrirla con botón derecho
+  → Abrir la primera vez.
+- **`cargo fmt` y `clippy` en CI.** No se metieron a ciegas: sobre miles de líneas escritas a
+  mano acabaría casi seguro en un CI rojo el primer día, y un CI que falla siempre no lo mira
+  nadie. Hace falta pasarlos una vez, ver el estropicio y decidir.
 
 ---
 
