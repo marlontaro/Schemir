@@ -160,6 +160,26 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Los CHECK de SQLite.** SQLite no los expone por ningun pragma: el unico sitio donde
+  estan es el texto del `CREATE TABLE`, en `sqlite_master.sql`. Asi que se lee.
+    - **No es un analizador de SQL** ni lo pretende: busca la palabra CHECK fuera de
+      comillas y de comentarios, y se lleva el parentesis que le sigue contando aperturas
+      y cierres. Basta, porque lo unico que hace falta es la expresion entera y tal cual
+      —el disenador la guarda como texto y la vuelve a escribir igual—, no entenderla.
+    - Solo cuenta el CHECK que esta al nivel de la lista de columnas. Mas adentro ya es
+      parte de una expresion y mas afuera no hay nada que sea una restriccion de la tabla.
+    - Lo que hunde a un buscador ingenuo son los casos raros, y por eso hay once pruebas
+      para ellos: un parentesis DENTRO de una cadena (`CHECK (s <> ')')`), que si no se
+      salta descuadra el conteo y se lleva por delante todos los CHECK que vengan detras;
+      la palabra CHECK dentro de una cadena; la comilla escapada repitiendola
+      (`'O''Brien)'`); un identificador entre comillas con un parentesis en el nombre;
+      los comentarios `--` y `/* */`; y un DDL sin cerrar, que no debe colgar ni inventar.
+    - Tambien el nombre: `CONSTRAINT ck_x CHECK (...)` lo conserva, y una coma por medio
+      lo corta, porque ese nombre ya era de otra cosa.
+    - **Esto cambia tambien el comparador**, que usa el mismo lector: antes dos bases
+      SQLite que solo se diferenciaban en un CHECK salian iguales, porque por los dos
+      lados llegaba la lista vacia. Queda fijado en su propia prueba.
+
 - **Traerse una base de datos al disenador** (lo que en ERwin es la ingenieria inversa).
   Modelo → «Leer de una base de datos», y el esquema entero entra como modelo: tablas,
   columnas con su tipo y su nulabilidad, claves primarias, foraneas como relaciones,
@@ -185,9 +205,7 @@ _Última actualización: noviembre 2026._
       entra **sin nombre**: ese nombre no dice nada y al exportar el destino pondra el
       suyo.
     - Deshacer alcanza a la importacion: un Ctrl+Z devuelve el modelo que habia.
-    - **Limitacion conocida:** de SQLite no vienen los CHECK, porque los guarda dentro del
-      DDL de la tabla y habria que parsear el `CREATE TABLE` entero. Los otros tres si los
-      dan. Queda fijado en una prueba que falla el dia que SQLite empiece a darlos.
+    - De SQLite los CHECK tampoco venian, y **ya vienen** (ver la entrada de arriba).
     - Una prueba en Rust monta una base SQLite de verdad, la lee y comprueba **los valores
       y los nombres de los campos del JSON**: el disenador los lee por su nombre, asi que
       renombrar uno en Rust le romperia el importador sin que nada mas se enterara.
