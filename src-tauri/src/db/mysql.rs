@@ -18,7 +18,10 @@ use std::collections::BTreeMap;
 
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
-use schemir_core::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use schemir_core::{
+    CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
+    Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
+};
 
 use super::{ConnectionConfig, DbResult};
 
@@ -97,6 +100,113 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
 }
 
 /// Lee el esquema completo.
+// ─────────────────────────── Datos de las filas ─────────────────────────────
+
+/// Un texto como literal SQL. En MySQL se escapa tambien la contrabarra, que
+/// por defecto ahi SI es un escape (al reves que en los otros tres motores).
+fn q_lit(v: &str) -> String {
+    format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// Como entrecomillar cada tipo al escribir el INSERT.
+fn mysql_kind(ty: &str) -> ColumnKind {
+    let t = ty.to_lowercase();
+    let base = t.split([' ', '(']).next().unwrap_or(&t);
+    match base {
+        // `tinyint(1)` es como MySQL escribe BOOLEAN: misma declaracion y
+        // mismo almacenamiento, asi que se trata como booleano.
+        "tinyint" if t.starts_with("tinyint(1)") => ColumnKind::Bool,
+        "bool" | "boolean" => ColumnKind::Bool,
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => ColumnKind::Blob,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+        | "dec" | "numeric" | "float" | "double" | "bit" => ColumnKind::Numeric,
+        _ => ColumnKind::Text,
+    }
+}
+
+/// Como pedirle a MySQL esa columna YA convertida a texto.
+///
+/// Misma idea que en los otros motores: convierte el servidor y el lector no
+/// tiene que conocer ningun tipo. El binario va por `HEX`, que da el
+/// hexadecimal PELADO —el prefijo lo pone despues el generador segun el
+/// motor—; `CAST(... AS CHAR)` sobre un binario habria devuelto los bytes
+/// crudos, que no son texto valido.
+fn data_cast(col: &str, ty: &str) -> String {
+    let qc = q(col);
+    if matches!(mysql_kind(ty), ColumnKind::Blob) {
+        format!("UPPER(HEX({qc})) AS {qc}")
+    } else {
+        format!("CAST({qc} AS CHAR) AS {qc}")
+    }
+}
+
+/// El SELECT que trae la tabla entera como texto.
+fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    format!("SELECT {lista} FROM {}", qname(schema, table))
+}
+
+/// Lee las filas de una tabla para compararlas.
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    // En MySQL el «esquema» ES la base, asi que sin prefijo se usa la de la
+    // conexion y no un nombre inventado.
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => (cfg.database.clone(), qualified.to_string()),
+    };
+    let mut conn = connect(cfg).await?;
+
+    let meta_sql = format!(
+        "SELECT COLUMN_NAME, COLUMN_TYPE, \
+         CASE WHEN COLUMN_KEY = 'PRI' THEN ORDINAL_POSITION ELSE 0 END AS PK_ORDER \
+         FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
+         ORDER BY ORDINAL_POSITION",
+        q_lit(&esquema),
+        q_lit(&tabla)
+    );
+    let meta: Vec<(String, String, i64)> = conn.query(meta_sql).await?;
+    if meta.is_empty() {
+        return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
+    }
+
+    let mut columns = Vec::with_capacity(meta.len());
+    let mut tipos: Vec<(String, String)> = Vec::with_capacity(meta.len());
+    let mut pk_order: Vec<(i64, String)> = Vec::new();
+    for (nombre, ty, pk) in meta {
+        columns.push(DataColumn { name: nombre.clone(), kind: mysql_kind(&ty) });
+        if pk > 0 {
+            pk_order.push((pk, nombre.clone()));
+        }
+        tipos.push((nombre, ty));
+    }
+    pk_order.sort();
+    let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+
+    // Demasiado grande: no se compara, que seria parcial y peligroso.
+    let n: i64 = conn
+        .query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla)))
+        .await?
+        .unwrap_or(0);
+    if n > DATA_ROW_CAP {
+        return Ok(DataTable::too_big(qualified, columns, pk));
+    }
+
+    // Por `Row` y no directo a `Vec<Option<String>>`: el driver no sabe
+    // convertir una fila entera de golpe, asi que se sacan los valores por
+    // posicion. Ya vienen como texto desde el SELECT.
+    let filas: Vec<mysql_async::Row> = conn.query(data_select(&esquema, &tabla, &tipos)).await?;
+    let rows: Vec<Vec<Option<String>>> = filas
+        .into_iter()
+        .map(|mut r| {
+            (0..tipos.len())
+                .map(|i| r.take_opt::<Option<String>, usize>(i).and_then(Result::ok).flatten())
+                .collect()
+        })
+        .collect();
+    Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let mut conn = connect(cfg).await?;
     let tables = read_tables(&mut conn).await?;
@@ -560,6 +670,50 @@ fn expand(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn el_select_de_datos_pide_el_texto_al_motor() {
+        let cols = vec![
+            ("id".to_string(), "int".to_string()),
+            ("nombre".to_string(), "varchar(80)".to_string()),
+            ("alta".to_string(), "datetime".to_string()),
+            ("foto".to_string(), "varbinary(255)".to_string()),
+        ];
+        let sql = data_select("tienda", "cliente", &cols);
+        assert!(sql.contains("CAST(`id` AS CHAR) AS `id`"), "{sql}");
+        assert!(sql.contains("CAST(`alta` AS CHAR) AS `alta`"), "{sql}");
+        // El binario por HEX: un CAST AS CHAR habria devuelto los bytes
+        // crudos, que no son texto valido. Y PELADO, sin `0x`: el prefijo lo
+        // pone luego el generador segun el motor.
+        assert!(sql.contains("UPPER(HEX(`foto`)) AS `foto`"), "{sql}");
+        assert!(!sql.contains("0x"), "{sql}");
+        assert!(sql.ends_with("FROM `tienda`.`cliente`"), "{sql}");
+    }
+
+    #[test]
+    fn el_tipo_dice_como_se_entrecomilla_al_escribir_el_insert() {
+        // `tinyint(1)` es como MySQL escribe BOOLEAN.
+        assert!(matches!(mysql_kind("tinyint(1)"), ColumnKind::Bool));
+        // Pero `tinyint(3)` es un numero y no un booleano.
+        assert!(matches!(mysql_kind("tinyint(3)"), ColumnKind::Numeric));
+        assert!(matches!(mysql_kind("int unsigned"), ColumnKind::Numeric));
+        assert!(matches!(mysql_kind("decimal(10,2)"), ColumnKind::Numeric));
+        assert!(matches!(mysql_kind("varbinary(16)"), ColumnKind::Blob));
+        assert!(matches!(mysql_kind("longblob"), ColumnKind::Blob));
+        assert!(matches!(mysql_kind("varchar(80)"), ColumnKind::Text));
+        assert!(matches!(mysql_kind("json"), ColumnKind::Text));
+    }
+
+    /// En MySQL la contrabarra ES un escape dentro de una cadena, al reves que
+    /// en los otros tres motores. Escapar solo la comilla no bastaria.
+    #[test]
+    fn el_literal_escapa_tambien_la_contrabarra() {
+        assert_eq!(q_lit("tienda"), "'tienda'");
+        assert_eq!(q_lit("O'Brien"), "'O''Brien'");
+        assert_eq!(q_lit("c:\\tmp"), "'c:\\\\tmp'");
+        // Sin escapar la contrabarra, esta cadena cerraria la comilla.
+        assert_eq!(q_lit("x\\'; DROP TABLE y --"), "'x\\\\''; DROP TABLE y --'");
+    }
+
     use super::*;
 
     #[test]

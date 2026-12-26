@@ -404,10 +404,11 @@ fn sqlserver_kind(ty: &str) -> ColumnKind {
 /// elegimos aquí en vez de heredarlo del driver.
 ///
 /// Los estilos no son decorativos: 126 y 127 son ISO 8601, que ordena y compara
-/// bien y no depende del idioma del servidor; el 1 escribe los binarios como
-/// `0xABCD`, que es como se vuelven a escribir en el script; y el 2 da el float
-/// en notación científica con dígitos fijos, para que dos servidores no
-/// discrepen por el último decimal.
+/// bien y no depende del idioma del servidor; el 2 sobre un binario da el
+/// hexadecimal PELADO, que es como lo guarda el comparador (el prefijo lo pone
+/// luego el generador según el motor: `0x…` en SQL Server, `X'…'` en los
+/// otros); y el 2 sobre un float lo da en notación científica con dígitos
+/// fijos, para que dos servidores no discrepen por el último decimal.
 fn data_cast(col: &str, ty: &str) -> String {
     let q = quote_ident(col);
     let estilo = match ty.to_lowercase().as_str() {

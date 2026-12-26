@@ -6,7 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use schemir_core::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use schemir_core::{
+    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::{Client, Config};
@@ -67,6 +68,142 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
 }
 
 /// Lee el esquema completo.
+// ─────────────────────────── Datos de las filas ─────────────────────────────
+
+/// Un identificador entre comillas dobles. La comilla se escapa duplicandola.
+fn quote_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// Un texto como literal SQL. La comilla se escapa duplicandola.
+fn quote_literal(v: &str) -> String {
+    format!("'{}'", v.replace('\'', "''"))
+}
+
+/// Las columnas de UNA tabla, con su tipo y si forman la clave primaria.
+const DATA_COLS_SQL: &str = "\
+SELECT a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS data_type,
+       a.attnum AS ordinal,
+       COALESCE(pk.ord, 0) AS pk_order
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+  SELECT k.ord FROM pg_index i
+  JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+  WHERE i.indrelid = c.oid AND i.indisprimary AND k.attnum = a.attnum
+) pk ON true
+WHERE n.nspname = {ESQUEMA} AND c.relname = {TABLA}
+  AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY a.attnum";
+
+/// Como entrecomillar cada tipo al escribir el INSERT.
+fn postgres_kind(ty: &str) -> ColumnKind {
+    let t = ty.to_lowercase();
+    let base = t.split(['(', '[']).next().unwrap_or(&t).trim();
+    match base {
+        "boolean" | "bool" => ColumnKind::Bool,
+        "bytea" => ColumnKind::Blob,
+        "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "numeric" | "decimal"
+        | "real" | "double precision" | "float4" | "float8" | "money" => ColumnKind::Numeric,
+        _ => ColumnKind::Text,
+    }
+}
+
+/// Como pedirle a PostgreSQL esa columna YA convertida a texto.
+///
+/// Igual que en SQL Server, la conversion la hace el motor. Aqui el motivo no
+/// es que el driver no sepa decodificar, sino que son DECENAS de tipos —uno
+/// por cada `Type` de tokio-postgres, mas los array y los definidos por el
+/// usuario— y cualquiera que faltara se leeria mal o abortaria la lectura.
+/// Pidiendo texto, el lector no tiene que conocer ningun tipo.
+///
+/// El `bytea` es la excepcion: `::text` lo daria como `\x4142`, y el
+/// comparador guarda el hexadecimal PELADO porque el prefijo lo pone despues
+/// el generador segun el motor. De ahi el `encode`.
+fn data_cast(col: &str, ty: &str) -> String {
+    let q = quote_ident(col);
+    let base = ty.to_lowercase();
+    if base.starts_with("bytea") {
+        format!("upper(encode({q}, 'hex')) AS {q}")
+    } else {
+        format!("{q}::text AS {q}")
+    }
+}
+
+/// El SELECT que trae la tabla entera como texto.
+fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    format!("SELECT {lista} FROM {}.{}", quote_ident(schema), quote_ident(table))
+}
+
+/// Lee las filas de una tabla para compararlas.
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+
+    // Que el texto de las fechas y de los float no dependa de como este
+    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
+    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
+    // diria que todas las fechas son distintas. `extra_float_digits = 3`
+    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+
+    let meta_sql = DATA_COLS_SQL
+        .replace("{ESQUEMA}", &quote_literal(&esquema))
+        .replace("{TABLA}", &quote_literal(&tabla));
+    let meta = client.query(meta_sql.as_str(), &[]).await?;
+    if meta.is_empty() {
+        return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
+    }
+
+    let mut columns = Vec::with_capacity(meta.len());
+    let mut tipos: Vec<(String, String)> = Vec::with_capacity(meta.len());
+    let mut pk_order: Vec<(i64, String)> = Vec::new();
+    for r in &meta {
+        let nombre: String = r.get("column_name");
+        let ty: String = r.get("data_type");
+        columns.push(DataColumn { name: nombre.clone(), kind: postgres_kind(&ty) });
+        let ord: i64 = r.get::<_, Option<i64>>("pk_order").unwrap_or(0);
+        if ord > 0 {
+            pk_order.push((ord, nombre.clone()));
+        }
+        tipos.push((nombre, ty));
+    }
+    pk_order.sort();
+    let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+
+    // Demasiado grande: no se compara, que seria parcial y peligroso.
+    let cuenta = client
+        .query_one(
+            format!(
+                "SELECT COUNT(*) AS n FROM {}.{}",
+                quote_ident(&esquema),
+                quote_ident(&tabla)
+            )
+            .as_str(),
+            &[],
+        )
+        .await?;
+    let n: i64 = cuenta.get("n");
+    if n > DATA_ROW_CAP {
+        return Ok(DataTable::too_big(qualified, columns, pk));
+    }
+
+    let filas = client.query(data_select(&esquema, &tabla, &tipos).as_str(), &[]).await?;
+    let rows: Vec<Vec<Option<String>>> = filas
+        .iter()
+        .map(|r| (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect())
+        .collect();
+
+    Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
     let tables = read_tables(&client).await?;
@@ -382,4 +519,57 @@ async fn read_triggers(client: &Client) -> DbResult<Vec<Trigger>> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Comparar filas se apoya entero en que el SELECT pida los valores YA en
+    /// texto. Contra un servidor no se puede probar aqui, pero el SQL que se
+    /// arma si, y es donde esta la decision.
+    #[test]
+    fn el_select_de_datos_pide_el_texto_al_motor() {
+        let cols = vec![
+            ("id".to_string(), "integer".to_string()),
+            ("nombre".to_string(), "character varying(80)".to_string()),
+            ("alta".to_string(), "timestamp without time zone".to_string()),
+            ("foto".to_string(), "bytea".to_string()),
+        ];
+        let sql = data_select("public", "cliente", &cols);
+        assert!(sql.contains("\"id\"::text AS \"id\""), "{sql}");
+        assert!(sql.contains("\"nombre\"::text AS \"nombre\""), "{sql}");
+        assert!(sql.contains("\"alta\"::text AS \"alta\""), "{sql}");
+        // El bytea NO va por ::text: daria `\x4142`, y el comparador guarda el
+        // hexadecimal pelado porque el prefijo lo pone luego el generador.
+        assert!(sql.contains("upper(encode(\"foto\", 'hex')) AS \"foto\""), "{sql}");
+        assert!(!sql.contains("\"foto\"::text"), "{sql}");
+        assert!(sql.ends_with("FROM \"public\".\"cliente\""), "{sql}");
+    }
+
+    #[test]
+    fn el_tipo_dice_como_se_entrecomilla_al_escribir_el_insert() {
+        assert!(matches!(postgres_kind("integer"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("numeric(10,2)"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("double precision"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("boolean"), ColumnKind::Bool));
+        assert!(matches!(postgres_kind("bytea"), ColumnKind::Blob));
+        assert!(matches!(postgres_kind("character varying(80)"), ColumnKind::Text));
+        assert!(matches!(postgres_kind("uuid"), ColumnKind::Text));
+        // Uno que no conocemos se trata como texto, que es lo que no rompe.
+        assert!(matches!(postgres_kind("jsonb"), ColumnKind::Text));
+    }
+
+    #[test]
+    fn los_nombres_raros_no_rompen_la_consulta() {
+        assert_eq!(quote_ident("cliente"), "\"cliente\"");
+        assert_eq!(quote_ident("con\"comilla"), "\"con\"\"comilla\"");
+        assert_eq!(quote_literal("O'Brien"), "'O''Brien'");
+        assert_eq!(quote_literal("'; DROP TABLE x --"), "'''; DROP TABLE x --'");
+        let sql = DATA_COLS_SQL
+            .replace("{ESQUEMA}", &quote_literal("public"))
+            .replace("{TABLA}", &quote_literal("o'hara"));
+        assert!(sql.contains("c.relname = 'o''hara'"), "{sql}");
+        assert!(!sql.contains('{'), "sin rellenar: {sql}");
+    }
 }

@@ -433,7 +433,7 @@ datos** (el script se detiene si la tabla que va a perder una columna, un tipo o
 está vacía). Lee y vuelve a emitir las **columnas que se autogeneran** en los cuatro motores
 (`IDENTITY`, `AUTO_INCREMENT`, `AUTOINCREMENT`, identidad y `serial`), y cuando el motor
 destino no puede expresarlas lo dice en un comentario en vez de perderlas en silencio.
-Compara **datos de filas** (SQLite y SQL Server) produciendo
+Compara **datos de filas en los cuatro motores** produciendo
 `INSERT`/`UPDATE`/`DELETE`, dibuja un **diagrama ER interactivo** (exportable a PNG/SVG) e
 incluye un **diseñador ER** con tablas, relaciones, **índices**, **valores por defecto**,
 **comprobaciones** (`CHECK`) y **definiciones** que viajan al comentario de la base, que

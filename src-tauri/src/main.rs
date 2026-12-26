@@ -217,17 +217,27 @@ async fn apply_script(config: ConnectionConfig, script: String) -> Result<String
     db::apply_script(&config, &script).await
 }
 
-/// Compara los DATOS de una tabla entre A y B (v1: solo SQLite) y arma el DML.
+/// Compara los DATOS de una tabla entre A y B y arma el DML que iguala B con A.
+///
+/// Los cuatro motores. Lo que SI se exige es que los dos lados sean el MISMO
+/// motor, y no por falta de ganas: cada uno escribe los valores a su manera
+/// —un booleano es `t` en PostgreSQL y `1` en los otros tres, un `datetime` se
+/// escribe distinto— y las filas se comparan como texto. Entre dos motores
+/// distintos saldria que TODAS las filas son diferentes, que es peor que no
+/// comparar: parece una respuesta.
 #[tauri::command]
 async fn compare_data(
     left: ConnectionConfig,
     right: ConnectionConfig,
     table: String,
 ) -> Result<DataComparison, String> {
-    if left.engine != EngineKind::Sqlite || right.engine != EngineKind::Sqlite {
+    if left.engine != right.engine {
         return Ok(DataComparison {
             table,
-            note: "El comparador de datos admite SQLite por ahora.".into(),
+            note: "Comparar datos exige que origen y destino sean el mismo motor: \
+                   cada uno escribe los valores a su manera y saldría que todas \
+                   las filas son diferentes."
+                .into(),
             ..Default::default()
         });
     }

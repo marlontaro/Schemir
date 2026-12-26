@@ -1,7 +1,7 @@
 # Roadmap de Schemir
 
 Estado honesto del proyecto: qué está hecho, qué falta y qué está sin probar.
-_Última actualización: noviembre 2026._
+_Última actualización: diciembre 2026._
 
 ## ✅ Hecho
 
@@ -84,8 +84,10 @@ _Última actualización: noviembre 2026._
   macOS ni de Linux, y en los demás sistemas la función devuelve un error legible en vez de
   no compilar. La casilla de la interfaz apaga usuario y contraseña, y la bandera se recuerda
   con la conexión: no hay ninguna contraseña que guardar.
-- **Comparar datos de filas** (SQLite): por tabla, empareja por clave primaria y reporta
-  filas solo en A / solo en B / distintas, con su DML (`INSERT` / `UPDATE` / `DELETE`).
+- **Comparar datos de filas** (los cuatro motores): por tabla, empareja por clave primaria
+  y reporta filas solo en A / solo en B / distintas, con su DML (`INSERT` / `UPDATE` /
+  `DELETE`). Exige que los dos lados sean el mismo motor, porque las filas se comparan como
+  texto y cada motor escribe los valores a su manera.
 - **Diagrama ER** con renderizador propio (dagre): vista por esquema y **diagrama de
   diferencias** a color. Interactivo (zoom, desplazamiento, arrastrar, pantalla completa)
   y **exportable a PNG/SVG**.
@@ -879,6 +881,26 @@ _Última actualización: noviembre 2026._
   fija el JSON que la interfaz recibe (renombrar un campo ahí rompe el diseñador sin que
   el compilador diga nada).
 
+## 📌 Lo último
+
+- **Leer filas en PostgreSQL y MySQL / MariaDB**, que cierra el comparador de datos en los
+  cuatro motores. Los cuatro siguen la misma idea, que es la que hace esto manejable: **la
+  conversión a texto la hace el servidor**, no el lector. Cada driver decodifica un juego de
+  tipos distinto y ninguno los cubre todos —en PostgreSQL son decenas, uno por `Type`, más los
+  array y los definidos por el usuario—, así que pedir el valor ya en texto evita tener que
+  conocer ninguno, y dos lectores distintos devuelven lo mismo para la misma fila.
+  - En PostgreSQL se fija además `datestyle = 'ISO, YMD'` y `extra_float_digits = 3` en la
+    sesión. Sin eso, un servidor configurado con `datestyle = 'SQL, DMY'` daría `15/01/2024`
+    donde otro da `2024-01-15`, y comparar dos bases diría que **todas** las fechas son
+    distintas.
+  - El binario va en hexadecimal **pelado** en los cuatro, porque el prefijo lo pone después el
+    generador según el motor (`0x…` en SQL Server, `X'…'` en los otros). Al escribir esto se
+    descubrió que el lector de SQL Server usaba el estilo `1` de `CONVERT`, que ya trae el `0x`
+    pegado: habría escrito `0x0x4142`. Arreglado al estilo `2`.
+  - Y se descubrió algo peor: el comando `compare_data` tenía **su propia** puerta que seguía
+    exigiendo SQLite en los dos lados, así que **el lector de filas de SQL Server no se
+    alcanzaba nunca** desde la interfaz. Dos puertas para lo mismo, y solo se había movido una.
+
 ## ⚠️ Pendiente de verificar
 
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
@@ -893,7 +915,10 @@ _Última actualización: noviembre 2026._
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
   es que el servidor devuelva esas columnas como se espera. El índice parcial de SQLite sí
   está comprobado contra una base de verdad.
-- **El lector de FILAS de SQL Server no se ha ejecutado nunca contra un servidor real.**
+- **Los lectores de FILAS de SQL Server, PostgreSQL y MySQL no se han ejecutado nunca contra
+  un servidor real.** Lo que sí está cubierto por tests es dónde está la decisión: el SQL que
+  se arma, el tipo con que se entrecomilla cada valor y el escapado de los nombres. El de
+  SQLite sí está probado contra bases de verdad.
   Lo que decide si funciona es el SELECT que arma —que pide cada valor ya convertido a
   texto— y eso sí está cubierto por pruebas, igual que el escapado de nombres. Pero que el
   servidor devuelva lo que se espera para cada tipo, y que las filas lleguen enteras por
@@ -959,7 +984,10 @@ en vez de ordenar por dependencias.
 
 ## 🚀 Funcionalidad grande
 
-- **Comparar datos de filas en SQL Server, PostgreSQL y MySQL / MariaDB** (hoy solo SQLite).
+- **Comparar datos entre motores DISTINTOS.** Hoy se exige que origen y destino sean el mismo
+  motor: las filas se comparan como texto y cada motor lo escribe a su manera (un booleano es
+  `t` en PostgreSQL y `1` en los otros tres), así que entre dos motores distintos saldría que
+  todas las filas son diferentes. Haría falta normalizar por tipo antes de comparar.
 - **Validación de CA en TLS** (hoy se confía en el certificado del servidor).
 
 ## 📦 Pulido y distribución
