@@ -160,6 +160,37 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Los indices se leen enteros: `INCLUDE` y `WHERE`.** Esto empezo como una funcion que
+  faltaba y resulto ser un FALLO.
+    - En SQL Server, `key_ordinal` vale **0** en las columnas `INCLUDE`, y la consulta
+      ordenaba solo por el. Asi que las incluidas se colaban **delante** de la clave: un
+      indice por `(a, b) INCLUDE (c, d)` se leia como si fuese por `(c, d, a, b)`. No era
+      que faltara informacion, es que la que habia estaba mal, y el script de
+      sincronizacion creaba **otro indice**. En PostgreSQL pasaba algo parecido pero mas
+      benigno: `indkey` trae las incluidas detras de la clave, asi que se pegaban al final.
+    - Ahora `Index` tiene `include` y `filter` aparte de `columns`. Van **aparte y no
+      mezcladas** porque no son lo mismo: por las de `columns` se busca, las de `include`
+      solo viajan de paquete, y el `WHERE` cambia **que filas** cubre el indice. Un indice
+      por `(a, b) INCLUDE (c)` y otro por `(a, b, c)` ocupan distinto y sirven para
+      consultas distintas.
+    - Entran tambien en la **forma** con la que se emparejan los indices que bautizo el
+      motor. Si no, dos indices distintos con el mismo nombre automatico se habrian
+      emparejado como si fueran el mismo y la diferencia se habria perdido.
+    - SQLite no tiene `INCLUDE` pero si indices parciales, y `PRAGMA index_list` solo dice
+      **si** lo es, no con que condicion. Se saca del DDL con el mismo cuidado que los
+      CHECK: fuera de comillas, de comentarios y de parentesis.
+    - En PostgreSQL, `indnkeyatts` no existe antes de la 11. Se pide por `to_jsonb` para
+      que alli devuelva NULL en vez de romper la lectura entera, y se cae a `indnatts`,
+      que en esas versiones es lo correcto porque `INCLUDE` todavia no existia.
+    - **Cuarta salvaguarda en `compare_model`:** comparando un MODELO no se miran. El
+      disenador todavia no sabe decir ni `INCLUDE` ni `WHERE`, asi que sin esto un indice
+      con `INCLUDE` saldria como diferencia y el script lo recrearia **sin** el, dejando la
+      base peor de como estaba por algo que el modelo ni siquiera opina. **El dia que el
+      disenador aprenda a decirlo, hay que quitar esa salvaguarda**, o seguira callando
+      diferencias de verdad.
+    - Lo que sigue faltando: el **orden por columna** (`DESC`). Un indice por `(a DESC)` se
+      sigue leyendo como `(a)`. Es el mismo tipo de fallo y queda pendiente.
+
 - **Exportar el diagrama como imagen (SVG)**, que es lo que hace falta para meter el
   modelo en un documento, un ticket o un correo. Esta en Base de datos ▸ Exportar diagrama.
     - **Se MIDE el lienzo en vez de volver a calcular donde va cada cosa.** El disenador ya
@@ -815,6 +846,11 @@ _Última actualización: noviembre 2026._
   copia, con el detalle columna por columna. **PostgreSQL y MySQL / MariaDB siguen sin
   verificar**: el código compila y la parte que no necesita servidor está cubierta por tests,
   pero sus consultas a los catálogos no se han ejecutado nunca contra un servidor real.
+- **El `INCLUDE` y los índices filtrados tampoco se han probado contra SQL Server ni
+  PostgreSQL reales.** El reparto entre clave e incluidas está cubierto por pruebas a
+  partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
+  es que el servidor devuelva esas columnas como se espera. El índice parcial de SQLite sí
+  está comprobado contra una base de verdad.
 - **El lector de FILAS de SQL Server no se ha ejecutado nunca contra un servidor real.**
   Lo que decide si funciona es el SELECT que arma —que pide cada valor ya convertido a
   texto— y eso sí está cubierto por pruebas, igual que el escapado de nombres. Pero que el

@@ -670,9 +670,30 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     let (schema, table) = split_qualified(&idx.table);
     let uniq = if idx.is_unique { "UNIQUE " } else { "" };
     let cols = idx.columns.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", ");
+
+    // El INCLUDE solo lo entienden SQL Server y PostgreSQL. En los otros se
+    // calla en vez de inventarselo: escribirlo como columnas de la clave daria
+    // otro indice, y es justo lo que se venia haciendo mal al leerlo.
+    let incl = if idx.include.is_empty() || !matches!(d, Dialect::SqlServer | Dialect::Postgres) {
+        String::new()
+    } else {
+        format!(
+            " INCLUDE ({})",
+            idx.include.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", ")
+        )
+    };
+    // Y el filtro lo tienen los tres menos MySQL. Va tal cual lo dio el motor:
+    // reescribirlo seria arriesgarse a cambiar que filas cubre.
+    let filtro = match (&idx.filter, d) {
+        (Some(f), Dialect::SqlServer | Dialect::Postgres | Dialect::Sqlite) if !f.trim().is_empty() => {
+            format!(" WHERE {}", f.trim())
+        }
+        _ => String::new(),
+    };
+
     match d {
-        Dialect::Sqlite => format!("CREATE {uniq}INDEX {} ON {} ({});", d.quote(&idx.name), d.quote(table), cols),
-        _ => format!("CREATE {uniq}INDEX {} ON {} ({});", d.quote(&idx.name), d.qname(schema, table), cols),
+        Dialect::Sqlite => format!("CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.quote(table), cols),
+        _ => format!("CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.qname(schema, table), cols),
     }
 }
 
@@ -762,8 +783,10 @@ fn drop_trigger(d: Dialect, tr: &Trigger) -> String {
 fn index_key(i: &Index) -> String {
     format!("{}.{}", i.table, i.name)
 }
-fn same_index(a: &Index, b: &Index) -> bool {
-    a.columns == b.columns && a.is_unique == b.is_unique
+fn same_index(a: &Index, b: &Index, o: &CompareOptions) -> bool {
+    a.columns == b.columns
+        && a.is_unique == b.is_unique
+        && (o.ignore_index_extras || (a.include == b.include && a.filter == b.filter))
 }
 fn same_fk(a: &ForeignKey, b: &ForeignKey) -> bool {
     a.from_table == b.from_table && a.from_columns == b.from_columns && a.to_table == b.to_table && a.to_columns == b.to_columns
@@ -941,12 +964,12 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         // Emparejados por nombre y, los que bautizó el motor, por su forma: así un
         // `UQ__…` con otro sufijo en cada base no se reporta como quitar uno y
         // crear otro. El orden se mantiene por clave, como antes.
-        let mut pares = pair_objects(&source.indexes, &target.indexes, index_name_key, index_shape, |i| i.system_named);
+        let mut pares = pair_objects(&source.indexes, &target.indexes, index_name_key, |i| index_shape(i, o), |i| i.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(index_key).unwrap_or_default());
         for (s, t) in pares {
             match (s, t) {
                 (Some(i), None) => units.push(ScriptUnit::new("Índice", index_key(i), OnlyInLeft, "Índices", create_index(d, i))),
-                (Some(i), Some(ti)) if !same_index(i, ti) => units.push(ScriptUnit::new("Índice", index_key(i), Different, "Índices", format!("{}\n{}", drop_index(d, ti), create_index(d, i)))),
+                (Some(i), Some(ti)) if !same_index(i, ti, o) => units.push(ScriptUnit::new("Índice", index_key(i), Different, "Índices", format!("{}\n{}", drop_index(d, ti), create_index(d, i)))),
                 (None, Some(ti)) => units.push(ScriptUnit::new("Índice", index_key(ti), OnlyInRight, "Índices", drop_index(d, ti))),
                 _ => {}
             }
@@ -1259,10 +1282,71 @@ mod tests {
     }
 
     #[test]
+    fn el_include_y_el_filtro_se_escriben_donde_existen() {
+        use crate::model::Index;
+        let ix = Index {
+            name: "ix1".into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: vec!["a".into(), "b".into()],
+            is_unique: false,
+            include: vec!["c".into(), "d".into()],
+            filter: Some("[activo] = 1".into()),
+        };
+        let a = Schema { indexes: vec![ix.clone()], ..Default::default() };
+
+        let ms = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(
+            ms.contains("CREATE INDEX [ix1] ON [dbo].[C] ([a], [b]) INCLUDE ([c], [d]) WHERE [activo] = 1;"),
+            "{ms}"
+        );
+
+        // SQLite tiene indices parciales pero no INCLUDE: se escribe el WHERE y
+        // se callan las incluidas. Meterlas en la clave daria OTRO indice.
+        let ss = generate_sync_script(&a, &Schema::default(), Dialect::Sqlite);
+        assert!(ss.contains("WHERE [activo] = 1;"), "{ss}");
+        assert!(!ss.contains("INCLUDE"), "{ss}");
+        assert!(!ss.contains("[c]"), "SQLite no debe indexar la incluida: {ss}");
+
+        // MySQL no tiene ninguna de las dos.
+        let ys = generate_sync_script(&a, &Schema::default(), Dialect::MySql);
+        assert!(!ys.contains("INCLUDE") && !ys.contains("WHERE"), "{ys}");
+    }
+
+    /// Un indice que solo cambia en el INCLUDE es OTRO indice, y hay que
+    /// recrearlo. Antes ni se leia, asi que esto pasaba desapercibido.
+    #[test]
+    fn cambiar_solo_el_include_recrea_el_indice() {
+        use crate::model::Index;
+        let base = Index {
+            name: "ix1".into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: vec!["a".into()],
+            is_unique: false,
+            include: vec![],
+            filter: None,
+        };
+        let con = Index { include: vec!["c".into()], ..base.clone() };
+        let a = Schema { indexes: vec![con], ..Default::default() };
+        let b = Schema { indexes: vec![base.clone()], ..Default::default() };
+
+        let s = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(s.contains("DROP INDEX"), "{s}");
+        assert!(s.contains("INCLUDE ([c])"), "{s}");
+
+        // Pero comparando un MODELO no: el disenador no sabe decir INCLUDE, y
+        // recrearlo sin el dejaria la base peor de como estaba.
+        let o = CompareOptions { ignore_index_extras: true, ..Default::default() };
+        let m = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &o);
+        assert!(!m.contains("DROP INDEX"), "{m}");
+    }
+
+    #[test]
     fn script_crea_indice_faltante() {
         use crate::model::Index;
         let a = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, include: vec![], filter: None }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
@@ -1294,7 +1378,7 @@ mod tests {
     fn script_dropea_indice_sobrante() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::Postgres);
@@ -1317,7 +1401,7 @@ mod tests {
         // del diff para que la interfaz pueda casarlas y permitir la selección.
         let a = Schema {
             tables: vec![table("Clientes", vec![col("Id", "int", false)])],
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, include: vec![], filter: None }],
             ..Default::default()
         };
         let units = generate_sync_units(&a, &Schema::default(), Dialect::SqlServer);
@@ -1587,7 +1671,7 @@ mod tests {
     fn mysql_dropea_indice_indicando_la_tabla() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::MySql);
@@ -1822,6 +1906,8 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: true,
+            include: vec![],
+            filter: None,
         };
         let a = Schema { indexes: vec![uq("UQ__Producto__AAAA1111")], ..Default::default() };
         let b = Schema { indexes: vec![uq("UQ__Producto__BBBB2222")], ..Default::default() };
@@ -1840,6 +1926,8 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: false,
+            include: vec![],
+            filter: None,
         };
         let a = Schema { indexes: vec![ix("IX_Nuevo")], ..Default::default() };
         let b = Schema { indexes: vec![ix("IX_Viejo")], ..Default::default() };

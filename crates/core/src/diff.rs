@@ -100,6 +100,14 @@ pub struct CompareOptions {
     /// compararlo. Para comparar un MODELO contra una base; entre dos bases no
     /// hace falta, porque las dos vienen del mismo lector.
     pub normalize_defaults: bool,
+    /// No mirar el `INCLUDE` ni el `WHERE` de un índice al compararlo.
+    ///
+    /// Para comparar un MODELO contra una base. El diseñador todavía no sabe
+    /// decir ninguna de las dos cosas, así que sin esto un índice con
+    /// `INCLUDE` saldría como diferencia y el script lo recrearía SIN él:
+    /// dejaría la base peor de como estaba por algo que el modelo ni siquiera
+    /// opina. Entre dos bases va apagada, porque ahí las dos lo saben decir.
+    pub ignore_index_extras: bool,
     /// Anteponer un guardia que detiene el script antes de una operación
     /// destructiva (quitar una columna o una tabla, cambiar el tipo de una
     /// columna) si la tabla afectada tiene filas. Es el equivalente de
@@ -127,6 +135,7 @@ impl Default for CompareOptions {
             ignore_column_default: false,
             keep_extra_tables: false,
             normalize_defaults: false,
+            ignore_index_extras: false,
             block_on_data_loss: true,
             tables: true,
             views: true,
@@ -166,7 +175,7 @@ pub fn compare_schemas_opts(left: &Schema, right: &Schema, o: &CompareOptions) -
         diff_primary_keys(&left.tables, &right.tables, &mut objects);
     }
     if o.indexes {
-        diff_indexes(&left.indexes, &right.indexes, &mut objects);
+        diff_indexes(&left.indexes, &right.indexes, &mut objects, o);
     }
     if o.foreign_keys {
         diff_foreign_keys(&left.foreign_keys, &right.foreign_keys, &mut objects);
@@ -503,8 +512,18 @@ pub(crate) fn index_name_key(i: &Index) -> String {
 /// Forma de un índice: lo que lo hace ser el mismo índice aunque se llame de
 /// otra manera. El `\u{1}` no puede aparecer en un identificador real, así que
 /// separa los campos sin riesgo de que dos formas distintas coincidan.
-pub(crate) fn index_shape(i: &Index) -> String {
-    format!("{}\u{1}{}\u{1}{}", i.table, i.is_unique, i.columns.join(","))
+pub(crate) fn index_shape(i: &Index, o: &CompareOptions) -> String {
+    // El INCLUDE y el filtro entran en la forma. Si no, dos indices que se
+    // llaman igual por obra del motor y solo se diferencian en eso se
+    // emparejarian como si fueran el mismo.
+    format!(
+        "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+        i.table,
+        i.is_unique,
+        i.columns.join(","),
+        if o.ignore_index_extras { String::new() } else { i.include.join(",") },
+        if o.ignore_index_extras { "" } else { i.filter.as_deref().unwrap_or("") }
+    )
 }
 
 /// Forma de una restricción CHECK: su tabla y su expresión, normalizada con las
@@ -513,8 +532,8 @@ pub(crate) fn check_shape(c: &CheckConstraint, o: &CompareOptions) -> String {
     format!("{}\u{1}{}", c.table, normalize_def(&c.definition, o))
 }
 
-fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>) {
-    for (izq, der) in pair_objects(left, right, index_name_key, index_shape, |i| i.system_named) {
+fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>, o: &CompareOptions) {
+    for (izq, der) in pair_objects(left, right, index_name_key, |i| index_shape(i, o), |i| i.system_named) {
         let diff = match (izq, der) {
             (Some(l), None) => ObjectDiff { object_type: "Índice".into(), name: index_name_key(l), status: DiffStatus::OnlyInLeft, details: vec![] },
             (None, Some(r)) => ObjectDiff { object_type: "Índice".into(), name: index_name_key(r), status: DiffStatus::OnlyInRight, details: vec![] },
@@ -523,6 +542,12 @@ fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>) {
                 let mut details = vec![];
                 if l.columns != r.columns {
                     details.push(FieldDiff { field: "columnas".into(), left: Some(l.columns.join(", ")), right: Some(r.columns.join(", ")) });
+                }
+                if !o.ignore_index_extras && l.include != r.include {
+                    details.push(FieldDiff { field: "incluidas".into(), left: Some(l.include.join(", ")), right: Some(r.include.join(", ")) });
+                }
+                if !o.ignore_index_extras && l.filter != r.filter {
+                    details.push(FieldDiff { field: "filtro".into(), left: l.filter.clone(), right: r.filter.clone() });
                 }
                 if l.is_unique != r.is_unique {
                     details.push(FieldDiff { field: "único".into(), left: Some(yesno(l.is_unique)), right: Some(yesno(r.is_unique)) });
@@ -696,6 +721,83 @@ fn strip_sql_comments(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn idx(nombre: &str, cols: &[&str], incl: &[&str], filtro: Option<&str>) -> Index {
+        Index {
+            name: nombre.into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: cols.iter().map(|c| c.to_string()).collect(),
+            is_unique: false,
+            include: incl.iter().map(|c| c.to_string()).collect(),
+            filter: filtro.map(str::to_string),
+        }
+    }
+
+    /// Un indice por (a) INCLUDE (c) y otro por (a) no son el mismo indice:
+    /// ocupan distinto y sirven para consultas distintas.
+    #[test]
+    fn el_include_y_el_filtro_cuentan_como_diferencia() {
+        let izq = Schema { indexes: vec![idx("ix1", &["a"], &["c"], None)], ..Default::default() };
+        let der = Schema { indexes: vec![idx("ix1", &["a"], &[], None)], ..Default::default() };
+        let r = compare_schemas(&izq, &der);
+        let ix = r.objects.iter().find(|o| o.object_type == "Índice").expect("sin indice");
+        assert_eq!(ix.status, DiffStatus::Different, "{:?}", ix);
+        assert!(ix.details.iter().any(|d| d.field == "incluidas"), "{:?}", ix.details);
+
+        let con = Schema { indexes: vec![idx("ix1", &["a"], &[], Some("activo = 1"))], ..Default::default() };
+        let r2 = compare_schemas(&con, &der);
+        let ix2 = r2.objects.iter().find(|o| o.object_type == "Índice").unwrap();
+        assert_eq!(ix2.status, DiffStatus::Different);
+        assert!(ix2.details.iter().any(|d| d.field == "filtro"), "{:?}", ix2.details);
+    }
+
+    /// Comparando un MODELO se callan, porque el disenador no sabe decirlas y
+    /// la diferencia no seria del modelo sino de lo que no sabe expresar.
+    #[test]
+    fn comparando_un_modelo_el_include_no_cuenta() {
+        let izq = Schema { indexes: vec![idx("ix1", &["a"], &[], None)], ..Default::default() };
+        let der = Schema { indexes: vec![idx("ix1", &["a"], &["c"], Some("activo = 1"))], ..Default::default() };
+        let o = CompareOptions { ignore_index_extras: true, ..Default::default() };
+        let r = compare_schemas_opts(&izq, &der, &o);
+        let ix = r.objects.iter().find(|x| x.object_type == "Índice").unwrap();
+        assert_eq!(ix.status, DiffStatus::Equal, "{:?}", ix.details);
+    }
+
+    /// La forma se usa para emparejar los indices que bautizo el motor. Si el
+    /// INCLUDE no entrara en ella, dos indices distintos se emparejarian como
+    /// si fueran el mismo y la diferencia se perderia.
+    #[test]
+    /// Un indice guardado ANTES de que existieran estos campos —en un .ddcmp
+    /// de hace dos versiones, o el que manda el disenador— tiene que seguir
+    /// leyendose. Sin `serde(default)` reventaria al abrirlo.
+    #[test]
+    fn un_indice_sin_los_campos_nuevos_se_sigue_leyendo() {
+        let viejo = r#"{"name":"ix1","table":"dbo.C","columns":["a"],"is_unique":true}"#;
+        let ix: Index = serde_json::from_str(viejo).expect("no se pudo leer el indice antiguo");
+        assert_eq!(ix.columns, vec!["a".to_string()]);
+        assert!(ix.is_unique);
+        assert!(ix.include.is_empty(), "sin INCLUDE es lista vacia, no un fallo");
+        assert_eq!(ix.filter, None, "sin filtro es None, no cadena vacia");
+        assert!(!ix.system_named);
+
+        // Y las opciones de comparacion de un fichero antiguo tampoco traen la
+        // marca nueva: debe quedarse apagada, que es lo que hacia antes.
+        let o: CompareOptions = serde_json::from_str(r#"{"ignore_case":true}"#).unwrap();
+        assert!(!o.ignore_index_extras);
+        assert!(o.ignore_case);
+    }
+
+    #[test]
+    fn la_forma_distingue_el_include_y_el_filtro() {
+        let o = CompareOptions::default();
+        let base = idx("x", &["a"], &[], None);
+        assert_ne!(index_shape(&base, &o), index_shape(&idx("x", &["a"], &["c"], None), &o));
+        assert_ne!(index_shape(&base, &o), index_shape(&idx("x", &["a"], &[], Some("w")), &o));
+        // Y con la opcion del modelo, los tres se ven iguales a proposito.
+        let m = CompareOptions { ignore_index_extras: true, ..Default::default() };
+        assert_eq!(index_shape(&base, &m), index_shape(&idx("x", &["a"], &["c"], Some("w")), &m));
+    }
+
     use super::*;
     use crate::model::{RoutineKind, Schema, Table};
 
@@ -789,7 +891,7 @@ mod tests {
     fn indice_solo_en_izquierda() {
         use crate::model::Index;
         let left = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, include: vec![], filter: None }],
             ..Default::default()
         };
         let r = compare_schemas(&left, &Schema::default());
@@ -894,6 +996,8 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: true,
+            include: vec![],
+            filter: None,
         }
     }
 

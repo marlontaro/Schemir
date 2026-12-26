@@ -397,23 +397,66 @@ fn read_foreign_keys(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Foreig
     Ok(fks)
 }
 
+/// El `WHERE` de un indice parcial, sacado de su DDL.
+///
+/// `PRAGMA index_list` dice SI un indice es parcial, pero no con que
+/// condicion, y esa condicion es parte de que indice es: uno con
+/// `WHERE activo = 1` cubre otras filas. Asi que se busca el WHERE en el texto
+/// del `CREATE INDEX`, con el mismo cuidado que los CHECK: fuera de comillas,
+/// fuera de comentarios y fuera de parentesis, para no confundirlo con el de
+/// una subconsulta en la lista de columnas.
+fn parse_index_filter(ddl: &str) -> Option<String> {
+    let b: Vec<char> = ddl.chars().collect();
+    let mut i = 0usize;
+    let mut hondura = 0i32;
+    while i < b.len() {
+        if let Some(j) = skip_comment(&b, i) {
+            i = j;
+            continue;
+        }
+        match b[i] {
+            '\'' | '"' | '`' | '[' => {
+                i = skip_quoted(&b, i, b[i]);
+                continue;
+            }
+            '(' => hondura += 1,
+            ')' => hondura -= 1,
+            _ => {}
+        }
+        if hondura == 0
+            && (b[i] == 'w' || b[i] == 'W')
+            && i + 5 <= b.len()
+            && b[i..i + 5].iter().collect::<String>().eq_ignore_ascii_case("where")
+            && (i == 0 || !is_word(b[i - 1]))
+            && (i + 5 == b.len() || !is_word(b[i + 5]))
+        {
+            let resto: String = b[i + 5..].iter().collect();
+            let t = resto.trim().trim_end_matches(';').trim();
+            return if t.is_empty() { None } else { Some(t.to_string()) };
+        }
+        i += 1;
+    }
+    None
+}
+
 fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
     let mut out = Vec::new();
     for t in tables {
         let list_sql = format!("PRAGMA index_list(\"{}\")", t.name.replace('"', "\"\""));
         let mut stmt = conn.prepare(&list_sql)?;
         // Columnas: seq, name, unique, origin, partial
-        let idxs: Vec<(String, i64, String)> = stmt
+        let idxs: Vec<(String, i64, String, i64)> = stmt
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>("name")?,
                     r.get::<_, i64>("unique")?,
                     r.get::<_, String>("origin")?,
+                    r.get::<_, i64>("partial")?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
 
-        for (iname, uniq, origin) in idxs {
+        for (iname, uniq, origin, parcial) in idxs {
             if origin == "pk" {
                 continue; // el índice de la PK se compara como clave primaria
             }
@@ -426,12 +469,29 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
                 .into_iter()
                 .flatten()
                 .collect();
+            // El DDL solo se pide si el indice es parcial; para los demas no
+            // hay nada que sacar de el.
+            let filter = if parcial != 0 {
+                conn.query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='index' AND name=?1",
+                    [&iname],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .unwrap_or(None)
+                .as_deref()
+                .and_then(parse_index_filter)
+            } else {
+                None
+            };
             out.push(Index {
                 name: iname,
                 system_named: false,
                 table: format!("main.{}", t.name),
                 columns: cols,
                 is_unique: uniq != 0,
+                // SQLite no tiene INCLUDE.
+                include: Vec::new(),
+                filter,
             });
         }
     }
@@ -567,6 +627,51 @@ pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saca_el_where_de_un_indice_parcial() {
+        assert_eq!(
+            parse_index_filter("CREATE INDEX i ON t (a) WHERE activo = 1"),
+            Some("activo = 1".to_string())
+        );
+        // El punto y coma del final no es parte de la condicion.
+        assert_eq!(
+            parse_index_filter("CREATE INDEX i ON t (a) WHERE b > 0;"),
+            Some("b > 0".to_string())
+        );
+        // Sin WHERE no hay filtro.
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a)"), None);
+        // Un WHERE dentro de una cadena no cuenta.
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a) WHERE x = 'where'"),
+                   Some("x = 'where'".to_string()));
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (nota) -- WHERE no\n"), None);
+        // Ni uno pegado a otra palabra.
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (wherever)"), None);
+    }
+
+    #[test]
+    fn lee_un_indice_parcial_de_una_base_de_verdad() {
+        let dir = std::env::temp_dir().join(format!("schemir_ixp_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("p.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE tarea (id INTEGER PRIMARY KEY, titulo TEXT, hecha INTEGER);
+                 CREATE INDEX ix_pendientes ON tarea (titulo) WHERE hecha = 0;
+                 CREATE INDEX ix_todas ON tarea (hecha);",
+            )
+            .unwrap();
+        }
+        let sch = read_schema(&path.to_string_lossy()).unwrap();
+        let p = sch.indexes.iter().find(|i| i.name == "ix_pendientes").expect("falta el parcial");
+        assert_eq!(p.filter.as_deref(), Some("hecha = 0"), "{:?}", p);
+        assert_eq!(p.columns, vec!["titulo".to_string()]);
+        let t = sch.indexes.iter().find(|i| i.name == "ix_todas").expect("falta el normal");
+        assert_eq!(t.filter, None, "un indice sin WHERE no debe traer filtro");
+        let _ = std::fs::remove_file(&path);
+    }
+
     use super::*;
 
     #[test]

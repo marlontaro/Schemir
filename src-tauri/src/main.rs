@@ -117,7 +117,7 @@ async fn compare_databases(
 /// Por dentro es `compare_databases` con el origen cambiado: en vez de leerlo
 /// de un servidor, lo manda el disenador.
 ///
-/// Las tres salvaguardas de abajo se ponen AQUI y no en la pantalla a
+/// Las cuatro salvaguardas de abajo se ponen AQUI y no en la pantalla a
 /// proposito. Son lo que separa un script util de uno que destroza una base, y
 /// no pueden depender de que nadie se acuerde de marcar una casilla.
 #[tauri::command]
@@ -144,6 +144,13 @@ async fn compare_model(
     // 3. El modelo escribe `1` donde SQL Server guarda `((1))`. Sin esto, cada
     //    columna con valor por defecto saldria como diferencia.
     opts.normalize_defaults = true;
+
+    // 4. Y no mira el INCLUDE ni el WHERE de los indices. El disenador todavia
+    //    no sabe decir ninguna de las dos cosas, asi que sin esto un indice con
+    //    INCLUDE saldria como diferencia y el script lo recrearia SIN el:
+    //    dejaria la base peor de como estaba por algo que el modelo ni siquiera
+    //    opina.
+    opts.ignore_index_extras = true;
 
     let actual = db::read_schema(&target)
         .await

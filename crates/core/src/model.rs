@@ -142,6 +142,25 @@ pub struct Index {
     pub table: String,
     pub columns: Vec<String>,
     pub is_unique: bool,
+    /// Columnas que el índice ARRASTRA sin indexarlas: el `INCLUDE` de SQL
+    /// Server y de PostgreSQL 11+.
+    ///
+    /// Van aparte de `columns` y no mezcladas con ellas porque no son lo
+    /// mismo: por las de `columns` se busca, y las de aquí solo viajan de
+    /// paquete para que una consulta no tenga que ir a la tabla. Un índice por
+    /// `(a, b) INCLUDE (c)` y otro por `(a, b, c)` ocupan distinto, sirven para
+    /// consultas distintas y no son el mismo índice.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// El `WHERE` de un índice filtrado (SQL Server) o parcial (PostgreSQL,
+    /// SQLite). `None` si cubre la tabla entera.
+    ///
+    /// Es parte de QUÉ es el índice, no un adorno: uno con `WHERE activo = 1`
+    /// cubre otras filas que el mismo índice sin filtro, y donde el segundo
+    /// impone unicidad en toda la tabla, el primero solo la impone entre las
+    /// filas que pasan el filtro.
+    #[serde(default)]
+    pub filter: Option<String>,
 }
 
 /// Una restricción CHECK sobre una tabla.

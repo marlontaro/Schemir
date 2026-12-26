@@ -468,6 +468,9 @@ async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
                     table: format!("{schema}.{table}"),
                     columns: Vec::new(),
                     is_unique: non_unique == 0,
+                    // MySQL no tiene ni INCLUDE ni indices parciales.
+                    include: Vec::new(),
+                    filter: None,
                 },
             );
         }

@@ -274,7 +274,15 @@ async fn read_foreign_keys(client: &Client) -> DbResult<Vec<ForeignKey>> {
 
 const INDEX_SQL: &str = "\
 SELECT ns.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name,
-       ix.indisunique AS is_unique, a.attname AS col_name
+       ix.indisunique AS is_unique, a.attname AS col_name,
+       -- `indkey` trae la clave y DETRAS las columnas del INCLUDE, asi que sin
+       -- esto las incluidas se leian como si fueran parte de la clave.
+       -- `indnkeyatts` dice cuantas son de clave, pero no existe antes de la
+       -- 11; se pide por `to_jsonb` para que alli devuelva NULL en vez de
+       -- romper la lectura entera, y se cae a `indnatts`, que en esas
+       -- versiones es lo correcto porque INCLUDE todavia no existia.
+       (k.ord > COALESCE((to_jsonb(ix) ->> 'indnkeyatts')::int, ix.indnatts)) AS is_included,
+       pg_get_expr(ix.indpred, ix.indrelid) AS filter_def
 FROM pg_index ix
 JOIN pg_class i ON i.oid = ix.indexrelid
 JOIN pg_class t ON t.oid = ix.indrelid
@@ -296,10 +304,25 @@ async fn read_indexes(client: &Client) -> DbResult<Vec<Index>> {
         let key = format!("{schema}.{table}.{iname}");
         if !map.contains_key(&key) {
             order.push(key.clone());
-            map.insert(key.clone(), Index { name: iname.clone(), system_named: false, table: format!("{schema}.{table}"), columns: Vec::new(), is_unique: row.get("is_unique") });
+            map.insert(
+                key.clone(),
+                Index {
+                    name: iname.clone(),
+                    system_named: false,
+                    table: format!("{schema}.{table}"),
+                    columns: Vec::new(),
+                    is_unique: row.get("is_unique"),
+                    include: Vec::new(),
+                    filter: row.get("filter_def"),
+                },
+            );
         }
         if let Some(ix) = map.get_mut(&key) {
-            ix.columns.push(row.get("col_name"));
+            if row.get::<_, Option<bool>>("is_included").unwrap_or(false) {
+                ix.include.push(row.get("col_name"));
+            } else {
+                ix.columns.push(row.get("col_name"));
+            }
         }
     }
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())

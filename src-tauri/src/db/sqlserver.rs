@@ -646,6 +646,7 @@ fn parse_foreign_keys(rows: &[Row]) -> Vec<ForeignKey> {
 const INDEX_SQL: &str = "\
 SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name,
        i.is_unique AS is_unique, c.name AS col_name,
+       ic.is_included_column AS is_included, i.filter_definition AS filter_def,
        CAST(COALESCE(kc.is_system_named, 0) AS bit) AS is_system_named
 FROM sys.indexes i
 JOIN sys.tables  t ON t.object_id = i.object_id
@@ -657,7 +658,12 @@ JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
 -- quien lo escribe. Por eso la marca sale de sys.key_constraints.
 LEFT JOIN sys.key_constraints kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id
 WHERE i.is_primary_key = 0 AND i.type > 0 AND i.name IS NOT NULL
-ORDER BY s.name, t.name, i.name, ic.key_ordinal";
+-- El orden importa y antes estaba mal. `key_ordinal` vale 0 en las columnas
+-- INCLUDE, asi que ordenar solo por el las colaba DELANTE de la clave: un
+-- indice por (a, b) INCLUDE (c, d) se leia como si fuese por (c, d, a, b),
+-- que es otro indice. Primero la clave, por su posicion; luego las incluidas,
+-- por el orden en que se declararon.
+ORDER BY s.name, t.name, i.name, ic.is_included_column, ic.key_ordinal, ic.index_column_id";
 
 /// Lee los índices (sin contar el de la clave primaria).
 fn parse_indexes(rows: &[Row]) -> Vec<Index> {
@@ -681,11 +687,18 @@ fn parse_indexes(rows: &[Row]) -> Vec<Index> {
                     table: format!("{s}.{t}"),
                     columns: Vec::new(),
                     is_unique: uniq,
+                    include: Vec::new(),
+                    // Viene NULL en los indices sin filtro.
+                    filter: row.opt_text("filter_def").map(str::to_string),
                 },
             );
         }
         if let Some(ix) = map.get_mut(&key) {
-            ix.columns.push(col.to_string());
+            if row.bool("is_included", false) {
+                ix.include.push(col.to_string());
+            } else {
+                ix.columns.push(col.to_string());
+            }
         }
     }
     order.into_iter().filter_map(|k| map.remove(&k)).collect()
@@ -1062,6 +1075,63 @@ mod odbc {
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// El fallo que esto arregla: `key_ordinal` vale 0 en las columnas
+    /// INCLUDE, asi que ordenar solo por el las colaba DELANTE de la clave y
+    /// un indice por (a, b) INCLUDE (c) se leia como si fuese por (c, a, b).
+    #[test]
+    fn las_incluidas_no_se_mezclan_con_la_clave() {
+        let fila = |col: &str, incluida: bool, orden: i64| {
+            let mut r = Row::new();
+            r.put("schema_name", Value::Text("dbo".into()));
+            r.put("table_name", Value::Text("C".into()));
+            r.put("index_name", Value::Text("ix1".into()));
+            r.put("is_unique", Value::Bool(false));
+            r.put("col_name", Value::Text(col.into()));
+            r.put("is_included", Value::Bool(incluida));
+            r.put("key_ordinal", Value::Int(orden));
+            r.put("filter_def", Value::Null);
+            r
+        };
+        // Tal y como las devuelve la consulta ya ordenada: clave primero.
+        let ixs = parse_indexes(&[
+            fila("a", false, 1),
+            fila("b", false, 2),
+            fila("c", true, 0),
+            fila("d", true, 0),
+        ]);
+        assert_eq!(ixs.len(), 1);
+        assert_eq!(ixs[0].columns, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(ixs[0].include, vec!["c".to_string(), "d".to_string()]);
+        assert_eq!(ixs[0].filter, None);
+    }
+
+    #[test]
+    fn el_filtro_del_indice_llega_cuando_lo_hay() {
+        let mut r = Row::new();
+        r.put("schema_name", Value::Text("dbo".into()));
+        r.put("table_name", Value::Text("C".into()));
+        r.put("index_name", Value::Text("ix1".into()));
+        r.put("is_unique", Value::Bool(true));
+        r.put("col_name", Value::Text("a".into()));
+        r.put("is_included", Value::Bool(false));
+        r.put("filter_def", Value::Text("([activo]=(1))".into()));
+        let ixs = parse_indexes(&[r]);
+        assert_eq!(ixs[0].filter.as_deref(), Some("([activo]=(1))"));
+    }
+
+    /// La consulta tiene que pedir la marca de columna incluida Y ordenar por
+    /// ella antes que por `key_ordinal`. Sin las dos cosas, el parseo de
+    /// arriba recibe las filas mezcladas y no hay forma de recomponerlas.
+    #[test]
+    fn la_consulta_separa_y_ordena_las_incluidas() {
+        assert!(INDEX_SQL.contains("ic.is_included_column AS is_included"), "{INDEX_SQL}");
+        assert!(INDEX_SQL.contains("i.filter_definition AS filter_def"), "{INDEX_SQL}");
+        let orden = INDEX_SQL.rsplit("ORDER BY").next().unwrap();
+        let incl = orden.find("is_included_column").expect("no ordena por incluida");
+        let key = orden.find("key_ordinal").expect("no ordena por key_ordinal");
+        assert!(incl < key, "la incluida debe ordenarse ANTES: {orden}");
+    }
+
     /// Comparar filas de SQL Server se apoya entero en que el SELECT pida los
     /// valores YA en texto. Contra un servidor de verdad no se puede probar
     /// aqui, pero el SQL que se arma si, y es donde esta la decision.
