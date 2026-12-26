@@ -24,6 +24,9 @@ const I18N = {
     "dz.empty": "Añade una tabla para empezar tu modelo.",
     "dz.relations": "Relaciones (claves foráneas)",
     "dz.treeHead": "Modelo",
+    "dz.findPh": "Buscar en el modelo\u2026",
+    "dz.findTitle": "Ctrl+F. Busca por nombre de tabla, de columna, de relaci\u00f3n o de dominio",
+    "dz.findNone": "No hay nada que coincida.",
     "dz.treeResize": "Arrastra para cambiar el ancho; doble clic para el de siempre",
     "dz.mNew": "Nuevo",
     "dz.mNewHint": "Vac\u00eda el lienzo y empieza de cero",
@@ -432,6 +435,9 @@ const I18N = {
     "dz.empty": "Add a table to start your model.",
     "dz.relations": "Relations (foreign keys)",
     "dz.treeHead": "Model",
+    "dz.findPh": "Search the model\u2026",
+    "dz.findTitle": "Ctrl+F. Searches table, column, relationship and domain names",
+    "dz.findNone": "Nothing matches that.",
     "dz.treeResize": "Drag to change the width; double-click for the usual one",
     "dz.mNew": "New",
     "dz.mNewHint": "Empties the canvas and starts from scratch",
@@ -5735,6 +5741,15 @@ function marcarSeleccion() {
 }
 
 /** Una rama del árbol: el título con su cuenta y los hijos debajo. */
+/** Lo que se ha escrito en la caja de buscar, ya normalizado. */
+let dzBusca = "";
+
+/** Sin tildes y en minusculas: quien busca «articulo» tiene que encontrar
+ *  «Articulo», y quien escribe deprisa no pone la tilde. */
+function dzNorm(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 function treeGroup(ul, clave, label, n, hijos, onAdd) {
   const li = document.createElement("li");
   li.className = "dz-tr-group";
@@ -5759,7 +5774,10 @@ function treeGroup(ul, clave, label, n, hijos, onAdd) {
   // Abierta o cerrada se recuerda mientras dure la sesión: rehacer el árbol en
   // cada tecla no debe volver a abrir lo que se acaba de cerrar. La clave es
   // fija y no el título, que cambia al cambiar de idioma.
-  const abierto = dzTreeOpen[clave] !== false;
+  // Buscando, todos abiertos: un grupo cerrado escondería justo lo que se
+  // busca. No se toca lo guardado, para que al vaciar la caja vuelva como
+  // estaba.
+  const abierto = dzBusca ? true : dzTreeOpen[clave] !== false;
   li.classList.toggle("cerrado", !abierto);
   head.addEventListener("click", () => {
     dzTreeOpen[clave] = !abierto;
@@ -5768,12 +5786,27 @@ function treeGroup(ul, clave, label, n, hijos, onAdd) {
   li.append(head, sub);
   ul.appendChild(li);
   hijos(sub);
+  if (dzBusca) {
+    // La cuenta pasa a ser la de lo ENCONTRADO: decir «Tablas 40» y ensenar
+    // dos es decir dos cosas distintas a la vez.
+    cuenta.textContent = sub.children.length;
+    if (!sub.children.length) { li.remove(); return null; }
+  }
+  return li;
 }
 
 const dzTreeOpen = {};
 
 /** Una hoja del árbol: un objeto del modelo. */
-function treeItem(sub, kind, id, texto, onAbrir, onBorrar, color) {
+/** Una fila del arbol. `extra` es texto que NO se ensena pero si se busca: los
+ *  nombres de las columnas de una tabla, por ejemplo, para que buscar `email`
+ *  encuentre la tabla que la tiene aunque no se llame asi.
+ *
+ *  El filtro esta aqui y no en cada grupo a proposito: hay seis grupos y cada
+ *  uno filtrando por su cuenta serian seis sitios donde el filtro puede acabar
+ *  siendo distinto. */
+function treeItem(sub, kind, id, texto, onAbrir, onBorrar, color, extra) {
+  if (dzBusca && !dzNorm(texto + " " + (extra || "")).includes(dzBusca)) return;
   const li = document.createElement("li");
   li.className = "dz-tr-item" + (dzSelEs(kind, id) ? " sel" : "");
   if (color) {
@@ -6114,7 +6147,7 @@ function renderTree() {
         if (dzSelEs("table", tbl.id)) dzSel = null;
         saveDesign();
         renderDesigner();
-      }, tbl.color);
+      }, tbl.color, tbl.columns.map((c) => c.name + " " + (c.logical || "")).join(" "));
     }
   });
 
@@ -6185,7 +6218,7 @@ function renderTree() {
   // dia que marca tres. Que la rama exista ya es el aviso.
   const problemas = validateDesign();
   if (problemas.length) {
-    treeGroup(ul, "issues", t("dz.issues"), problemas.length, (sub) => {
+    const gIssues = treeGroup(ul, "issues", t("dz.issues"), problemas.length, (sub) => {
       for (const p of problemas) {
         // Un clic lleva al objeto que tiene el problema y dos lo abren para
         // arreglarlo: ver el problema y llegar a el son el mismo gesto.
@@ -6196,9 +6229,57 @@ function renderTree() {
       }
     });
     const peor = problemas.some((p) => p.nivel === "error") ? "error" : "aviso";
-    ul.lastElementChild.classList.add("dz-tr-g-" + peor);
+    // Lo que devuelve el grupo y no el ultimo hijo de la lista: buscando, un
+    // grupo sin coincidencias se quita, y el ultimo pasaria a ser otro.
+    if (gIssues) gIssues.classList.add("dz-tr-g-" + peor);
+  }
+
+  if (dzBusca && !ul.children.length) {
+    const nada = document.createElement("li");
+    nada.className = "dz-tr-nada";
+    nada.textContent = t("dz.findNone");
+    ul.appendChild(nada);
   }
 }
+
+// ── Buscar en el modelo ─────────────────────────────────────────────────────
+// Filtra el arbol, que ya es el explorador del modelo. Pulsar un resultado lo
+// selecciona y `dzSelect` lleva el lienzo hasta el, asi que buscar y llegar
+// son el mismo gesto y no hizo falta una lista de resultados aparte.
+(function montarBuscador() {
+  const caja = document.getElementById("dz-find");
+  if (!caja) return;
+  caja.addEventListener("input", () => {
+    dzBusca = dzNorm(caja.value.trim());
+    // Solo el arbol: el lienzo no se filtra. Esconder tablas del lienzo al
+    // escribir dejaria relaciones colgando de cajas que no estan.
+    renderTree();
+  });
+  caja.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    caja.value = "";
+    dzBusca = "";
+    renderTree();
+    caja.blur();
+  });
+})();
+
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return;
+  const d = document.getElementById("designer");
+  if (!d || d.hidden) return;
+  if (document.querySelector(".dz-modal-back")) return;
+  const caja = document.getElementById("dz-find");
+  if (!caja) return;
+  // El panel puede estar escondido: buscar con la caja invisible no serviria
+  // de nada, asi que se ensena antes.
+  const aside = document.querySelector(".dz-tree");
+  if (aside && aside.hidden) dzTogglePanel();
+  e.preventDefault();
+  caja.focus();
+  caja.select();
+});
 
 /** La barra de abajo: qué hay seleccionado, o de qué tamaño es el modelo. */
 function renderStatus() {
@@ -6944,12 +7025,12 @@ const DZ_EJEMPLOS = [
         chk: [{ n: "ck_app_user_email", e: "email LIKE '%@%'" }] },
       { n: "role", x: 520, y: 40, color: "verde",
         logical: { es: "Rol", en: "Role" },
-        note: { es: "Un puesto o una funcion. Los permisos se dan al rol y no a la persona.",
+        note: { es: "Un puesto o una función. Los permisos se dan al rol y no a la persona.",
                 en: "A job or a function. Permissions are granted to the role, not to the person." },
         cols: [
           { n: "id", k: "clave", pk: true },
           { n: "name", k: "texto", a: 60, nn: true, logical: { es: "Nombre", en: "Name" } },
-          { n: "description", k: "texto", a: 200, logical: { es: "Descripcion", en: "Description" } },
+          { n: "description", k: "texto", a: 200, logical: { es: "Descripción", en: "Description" } },
         ],
         ix: [{ u: true, c: ["name"] }] },
       { n: "permission", x: 960, y: 40, color: "naranja",
@@ -6960,13 +7041,13 @@ const DZ_EJEMPLOS = [
           { n: "id", k: "clave", pk: true },
           { n: "code", k: "texto", a: 80, nn: true,
             logical: { es: "Clave", en: "Code" },
-            note: { es: "modulo.accion, en minusculas", en: "module.action, lowercase" } },
-          { n: "description", k: "texto", a: 200, logical: { es: "Descripcion", en: "Description" } },
+            note: { es: "módulo.accion, en minúsculas", en: "module.action, lowercase" } },
+          { n: "description", k: "texto", a: 200, logical: { es: "Descripción", en: "Description" } },
         ],
         ix: [{ u: true, c: ["code"] }] },
       { n: "user_role", x: 280, y: 380,
         logical: { es: "Rol del usuario", en: "User role" },
-        note: { es: "Que roles tiene cada usuario. La clave son las dos columnas juntas, que es lo que impide darle dos veces el mismo rol.",
+        note: { es: "Qué roles tiene cada usuario. La clave son las dos columnas juntas, que es lo que impide darle dos veces el mismo rol.",
                 en: "Which roles each user has. The key is both columns together, which is what stops the same role being granted twice." },
         cols: [
           { n: "user_id", k: "clave", pk: true },
@@ -6978,7 +7059,7 @@ const DZ_EJEMPLOS = [
         ix: [{ c: ["role_id"] }] },
       { n: "role_permission", x: 740, y: 380,
         logical: { es: "Permiso del rol", en: "Role permission" },
-        note: { es: "Que puede hacer cada rol. Mismo reparto que la de al lado.",
+        note: { es: "Qué puede hacer cada rol. Mismo reparto que la de al lado.",
                 en: "What each role can do. Same arrangement as the one beside it." },
         cols: [
           { n: "role_id", k: "clave", pk: true },
@@ -6987,10 +7068,14 @@ const DZ_EJEMPLOS = [
         ix: [{ c: ["permission_id"] }] },
     ],
     rels: [
-      { de: "user_role", a: "app_user", cols: [["user_id", "id"]], v: "tiene", vi: "es de", del: "CASCADE" },
-      { de: "user_role", a: "role", cols: [["role_id", "id"]], v: "se da a", vi: "tiene" },
-      { de: "role_permission", a: "role", cols: [["role_id", "id"]], v: "tiene", vi: "es de", del: "CASCADE" },
-      { de: "role_permission", a: "permission", cols: [["permission_id", "id"]], v: "se da a", vi: "tiene" },
+      { de: "user_role", a: "app_user", cols: [["user_id", "id"]], del: "CASCADE",
+        v: { es: "tiene", en: "has" }, vi: { es: "es de", en: "belongs to" } },
+      { de: "user_role", a: "role", cols: [["role_id", "id"]],
+        v: { es: "se da a", en: "is granted to" }, vi: { es: "tiene", en: "has" } },
+      { de: "role_permission", a: "role", cols: [["role_id", "id"]], del: "CASCADE",
+        v: { es: "tiene", en: "has" }, vi: { es: "es de", en: "belongs to" } },
+      { de: "role_permission", a: "permission", cols: [["permission_id", "id"]],
+        v: { es: "se da a", en: "is granted to" }, vi: { es: "tiene", en: "has" } },
     ],
   },
   {
@@ -7002,21 +7087,21 @@ const DZ_EJEMPLOS = [
         cols: [
           { n: "id", k: "clave", pk: true },
           { n: "tax_id", k: "texto", a: 20, logical: { es: "RUC", en: "Tax id" } },
-          { n: "legal_name", k: "texto", a: 200, nn: true, logical: { es: "Razon social", en: "Legal name" } },
+          { n: "legal_name", k: "texto", a: 200, nn: true, logical: { es: "Razón social", en: "Legal name" } },
           { n: "created_at", k: "fecha", def: "@ahora", logical: { es: "Fecha de alta", en: "Created at" } },
         ],
         ix: [{ u: true, c: ["tax_id"] }] },
       // `sales_order` y no `order`: ORDER es reservada en los cuatro motores.
       { n: "sales_order", x: 460, y: 40, color: "verde",
         logical: { es: "Pedido de venta", en: "Sales order" },
-        note: { es: "Una venta cerrada. Una fila por pedido; lo que se vendio va en las lineas.",
+        note: { es: "Una venta cerrada. Una fila por pedido; lo que se vendió va en las líneas.",
                 en: "One closed sale. One row per order; what was sold goes in the lines." },
         cols: [
           { n: "id", k: "clave", pk: true },
           { n: "customer_id", k: "clave", nn: true },
           { n: "ordered_at", k: "fecha", def: "@ahora",
             logical: { es: "Fecha", en: "Ordered at" },
-            note: { es: "Cuando se cerro, no cuando se grabo", en: "When it was closed, not when it was saved" } },
+            note: { es: "Cuando se cerró, no cuando se grabó", en: "When it was closed, not when it was saved" } },
           { n: "status", k: "texto", a: 1, def: "'O'",
             logical: { es: "Estado", en: "Status" },
             note: { es: "O abierto, C cerrado, X anulado", en: "O open, C closed, X voided" } },
@@ -7024,14 +7109,14 @@ const DZ_EJEMPLOS = [
         ix: [{ c: ["customer_id"] }],
         chk: [{ n: "ck_sales_order_status", e: "status IN ('O','C','X')" }] },
       { n: "order_line", x: 460, y: 400,
-        logical: { es: "Linea del pedido", en: "Order line" },
-        note: { es: "Lo que lleva un pedido. La clave lleva dentro la del pedido: una linea no existe sin su pedido.",
+        logical: { es: "Línea del pedido", en: "Order line" },
+        note: { es: "Lo que lleva un pedido. La clave lleva dentro la del pedido: una línea no existe sin su pedido.",
                 en: "What an order carries. Its key carries the order's inside it: a line does not exist without its order." },
         cols: [
           { n: "order_id", k: "clave", pk: true },
-          { n: "line_id", k: "clave", pk: true, logical: { es: "Linea", en: "Line" } },
+          { n: "line_id", k: "clave", pk: true, logical: { es: "Línea", en: "Line" } },
           { n: "line_no", k: "entero", nn: true,
-            logical: { es: "Numero de linea", en: "Line number" },
+            logical: { es: "Número de línea", en: "Line number" },
             note: { es: "El orden en que se lee el pedido. Ordena, no identifica: identificar es cosa de line_id.",
                     en: "The order the lines are read in. It sorts, it does not identify: identifying is line_id's job." } },
           { n: "product_id", k: "clave", nn: true },
@@ -7047,7 +7132,7 @@ const DZ_EJEMPLOS = [
         note: { es: "Lo que se vende.", en: "What gets sold." },
         cols: [
           { n: "id", k: "clave", pk: true },
-          { n: "sku", k: "texto", a: 40, nn: true, logical: { es: "Codigo", en: "SKU" } },
+          { n: "sku", k: "texto", a: 40, nn: true, logical: { es: "Código", en: "SKU" } },
           { n: "name", k: "texto", a: 200, nn: true, logical: { es: "Nombre", en: "Name" } },
           { n: "list_price", k: "dinero", a: 18, b: 2, def: "0", logical: { es: "Precio de lista", en: "List price" } },
         ],
@@ -7055,9 +7140,12 @@ const DZ_EJEMPLOS = [
         chk: [{ n: "ck_product_price", e: "list_price >= 0" }] },
     ],
     rels: [
-      { de: "sales_order", a: "customer", cols: [["customer_id", "id"]], v: "es de", vi: "hace" },
-      { de: "order_line", a: "sales_order", cols: [["order_id", "id"]], v: "es de", vi: "lleva", del: "CASCADE" },
-      { de: "order_line", a: "product", cols: [["product_id", "id"]], v: "vende", vi: "se vende en" },
+      { de: "sales_order", a: "customer", cols: [["customer_id", "id"]],
+        v: { es: "es de", en: "is placed by" }, vi: { es: "hace", en: "places" } },
+      { de: "order_line", a: "sales_order", cols: [["order_id", "id"]], del: "CASCADE",
+        v: { es: "es de", en: "belongs to" }, vi: { es: "lleva", en: "contains" } },
+      { de: "order_line", a: "product", cols: [["product_id", "id"]],
+        v: { es: "vende", en: "sells" }, vi: { es: "se vende en", en: "is sold in" } },
     ],
   },
   {
@@ -7073,12 +7161,12 @@ const DZ_EJEMPLOS = [
         ],
         ix: [{ u: true, c: ["email"] }] },
       { n: "article", x: 460, y: 40, color: "verde",
-        logical: { es: "Articulo", en: "Article" },
+        logical: { es: "Artículo", en: "Article" },
         note: { es: "Un texto publicado o por publicar.", en: "A text published or waiting to be." },
         cols: [
           { n: "id", k: "clave", pk: true },
           { n: "author_id", k: "clave", nn: true },
-          { n: "title", k: "texto", a: 200, nn: true, logical: { es: "Titulo", en: "Title" } },
+          { n: "title", k: "texto", a: 200, nn: true, logical: { es: "Título", en: "Title" } },
           { n: "body", k: "texto", a: 4000, logical: { es: "Cuerpo", en: "Body" } },
           { n: "is_published", k: "bool", def: "@no", logical: { es: "Publicado", en: "Published" } },
           { n: "published_at", k: "fecha", def: "@ahora", logical: { es: "Fecha", en: "Published at" } },
@@ -7086,15 +7174,15 @@ const DZ_EJEMPLOS = [
         ix: [{ c: ["author_id", "published_at"] }] },
       { n: "tag", x: 920, y: 40, color: "naranja",
         logical: { es: "Etiqueta", en: "Tag" },
-        note: { es: "Como se clasifica un articulo.", en: "How an article gets classified." },
+        note: { es: "Cómo se clasifica un artículo.", en: "How an article gets classified." },
         cols: [
           { n: "id", k: "clave", pk: true },
           { n: "name", k: "texto", a: 60, nn: true, logical: { es: "Nombre", en: "Name" } },
         ],
         ix: [{ u: true, c: ["name"] }] },
       { n: "article_tag", x: 680, y: 380,
-        logical: { es: "Etiqueta del articulo", en: "Article tag" },
-        note: { es: "Que etiquetas lleva cada articulo. Las dos columnas son la clave.",
+        logical: { es: "Etiqueta del artículo", en: "Article tag" },
+        note: { es: "Qué etiquetas lleva cada artículo. Las dos columnas son la clave.",
                 en: "Which tags each article carries. Both columns are the key." },
         cols: [
           { n: "article_id", k: "clave", pk: true },
@@ -7103,9 +7191,12 @@ const DZ_EJEMPLOS = [
         ix: [{ c: ["tag_id"] }] },
     ],
     rels: [
-      { de: "article", a: "author", cols: [["author_id", "id"]], v: "lo escribe", vi: "escribe" },
-      { de: "article_tag", a: "article", cols: [["article_id", "id"]], v: "es de", vi: "lleva", del: "CASCADE" },
-      { de: "article_tag", a: "tag", cols: [["tag_id", "id"]], v: "usa", vi: "clasifica" },
+      { de: "article", a: "author", cols: [["author_id", "id"]],
+        v: { es: "lo escribe", en: "is written by" }, vi: { es: "escribe", en: "writes" } },
+      { de: "article_tag", a: "article", cols: [["article_id", "id"]], del: "CASCADE",
+        v: { es: "es de", en: "belongs to" }, vi: { es: "lleva", en: "carries" } },
+      { de: "article_tag", a: "tag", cols: [["tag_id", "id"]],
+        v: { es: "usa", en: "uses" }, vi: { es: "clasifica", en: "classifies" } },
     ],
   },
 ];
@@ -7173,7 +7264,10 @@ function ejConstruir(ej) {
       id: "r" + d.seq++, name: "",
       fromTable: porNombre.get(r.de), toTable: porNombre.get(r.a),
       cols: r.cols.map((p) => ({ from: p[0], to: p[1] })),
-      onDelete: r.del || "", onUpdate: "", verb: r.v || "", verbInv: r.vi || "",
+      // La frase pasa por `ejTexto` como el resto del texto: si las tablas se
+      // llaman «Author» y «Article», la linea entre ellas no puede leerse «lo
+      // escribe».
+      onDelete: r.del || "", onUpdate: "", verb: ejTexto(r.v), verbInv: ejTexto(r.vi),
     });
   }
   return migrateDesign(d);

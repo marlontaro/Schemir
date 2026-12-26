@@ -160,6 +160,27 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Buscar en el modelo (Ctrl+F).** Una caja encima del arbol que lo filtra: tablas,
+  columnas, relaciones, dominios, areas y problemas. Pulsar un resultado lo selecciona, y
+  de llevar el lienzo hasta el ya se encargaba `dzSelect`, asi que **buscar y llegar son
+  el mismo gesto** y no hizo falta una lista de resultados aparte.
+    - **El filtro vive en `treeItem`**, no en cada grupo. Hay seis grupos, y cada uno
+      filtrando por su cuenta serian seis sitios donde el filtro puede acabar siendo
+      distinto.
+    - Una tabla se encuentra **por el nombre de sus columnas** aunque ella no se llame asi:
+      buscar `email` lleva a la tabla que la tiene.
+    - **Sin tildes y sin mayusculas**: quien busca «articulo» encuentra «Articulo», porque
+      quien escribe deprisa no pone la tilde.
+    - Mientras se busca **todos los grupos salen abiertos** —uno cerrado esconderia justo
+      lo que se busca— sin tocar lo que estaba guardado, y la cuenta de cada grupo pasa a
+      ser la de lo encontrado: decir «Tablas 40» y ensenar dos es decir dos cosas a la vez.
+    - El lienzo NO se filtra: esconder tablas al escribir dejaria relaciones colgando de
+      cajas que no estan.
+- **Los ejemplos, bien escritos y bien traducidos.** El texto en espanol iba sin tildes
+  («Articulo», «Codigo», «Numero de linea») al reves que el resto del programa, y la frase
+  de la relacion no se traducia: en un modelo cargado en ingles las tablas se llamaban
+  «Author» y «Article» pero la linea entre ellas se leia «lo escribe». Ahora la frase pasa
+  por `ejTexto` como el resto del texto.
 - **Que una base enorme no tumbe el programa.** Dos arreglos en la capa de datos, de los
   que salieron al mirar que pasaria con una tabla de millones de filas.
     - **El tope de filas sube al nucleo** (`DATA_ROW_CAP`). Vivia en el lector de SQLite,
