@@ -562,8 +562,21 @@ body.dz-full .designer-bar {
 }
 body.dz-map-drag .dz-map { cursor: grabbing; }
 /* Arrastrando el lienzo con el boton de en medio o con espacio. */
-body.dz-pan .designer-canvas, body.dz-pan .dz-table { cursor: grabbing !important; }
+/* La mano. El lienzo se arrastra, asi que lo dice el cursor sin que nadie
+   tenga que descubrirlo probando. Encima de una tarjeta no: alli se mueve la
+   tabla, y la cabecera es de donde se coge. */
+.designer-canvas { cursor: grab; }
+.designer-canvas .dz-table { cursor: default; }
+.designer-canvas .dz-head { cursor: move; }
+body.dz-pan .designer-canvas, body.dz-pan .dz-table, body.dz-pan .dz-head { cursor: grabbing !important; }
 body.dz-pan-ready .designer-canvas { cursor: grab; }
+/* Mientras se mueve, el recuadro del mapa se enciende. */
+.dz-map.moviendo { border-color: var(--accent); }
+.dz-map.moviendo .dz-map-view {
+  border-width: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  box-shadow: 0 0 0 1px var(--surface-3);
+}
 
 /* Pantalla completa: fuera la cabecera, los menús, la barra y el árbol. Queda
    el lienzo, sus mandos y la barra de estado, que es la que dice el zoom y las

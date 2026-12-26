@@ -348,7 +348,7 @@ const I18N = {
     "dz.cRed": "rojo",
     "dz.cViolet": "violeta",
     "dz.cGray": "gris",
-    "dz.toolSelect": "Seleccionar",
+    "dz.toolSelect": "Seleccionar \u00b7 arrastra el lienzo para moverte, May\u00fas para un marco",
     "dz.toolTable": "Tabla nueva · pulsa en el lienzo",
     "dz.toolIdent": "Relación identificadora · la clave entra en la primaria de la hija",
     "dz.toolNoIdent": "Relación no identificadora · la clave queda fuera de la primaria",
@@ -922,7 +922,7 @@ const I18N = {
     "dz.cRed": "red",
     "dz.cViolet": "violet",
     "dz.cGray": "grey",
-    "dz.toolSelect": "Select",
+    "dz.toolSelect": "Select \u00b7 drag the canvas to move around, Shift for a marquee",
     "dz.toolTable": "New table · click on the canvas",
     "dz.toolIdent": "Identifying relationship · the key joins the child’s primary key",
     "dz.toolNoIdent": "Non-identifying relationship · the key stays out of the primary key",
@@ -2975,14 +2975,21 @@ function dzArrastraLienzo(e) {
   const sx = canvas.scrollLeft;
   const sy = canvas.scrollTop;
   document.body.classList.add("dz-pan");
+  // El mapa se enciende mientras se mueve: es ahi donde se ve HACIA DONDE vas,
+  // y si no se nota que el recuadro corre, no sirve de nada tenerlo.
+  document.getElementById("dz-map")?.classList.add("moviendo");
   const mueve = (ev) => {
     canvas.scrollLeft = sx - (ev.clientX - x0);
     canvas.scrollTop = sy - (ev.clientY - y0);
+    // El recuadro, aqui mismo y no esperando al evento `scroll`: asi va en el
+    // mismo fotograma que la mano, en vez de un paso por detras.
+    dzMapaVista();
   };
   const suelta = () => {
     document.removeEventListener("mousemove", mueve);
     document.removeEventListener("mouseup", suelta);
     document.body.classList.remove("dz-pan");
+    document.getElementById("dz-map")?.classList.remove("moviendo");
   };
   document.addEventListener("mousemove", mueve);
   document.addEventListener("mouseup", suelta);
@@ -9188,7 +9195,15 @@ document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
   // una tabla: si solo valiera en el hueco, en un modelo apretado no hay hueco.
   if (e.button === 1 || (dzEspacio && e.button === 0)) { dzArrastraLienzo(e); return; }
   if (e.target.closest(".dz-table")) return;
-  if (dzTool === "select" && e.button === 0) { dzEmpiezaBanda(e); return; }
+  if (dzTool === "select" && e.button === 0) {
+    // El izquierdo a secas MUEVE el lienzo, que es lo que se hace casi siempre
+    // en un modelo que no cabe en la pantalla. El marco de seleccion pasa a
+    // Mayus: se usa mucho menos, y el que lo necesita lo busca; el que quiere
+    // moverse no busca nada, arrastra.
+    if (e.shiftKey) { dzEmpiezaBanda(e); return; }
+    dzArrastraLienzo(e);
+    return;
+  }
   if (dzTool !== "table") return;
   const p = dzPunto(e);
   const nueva = {
