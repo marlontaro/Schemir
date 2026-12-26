@@ -7,7 +7,8 @@ use schemir_core::{
     compare_schemas_opts, compare_table_data, data_types, default_schema, default_version,
     engine_versions, generate_sync_script_opts, generate_sync_units_opts, identity_suffix,
     identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
-    supports_schemas, uuid_default, uuid_types,
+    supports_index_desc, supports_index_filter, supports_index_include, supports_schemas,
+    uuid_default, uuid_types,
     to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
     DataType, Dialect, DiagramModel, Schema, ScriptUnit, Version,
 };
@@ -52,6 +53,12 @@ struct DialectInfo {
     /// expresión que lo genera (vacía si el motor no trae ninguna).
     uuid_types: Vec<String>,
     uuid_default: String,
+    /// Qué partes de un índice sabe decir este motor. El diseñador solo ofrece
+    /// las que valgan aquí: ofrecer un INCLUDE donde no existe sería dejarte
+    /// escribir algo que luego no se puede generar.
+    index_include: bool,
+    index_filter: bool,
+    index_desc: bool,
 }
 
 /// El catálogo de un motor. No toca ninguna base de datos: es conocimiento que
@@ -71,6 +78,9 @@ fn dialect_info(dialect: Dialect) -> DialectInfo {
         identity_sole_pk: identity_requires_sole_pk(dialect),
         uuid_types: uuid_types(dialect).into_iter().map(String::from).collect(),
         uuid_default: uuid_default(dialect).unwrap_or("").to_string(),
+        index_include: supports_index_include(dialect),
+        index_filter: supports_index_filter(dialect),
+        index_desc: supports_index_desc(dialect),
     }
 }
 
@@ -117,7 +127,7 @@ async fn compare_databases(
 /// Por dentro es `compare_databases` con el origen cambiado: en vez de leerlo
 /// de un servidor, lo manda el disenador.
 ///
-/// Las cuatro salvaguardas de abajo se ponen AQUI y no en la pantalla a
+/// Las tres salvaguardas de abajo se ponen AQUI y no en la pantalla a
 /// proposito. Son lo que separa un script util de uno que destroza una base, y
 /// no pueden depender de que nadie se acuerde de marcar una casilla.
 #[tauri::command]
@@ -145,12 +155,6 @@ async fn compare_model(
     //    columna con valor por defecto saldria como diferencia.
     opts.normalize_defaults = true;
 
-    // 4. Y no mira el INCLUDE ni el WHERE de los indices. El disenador todavia
-    //    no sabe decir ninguna de las dos cosas, asi que sin esto un indice con
-    //    INCLUDE saldria como diferencia y el script lo recrearia SIN el:
-    //    dejaria la base peor de como estaba por algo que el modelo ni siquiera
-    //    opina.
-    opts.ignore_index_extras = true;
 
     let actual = db::read_schema(&target)
         .await

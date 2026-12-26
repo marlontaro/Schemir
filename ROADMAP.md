@@ -160,6 +160,25 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **El disenador ya sabe decir `INCLUDE`, `WHERE` y `DESC`**, y con eso se ha quitado la
+  salvaguarda que los callaba al comparar un modelo. Era deuda recien contraida: el nucleo
+  sabia leerlos pero el modelo no sabia expresarlos, asi que habia que taparlos.
+    - **Que parte ofrece el editor lo decide el CATALOGO, no la pantalla.** `DialectInfo`
+      trae `index_include`, `index_filter` e `index_desc`, y el editor solo pinta lo que
+      valga en el motor de ahora. Ofrecer un `INCLUDE` donde no existe seria dejarte
+      escribir algo que luego no se puede generar.
+    - El sentido va como **palabra** (`ASC`/`DESC`) y no como flecha, porque en ese mismo
+      cuadro las columnas de la tabla ya usan ↑ y ↓ para cambiarse de sitio: la misma
+      flecha en el indice se habria leido como «mover esta columna», que ademas suena a
+      algo que podria existir.
+    - En el modelo, `ix.desc` es paralela a `ix.cols` igual que en el nucleo, y se maneja
+      solo con `ixDesc` / `ixSetDesc`. Al quitar una columna se quita tambien su sentido:
+      sin eso la lista quedaba corrida y la siguiente columna heredaba un sentido ajeno.
+    - La salvaguarda **ya no se fuerza**, pero la opcion sigue existiendo y ahora se puede
+      marcar a mano en las opciones de comparacion. Es para un modelo de antes de esto, que
+      no lleva esos datos: sin ella el script recrearia el indice sin ellos. Es el mismo
+      tipo de opcion granular que trae SSDT.
+
 - **Y el orden por columna (`DESC`)**, que era lo ultimo que faltaba del indice. Un indice
   por `(a DESC)` se leia como `(a)`: recorre al reves, sirve para otras consultas y el
   script creaba el que no era.

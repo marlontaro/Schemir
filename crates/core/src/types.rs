@@ -345,6 +345,31 @@ pub fn supports_schemas(d: Dialect) -> bool {
     matches!(d, Dialect::SqlServer | Dialect::Postgres)
 }
 
+/// ¿El motor sabe arrastrar columnas en un índice sin indexarlas (`INCLUDE`)?
+///
+/// SQL Server desde siempre y PostgreSQL desde la 11. En MySQL y SQLite no
+/// existe, y escribirlas como columnas de la clave daría OTRO índice, así que
+/// el diseñador ni las ofrece.
+pub fn supports_index_include(d: Dialect) -> bool {
+    matches!(d, Dialect::SqlServer | Dialect::Postgres)
+}
+
+/// ¿El motor admite índices con `WHERE` (filtrados o parciales)?
+///
+/// Los tres menos MySQL, que no tiene nada equivalente.
+pub fn supports_index_filter(d: Dialect) -> bool {
+    !matches!(d, Dialect::MySql)
+}
+
+/// ¿El motor admite ordenar una columna del índice al revés (`DESC`)?
+///
+/// Los cuatro aceptan la sintaxis. En MySQL antes de la 8.0 se admite pero se
+/// IGNORA, así que allí el índice se crea ascendente: es cosa de la versión,
+/// no del motor, y por eso aquí dice que sí.
+pub fn supports_index_desc(_d: Dialect) -> bool {
+    true
+}
+
 /// El esquema al que van las tablas si no se dice otra cosa.
 pub fn default_schema(d: Dialect) -> &'static str {
     match d {

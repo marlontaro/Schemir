@@ -111,6 +111,15 @@ const I18N = {
     "dz.saveModelHint": "Escribe el modelo en un .xml",
     "dz.exportSqlHint": "El script que crea el modelo entero",
     "dz.exportPrismaHint": "El schema.prisma equivalente",
+    "dz.ixAsc": "Ascendente — pulsa para que baje",
+    "dz.ixDesc": "Descendente — pulsa para que suba",
+    "dz.ixInclude": "Arrastra",
+    "dz.ixIncludeHint": "Columnas que el índice lleva de paquete sin indexarlas (INCLUDE)",
+    "dz.ixWhere": "Solo si",
+    "dz.ixWhereHint": "Condición del índice: solo cubre las filas que la cumplen",
+    "dz.ixWherePh": "activo = 1",
+    "opt.ixExtras": "Índices: no mirar INCLUDE, WHERE ni DESC",
+    "opt.ixExtrasHelp": "Compara los índices solo por sus columnas y si son únicos. Útil con un modelo antiguo que todavía no tiene esos datos: sin esto, el script recrearía el índice sin ellos.",
     "dz.exportSvg": "Exportar diagrama (SVG)",
     "dz.exportSvgHint": "La imagen de lo que ves, para un documento",
     "dz.svgSave": "Guardar el diagrama",
@@ -576,6 +585,15 @@ const I18N = {
     "dz.saveModelHint": "Writes the model to an .xml",
     "dz.exportSqlHint": "The script that creates the whole model",
     "dz.exportPrismaHint": "The matching schema.prisma",
+    "dz.ixAsc": "Ascending — click to make it descend",
+    "dz.ixDesc": "Descending — click to make it ascend",
+    "dz.ixInclude": "Carries",
+    "dz.ixIncludeHint": "Columns the index carries along without indexing them (INCLUDE)",
+    "dz.ixWhere": "Only if",
+    "dz.ixWhereHint": "The index condition: it only covers the rows that meet it",
+    "dz.ixWherePh": "active = 1",
+    "opt.ixExtras": "Indexes: ignore INCLUDE, WHERE and DESC",
+    "opt.ixExtrasHelp": "Compares indexes by their columns and uniqueness only. Useful with an older model that does not carry that detail yet: without this, the script would recreate the index without it.",
     "dz.exportSvg": "Export diagram (SVG)",
     "dz.exportSvgHint": "A picture of what you see, for a document",
     "dz.svgSave": "Save the diagram",
@@ -1087,6 +1105,9 @@ let searchText = "";
 const DEFAULT_OPTIONS = {
   ignore_case: true, ignore_whitespace: true, ignore_comments: false, ignore_column_default: false,
   block_on_data_loss: true,
+  // Apagada: el disenador ya sabe decir las tres cosas, asi que lo normal es
+  // mirarlas. Se enciende a mano para un modelo de antes de que supiera.
+  ignore_index_extras: false,
   tables: true, views: true, procedures: true, functions: true, indexes: true, foreign_keys: true, checks: true, primary_keys: true, triggers: true,
 };
 let compareOptions = (() => {
@@ -2886,6 +2907,28 @@ function tblIndexes(tbl) {
   return tbl.indexes;
 }
 
+/** El sentido de la columna `i` del indice: `true` si va al reves.
+ *
+ *  `ix.desc` es una lista paralela a `ix.cols` y puede ser mas corta o no
+ *  estar: lo que falte es ascendente. Igual que en el nucleo, no se miran las
+ *  dos listas por separado nunca, para que no puedan descuadrarse. */
+function ixDesc(ix, i) {
+  return Array.isArray(ix.desc) && !!ix.desc[i];
+}
+
+/** Pone el sentido de la columna `i`, rellenando lo que falte. */
+function ixSetDesc(ix, i, valor) {
+  if (!Array.isArray(ix.desc)) ix.desc = [];
+  while (ix.desc.length < ix.cols.length) ix.desc.push(false);
+  ix.desc[i] = !!valor;
+}
+
+/** Las columnas que el indice arrastra sin indexar. Siempre una lista. */
+function ixInclude(ix) {
+  if (!Array.isArray(ix.include)) ix.include = [];
+  return ix.include;
+}
+
 /** El nombre del indice: el suyo, o uno derivado de la tabla y sus columnas.
  *
  *  Como el de la relacion: se puede escribir, pero no hay que escribirlo. Un
@@ -3042,6 +3085,24 @@ function buildIndexRows(tbl, pintar) {
       for (const c of tbl.columns) sel.appendChild(new Option(colDisplay(c), c.name));
       sel.value = nombre;
       sel.addEventListener("change", () => { ix.cols[i] = sel.value; saveDesign(); pintar(); });
+
+      // El sentido, pegado a su columna. Pone la PALABRA y no una flecha
+      // porque en este mismo cuadro las columnas de la tabla ya usan ↑ y ↓
+      // para cambiarse de sitio, y la misma flecha aqui se leeria como
+      // «mover esta columna», que ademas suena a algo que podria existir.
+      // ASC y DESC son justo lo que se va a generar.
+      const ord = document.createElement("button");
+      ord.type = "button";
+      ord.className = "dz-ix-ord" + (ixDesc(ix, i) ? " baja" : "");
+      ord.textContent = ixDesc(ix, i) ? "DESC" : "ASC";
+      ord.title = t(ixDesc(ix, i) ? "dz.ixDesc" : "dz.ixAsc");
+      ord.hidden = !dz?.index_desc;
+      ord.addEventListener("click", () => {
+        ixSetDesc(ix, i, !ixDesc(ix, i));
+        saveDesign();
+        pintar();
+      });
+
       const x = document.createElement("button");
       x.type = "button";
       x.className = "dz-icon-btn";
@@ -3049,13 +3110,17 @@ function buildIndexRows(tbl, pintar) {
       x.title = t("dz.ixDelCol");
       x.addEventListener("click", () => {
         ix.cols.splice(i, 1);
+        // El sentido va con la columna: si no se quitara aqui, la lista
+        // quedaria corrida y la siguiente columna heredaria un sentido que no
+        // era suyo.
+        if (Array.isArray(ix.desc)) ix.desc.splice(i, 1);
         if (!ix.cols.length) tbl.indexes = tbl.indexes.filter((y) => y !== ix);
         saveDesign();
         pintar();
       });
       const par = document.createElement("span");
       par.className = "dz-ix-par";
-      par.append(sel, x);
+      par.append(sel, ord, x);
       cols.appendChild(par);
     });
 
@@ -3070,6 +3135,7 @@ function buildIndexRows(tbl, pintar) {
       const libre = tbl.columns.find((c) => !ix.cols.includes(c.name));
       if (!libre) return;
       ix.cols.push(libre.name);
+      if (Array.isArray(ix.desc)) ix.desc.push(false);
       saveDesign();
       pintar();
     });
@@ -3088,6 +3154,77 @@ function buildIndexRows(tbl, pintar) {
 
     fila.append(nom, uni, cols, del);
     caja.appendChild(fila);
+
+    // Las incluidas y el filtro van en su propia linea y solo si el motor de
+    // ahora los tiene. Ofrecerlos donde no existen seria dejarte escribir algo
+    // que luego no se puede generar.
+    if (dz?.index_include || dz?.index_filter) {
+      const extra = document.createElement("div");
+      extra.className = "dz-ix-extra";
+
+      if (dz?.index_include) {
+        const et = document.createElement("span");
+        et.className = "dz-ix-et";
+        et.textContent = t("dz.ixInclude");
+        et.title = t("dz.ixIncludeHint");
+        extra.append(et);
+        ixInclude(ix).forEach((nombre, i) => {
+          const sel = document.createElement("select");
+          sel.className = "dz-ix-sel";
+          // Solo las que no esten ya en la clave: una columna no puede estar
+          // en los dos sitios, y el motor lo rechaza.
+          for (const c of tbl.columns) {
+            if (!ix.cols.includes(c.name) || c.name === nombre) sel.appendChild(new Option(colDisplay(c), c.name));
+          }
+          sel.value = nombre;
+          sel.addEventListener("change", () => { ix.include[i] = sel.value; saveDesign(); pintar(); });
+          const x = document.createElement("button");
+          x.type = "button";
+          x.className = "dz-icon-btn";
+          x.textContent = "\u2715";
+          x.title = t("dz.ixDelCol");
+          x.addEventListener("click", () => { ix.include.splice(i, 1); saveDesign(); pintar(); });
+          const par = document.createElement("span");
+          par.className = "dz-ix-par";
+          par.append(sel, x);
+          extra.appendChild(par);
+        });
+        const mas2 = document.createElement("button");
+        mas2.type = "button";
+        mas2.className = "dz-icon-btn dz-ix-mas";
+        mas2.textContent = "+";
+        mas2.title = t("dz.ixInclude");
+        mas2.addEventListener("click", () => {
+          const libre = tbl.columns.find((c) => !ix.cols.includes(c.name) && !ixInclude(ix).includes(c.name));
+          if (!libre) return;
+          ixInclude(ix).push(libre.name);
+          saveDesign();
+          pintar();
+        });
+        extra.appendChild(mas2);
+      }
+
+      if (dz?.index_filter) {
+        const et2 = document.createElement("span");
+        et2.className = "dz-ix-et";
+        et2.textContent = t("dz.ixWhere");
+        et2.title = t("dz.ixWhereHint");
+        const f = document.createElement("input");
+        f.type = "text";
+        f.className = "dz-ix-filtro";
+        f.value = ix.filter || "";
+        f.placeholder = t("dz.ixWherePh");
+        f.addEventListener("input", () => {
+          const v = f.value.trim();
+          // Vacio es «sin filtro», no un filtro vacio: si se guardara la
+          // cadena, el indice saldria con un WHERE que no dice nada.
+          if (v) ix.filter = v; else delete ix.filter;
+          saveDesign();
+        });
+        extra.append(et2, f);
+      }
+      caja.appendChild(extra);
+    }
   }
   return caja;
 }
@@ -6986,7 +7123,18 @@ function designToSql(dialect) {
   if (indices.length) {
     out += "\n";
     for (const { tbl, ix } of indices) {
-      out += `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${q(dzIxName(tbl, ix))} ON ${qt(tbl)} (${ix.cols.map(q).join(", ")});\n`;
+      // Cada columna con su sentido, y las incluidas y el filtro solo donde
+      // el motor los tiene. En los demas se callan: escribir una incluida
+      // como columna de la clave daria OTRO indice.
+      const clave = ix.cols
+        .map((c, i) => (dz?.index_desc && ixDesc(ix, i) ? `${q(c)} DESC` : q(c)))
+        .join(", ");
+      const incl =
+        dz?.index_include && ixInclude(ix).length
+          ? ` INCLUDE (${ixInclude(ix).map(q).join(", ")})`
+          : "";
+      const filtro = dz?.index_filter && ix.filter ? ` WHERE ${ix.filter}` : "";
+      out += `CREATE ${ix.unique ? "UNIQUE " : ""}INDEX ${q(dzIxName(tbl, ix))} ON ${qt(tbl)} (${clave})${incl}${filtro};\n`;
     }
   }
 
@@ -8319,6 +8467,13 @@ function modeloAEsquema(cfg) {
       table: califica(t),
       columns: [...(ix.cols || [])],
       is_unique: !!ix.unique,
+      // Solo lo que este motor sabe decir. Mandar un INCLUDE donde no existe
+      // haria que el comparador viese una diferencia que no se puede generar.
+      include: dz?.index_include ? [...ixInclude(ix)] : [],
+      filter: dz?.index_filter && ix.filter ? ix.filter : null,
+      // Tan larga como las columnas, para que no se pueda descuadrar al otro
+      // lado. El nucleo lo toleraria, pero aqui es gratis mandarlo cuadrado.
+      descending: dz?.index_desc ? ix.cols.map((_, i) => ixDesc(ix, i)) : [],
     }))
   );
   const checks = dzVisible().flatMap((t) =>

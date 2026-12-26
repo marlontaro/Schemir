@@ -791,6 +791,31 @@ body.dz-tree-resizing { user-select: none; cursor: col-resize; }
 .dz-ix-sel { width: auto !important; min-width: 90px; padding: 4px 6px !important; font-size: 12px !important; }
 .dz-ix-del { margin-left: auto; }
 
+/* El sentido de la columna: una flecha pegada a su desplegable. Es un boton y
+   no una casilla porque en un indice de cuatro columnas lo que hace falta es
+   ver de un vistazo cual es la que baja, no leer cuatro etiquetas. */
+.dz-ix-ord {
+  flex: 0 0 auto; height: 20px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface); color: var(--muted);
+  font-size: 10px; letter-spacing: .3px; line-height: 1; cursor: pointer;
+}
+.dz-ix-ord:hover { border-color: var(--accent); color: var(--accent); }
+/* La que baja se marca: es la excepcion, y la excepcion es la que hay que ver. */
+.dz-ix-ord.baja { color: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+/* Las incluidas y el filtro, en su propia linea y sangrados bajo la fila del
+   indice: son detalles DE ese indice, y en la misma linea competirian por el
+   ancho con las columnas de la clave, que son lo primero que se lee. */
+.dz-ix-extra {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: -2px 0 0 12px; padding: 4px 8px 6px;
+  border-left: 2px solid var(--border);
+}
+.dz-ix-et { font-size: 11px; color: var(--muted); text-transform: lowercase; }
+.dz-ix-filtro { flex: 1 1 160px; min-width: 120px; font-size: 12px !important; padding: 4px 6px !important; }
+
 /* El editor de la nomenclatura. Ancho porque lo que se lee aqui son dos
    columnas de nombres enfrentadas, y estrecharlas obliga a cortarlos justo
    donde se diferencian. */
@@ -1075,6 +1100,8 @@ body.dz-tree-resizing { user-select: none; cursor: col-resize; }
 .dz-ed-cols .dz-col select,
 .dz-ix-row input[type="text"],
 .dz-ix-row select,
+.dz-ix-extra input[type="text"],
+.dz-ix-extra select,
 .dz-chk-row input[type="text"],
 .dz-dom-type input[type="text"],
 .dz-dom-type select,

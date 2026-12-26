@@ -203,6 +203,8 @@
                 <label><input type="checkbox" data-opt="checks" /><span data-i18n="opt.checks">Restricciones CHECK</span></label>
                 <label><input type="checkbox" data-opt="primary_keys" /><span data-i18n="opt.pks">Claves primarias</span></label>
                 <label><input type="checkbox" data-opt="triggers" /><span data-i18n="opt.triggers">Disparadores</span></label>
+                <label><input type="checkbox" data-opt="ignore_index_extras" /><span data-i18n="opt.ixExtras">Índices: no mirar INCLUDE, WHERE ni DESC</span></label>
+                <p class="hint" data-i18n="opt.ixExtrasHelp">Compara los índices solo por sus columnas y si son únicos. Útil con un modelo antiguo que todavía no tiene esos datos: sin esto, el script recrearía el índice sin ellos.</p>
               </fieldset>
               <fieldset>
                 <legend data-i18n="opt.safety">Seguridad</legend>
