@@ -613,15 +613,199 @@ fn alter_table(
 }
 
 /// Genera una unidad por rutina (vista, proc o función) que cambia.
-fn routine_units(d: Dialect, label: &str, source: &[Routine], target: &[Routine], o: &CompareOptions, units: &mut Vec<ScriptUnit>) {
+/// Troceo tosco de SQL en palabras, saltando literales y comentarios.
+///
+/// No es un analizador: no hace falta. Solo se quiere saber si el cuerpo de un
+/// modulo NOMBRA a otro, y para eso basta con no confundir una palabra con un
+/// trozo de texto. Sin saltar los literales, un `WHERE nota = 'ver v_ventas'`
+/// diria que la vista depende de `v_ventas`, y el orden saldria peor que
+/// dejandolo como estaba.
+fn sql_words(sql: &str) -> Vec<String> {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == '\'' || c == '"' || c == '`' || c == '[' {
+            let cierre = if c == '[' { ']' } else { c };
+            // Un identificador entrecomillado SI cuenta como palabra: es como
+            // se escribe `[dbo].[v_ventas]`. Un literal de texto no.
+            let literal = c == '\'';
+            let mut j = i + 1;
+            let mut dentro = String::new();
+            while j < b.len() {
+                if b[j] == cierre {
+                    if b.get(j + 1) == Some(&cierre) {
+                        dentro.push(cierre);
+                        j += 2;
+                        continue;
+                    }
+                    j += 1;
+                    break;
+                }
+                dentro.push(b[j]);
+                j += 1;
+            }
+            if !literal && !dentro.is_empty() {
+                out.push(dentro.to_lowercase());
+            }
+            i = j;
+            continue;
+        }
+        if c == '-' && b.get(i + 1) == Some(&'-') {
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && b.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let mut j = i;
+            let mut pal = String::new();
+            while j < b.len() && (b[j].is_alphanumeric() || b[j] == '_') {
+                pal.push(b[j]);
+                j += 1;
+            }
+            out.push(pal.to_lowercase());
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Ordena los modulos para que ninguno salga antes de otro al que necesita.
+///
+/// Una vista montada sobre otra vista no compila si la de abajo no existe aun,
+/// y hasta ahora salian en el orden en que los devolvia el catalogo, que es
+/// alfabetico: `v_resumen` antes que `v_ventas` aunque la primera lea de la
+/// segunda. El motor no avisa al generar el script; falla al ejecutarlo, que
+/// es el peor momento para enterarse.
+///
+/// De donde salen las dependencias: de `references` cuando el lector la trae
+/// —hoy solo SQL Server— y, si no, de NOMBRAR a otro en el cuerpo. Lo segundo
+/// es tosco pero va en la direccion segura: de mas, nunca de menos. Nombrar a
+/// alguien sin usarlo solo adelanta su creacion, que no rompe nada; no
+/// nombrarlo y necesitarlo si rompe.
+///
+/// Un ciclo no se deshace, se deja pasar: dos procedimientos que se llaman
+/// entre si son legales en los cuatro motores, y plantarse ahi dejaria sin
+/// script a quien los tiene. Los que queden enredados salen en su orden de
+/// siempre, detras de todo lo que si se pudo ordenar.
+fn order_routines<'a>(rs: &[(&'a str, &'a Routine)]) -> Vec<(&'a str, &'a Routine)> {
+    let n = rs.len();
+    // Por nombre completo y tambien por nombre a secas: el cuerpo de una vista
+    // suele decir `FROM v_ventas` sin el esquema.
+    let mut por_nombre: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for (i, (_, r)) in rs.iter().enumerate() {
+        por_nombre.entry(r.qualified_name().to_lowercase()).or_default().push(i);
+        por_nombre.entry(r.name.to_lowercase()).or_default().push(i);
+    }
+
+    let mut necesita: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); n];
+    for (i, (_, r)) in rs.iter().enumerate() {
+        let mut marca = |clave: &str, necesita: &mut Vec<std::collections::BTreeSet<usize>>| {
+            if let Some(js) = por_nombre.get(&clave.to_lowercase()) {
+                for &j in js {
+                    if j != i {
+                        necesita[i].insert(j);
+                    }
+                }
+            }
+        };
+        for referido in &r.references {
+            marca(referido, &mut necesita);
+            // `references` viene calificado; el nombre suelto tambien vale.
+            if let Some((_, corto)) = referido.rsplit_once('.') {
+                marca(corto, &mut necesita);
+            }
+        }
+        if r.references.is_empty() {
+            for palabra in sql_words(&r.definition) {
+                marca(&palabra, &mut necesita);
+            }
+        }
+    }
+
+    // Kahn, pero recorriendo siempre en el orden original: a igualdad de
+    // dependencias el script sale igual que antes, que es lo que hace que un
+    // diff del script se lea.
+    let mut puesto = vec![false; n];
+    let mut salida = Vec::with_capacity(n);
+    loop {
+        let mut avanzo = false;
+        for i in 0..n {
+            if puesto[i] {
+                continue;
+            }
+            if necesita[i].iter().all(|&j| puesto[j]) {
+                puesto[i] = true;
+                salida.push(rs[i]);
+                avanzo = true;
+            }
+        }
+        if !avanzo {
+            break;
+        }
+    }
+    // Lo que quedo en un ciclo, detras y en su orden.
+    for i in 0..n {
+        if !puesto[i] {
+            salida.push(rs[i]);
+        }
+    }
+    salida
+}
+
+/// Genera las unidades de vistas, procedimientos y funciones, LAS TRES JUNTAS
+/// y en orden de dependencias.
+///
+/// Juntas y no una categoria detras de otra porque las dependencias cruzan: una
+/// vista puede llamar a una funcion y un procedimiento leer de una vista.
+/// Ordenar cada categoria por su lado dejaria la funcion detras de la vista que
+/// la usa, que es exactamente el fallo que se venia a arreglar.
+fn routine_units_all(
+    d: Dialect,
+    source: &Schema,
+    target: &Schema,
+    o: &CompareOptions,
+    units: &mut Vec<ScriptUnit>,
+) {
     use DiffStatus::*;
     const SECTION: &str = "Vistas / Procedimientos / Funciones";
-    let tgt_by_name: BTreeMap<String, &Routine> =
-        target.iter().map(|r| (r.qualified_name(), r)).collect();
-    let src_names: BTreeSet<String> = source.iter().map(|r| r.qualified_name()).collect();
 
-    // Crear (nuevas en A) o recrear (distintas): DROP + CREATE.
-    for r in source {
+    let mut src: Vec<(&str, &Routine)> = Vec::new();
+    let mut tgt: Vec<(&str, &Routine)> = Vec::new();
+    if o.views {
+        src.extend(source.views.iter().map(|r| ("Vista", r)));
+        tgt.extend(target.views.iter().map(|r| ("Vista", r)));
+    }
+    if o.procedures {
+        src.extend(source.procedures.iter().map(|r| ("Procedimiento", r)));
+        tgt.extend(target.procedures.iter().map(|r| ("Procedimiento", r)));
+    }
+    if o.functions {
+        src.extend(source.functions.iter().map(|r| ("Función", r)));
+        tgt.extend(target.functions.iter().map(|r| ("Función", r)));
+    }
+    if src.is_empty() && tgt.is_empty() {
+        return;
+    }
+
+    let tgt_by_name: BTreeMap<String, &Routine> =
+        tgt.iter().map(|(_, r)| (r.qualified_name(), *r)).collect();
+    let src_names: BTreeSet<String> = src.iter().map(|(_, r)| r.qualified_name()).collect();
+
+    // Crear (nuevas en A) o recrear (distintas): DROP + CREATE, de abajo arriba.
+    for (label, r) in order_routines(&src) {
         match tgt_by_name.get(&r.qualified_name()) {
             None => units.push(ScriptUnit::new(label, r.qualified_name(), OnlyInLeft, SECTION, create_routine(d, r))),
             Some(t) if normalize_def(&r.definition, o) != normalize_def(&t.definition, o) => {
@@ -631,8 +815,12 @@ fn routine_units(d: Dialect, label: &str, source: &[Routine], target: &[Routine]
         }
     }
 
-    // Eliminar (están en B pero no en A).
-    for t in target {
+    // Eliminar: al REVES. Se borra primero al que depende y luego aquel del que
+    // depende; al contrario, PostgreSQL se planta porque la vista de arriba
+    // sigue existiendo, y en SQL Server la de arriba queda rota apuntando a un
+    // objeto que ya no esta.
+    let orden_borrado: Vec<(&str, &Routine)> = order_routines(&tgt).into_iter().rev().collect();
+    for (label, t) in orden_borrado {
         if !src_names.contains(&t.qualified_name()) {
             units.push(ScriptUnit::new(label, t.qualified_name(), OnlyInRight, SECTION, drop_routine(d, t)));
         }
@@ -1018,15 +1206,8 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
     }
 
     // ── Vistas / Procedimientos / Funciones ──
-    if o.views {
-        routine_units(d, "Vista", &source.views, &target.views, o, &mut units);
-    }
-    if o.procedures {
-        routine_units(d, "Procedimiento", &source.procedures, &target.procedures, o, &mut units);
-    }
-    if o.functions {
-        routine_units(d, "Función", &source.functions, &target.functions, o, &mut units);
-    }
+    // Las tres de una vez: las dependencias cruzan entre categorías.
+    routine_units_all(d, source, target, o, &mut units);
 
     // ── Disparadores ──
     if o.triggers {
@@ -1117,6 +1298,122 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    /// Una rutina de prueba: nombre, tipo y cuerpo.
+    fn rut(nombre: &str, kind: RoutineKind, cuerpo: &str) -> Routine {
+        Routine {
+            schema: "dbo".into(),
+            name: nombre.into(),
+            kind,
+            definition: cuerpo.into(),
+            references: Vec::new(),
+        }
+    }
+
+    /// El orden en que salen las vistas del script.
+    fn orden_vistas(src: Schema) -> Vec<String> {
+        let vacio = Schema::default();
+        generate_sync_units(&src, &vacio, Dialect::Postgres)
+            .into_iter()
+            .filter(|u| u.section == "Vistas / Procedimientos / Funciones")
+            .map(|u| u.name)
+            .collect()
+    }
+
+    #[test]
+    fn una_vista_sale_detras_de_la_vista_que_usa() {
+        // `v_resumen` va ALFABETICAMENTE antes, que es como salia hasta ahora,
+        // pero lee de `v_ventas`: creada primero, el motor la rechaza.
+        let mut src = Schema::default();
+        src.views = vec![
+            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+        ];
+        let orden = orden_vistas(src);
+        let i_ventas = orden.iter().position(|x| x == "dbo.v_ventas").unwrap();
+        let i_resumen = orden.iter().position(|x| x == "dbo.v_resumen").unwrap();
+        assert!(i_ventas < i_resumen, "{orden:?}");
+    }
+
+    #[test]
+    fn la_dependencia_cruza_entre_categorias() {
+        // Una vista que llama a una funcion: ordenar cada categoria por su lado
+        // habria dejado la funcion detras, porque las funciones se emitian las
+        // ultimas de las tres.
+        let mut src = Schema::default();
+        src.views = vec![rut("v_total", RoutineKind::View, "CREATE VIEW dbo.v_total AS SELECT dbo.f_iva(total) FROM dbo.pedido")];
+        src.functions = vec![rut("f_iva", RoutineKind::ScalarFunction, "CREATE FUNCTION dbo.f_iva(@x decimal) RETURNS decimal AS BEGIN RETURN @x * 1.18 END")];
+        let orden = orden_vistas(src);
+        assert_eq!(orden, vec!["dbo.f_iva".to_string(), "dbo.v_total".to_string()], "{orden:?}");
+    }
+
+    #[test]
+    fn un_nombre_dentro_de_un_texto_no_es_una_dependencia() {
+        // Sin saltar los literales, el comentario de `v_a` la haria depender de
+        // `v_b` y el orden saldria al reves del que hace falta.
+        let mut src = Schema::default();
+        src.views = vec![
+            rut("v_a", RoutineKind::View, "CREATE VIEW dbo.v_a AS SELECT 'ver v_b' AS nota FROM dbo.t"),
+            rut("v_b", RoutineKind::View, "CREATE VIEW dbo.v_b AS SELECT * FROM dbo.v_a"),
+        ];
+        let orden = orden_vistas(src);
+        assert_eq!(orden, vec!["dbo.v_a".to_string(), "dbo.v_b".to_string()], "{orden:?}");
+    }
+
+    #[test]
+    fn un_ciclo_no_deja_sin_script() {
+        // Dos procedimientos que se llaman entre si son legales. Plantarse aqui
+        // dejaria sin script a quien los tiene.
+        let mut src = Schema::default();
+        src.procedures = vec![
+            rut("p_uno", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_uno AS EXEC dbo.p_dos"),
+            rut("p_dos", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_dos AS EXEC dbo.p_uno"),
+        ];
+        let orden = orden_vistas(src);
+        assert_eq!(orden.len(), 2, "{orden:?}");
+    }
+
+    #[test]
+    fn las_referencias_del_lector_mandan_sobre_el_texto() {
+        // SQL Server trae las dependencias ya resueltas del catalogo: son mas
+        // fiables que buscar el nombre en el cuerpo, asi que se usan esas.
+        let mut src = Schema::default();
+        let mut v = rut("v_arriba", RoutineKind::View, "CREATE VIEW dbo.v_arriba AS SELECT 1");
+        v.references = vec!["dbo.v_abajo".into()];
+        src.views = vec![v, rut("v_abajo", RoutineKind::View, "CREATE VIEW dbo.v_abajo AS SELECT 1")];
+        let orden = orden_vistas(src);
+        assert_eq!(orden, vec!["dbo.v_abajo".to_string(), "dbo.v_arriba".to_string()], "{orden:?}");
+    }
+
+    #[test]
+    fn al_borrar_se_quita_primero_el_de_arriba() {
+        // Al reves que al crear: PostgreSQL no deja soltar una vista mientras
+        // otra la use.
+        let vacio = Schema::default();
+        let mut tgt = Schema::default();
+        tgt.views = vec![
+            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+        ];
+        let orden: Vec<String> = generate_sync_units(&vacio, &tgt, Dialect::Postgres)
+            .into_iter()
+            .filter(|u| u.section == "Vistas / Procedimientos / Funciones")
+            .map(|u| u.name)
+            .collect();
+        assert_eq!(orden, vec!["dbo.v_resumen".to_string(), "dbo.v_ventas".to_string()], "{orden:?}");
+    }
+
+    #[test]
+    fn las_palabras_saltan_literales_y_comentarios() {
+        let p = sql_words("SELECT a /* b */ FROM [dbo].[t] WHERE c = 'd' -- e\nAND f = 1");
+        assert!(p.contains(&"select".to_string()));
+        assert!(p.contains(&"dbo".to_string()) && p.contains(&"t".to_string()), "{p:?}");
+        assert!(p.contains(&"f".to_string()));
+        // Lo de dentro de un comentario o de un literal, no.
+        assert!(!p.contains(&"b".to_string()), "{p:?}");
+        assert!(!p.contains(&"d".to_string()), "{p:?}");
+        assert!(!p.contains(&"e".to_string()), "{p:?}");
+    }
+
     use super::*;
     use crate::model::{Routine, RoutineKind, Schema, Table};
 
