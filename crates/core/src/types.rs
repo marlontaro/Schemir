@@ -709,6 +709,106 @@ fn canon_to(d: Dialect, c: Canon, args: Option<&str>) -> (String, Option<String>
     }
 }
 
+/// Los argumentos de un tipo como numeros: `decimal(18,2)` -> `[18, 2]`.
+///
+/// El `max` de SQL Server y el `-1` que a veces devuelve el catalogo se leen
+/// como «sin limite», que es lo que son, y aqui se representa con `i64::MAX`
+/// para que comparar anchos no necesite un caso aparte.
+fn type_nums(name: &str) -> Vec<i64> {
+    let Some(args) = type_args_of(name) else { return Vec::new() };
+    args.trim_matches(['(', ')'])
+        .split(',')
+        .map(|p| {
+            let t = p.trim().to_lowercase();
+            if t == "max" || t == "-1" { i64::MAX } else { t.parse::<i64>().unwrap_or(-1) }
+        })
+        .collect()
+}
+
+/// Lo ancho que es un entero, en bytes, para poder compararlos.
+fn int_bytes(c: Canon) -> Option<i64> {
+    Some(match c {
+        Canon::Int8 => 1,
+        Canon::Int16 => 2,
+        Canon::Int32 => 4,
+        Canon::Int64 => 8,
+        _ => return None,
+    })
+}
+
+/// Si cambiar de `viejo` a `nuevo` NO puede perder nada de lo ya guardado.
+///
+/// El guardia del script detiene la ejecucion antes de una operacion destructiva
+/// si la tabla tiene filas. Hasta ahora consideraba destructivo CUALQUIER cambio
+/// de tipo, y eso incluia los que solo ensanchan: pasar de `varchar(400)` a
+/// `varchar(800)` no puede truncar nada —lo que cabia en 400 cabe en 800— y SSDT
+/// no lo marca, pero Schemir detenia el script y obligaba a desactivar el
+/// guardia entero para una columna que no corria ningun riesgo. Desactivarlo
+/// entero es justo lo que no se quiere: se apaga para un cambio inofensivo y
+/// queda apagado para el peligroso que venga detras.
+///
+/// Solo dice `true` donde es SEGURO, y ante la duda dice `false`. Un falso
+/// «ensancha» deja pasar un truncamiento en silencio, que es el peor resultado
+/// posible; un falso «no ensancha» solo molesta con un aviso de mas.
+pub fn type_widens(d: Dialect, viejo: &str, nuevo: &str) -> bool {
+    if viejo.trim().eq_ignore_ascii_case(nuevo.trim()) {
+        return true;
+    }
+    let (Some(cv), Some(cn)) = (canon_of(d, viejo), canon_of(d, nuevo)) else {
+        // Un tipo que no se reconoce no se declara seguro. Puede que lo sea,
+        // pero no hay con que saberlo.
+        return false;
+    };
+    let av = type_nums(viejo);
+    let an = type_nums(nuevo);
+    let ancho = |v: &[i64], i: usize| v.get(i).copied().unwrap_or(-1);
+
+    use Canon::*;
+    // Entre enteros, mas bytes nunca pierde: lo que entraba en 2 entra en 8.
+    if let (Some(bv), Some(bn)) = (int_bytes(cv), int_bytes(cn)) {
+        return bn >= bv;
+    }
+    match (cv, cn) {
+        // El mismo concepto y el mismo ancho ya salio arriba por el nombre; aqui
+        // queda el mismo concepto con ancho distinto.
+        (Char, Char) | (VarChar, VarChar) | (Binary, Binary) | (VarBinary, VarBinary) => {
+            ancho(&an, 0) >= ancho(&av, 0) && ancho(&av, 0) >= 0
+        }
+        // De longitud fija a variable del mismo ancho o mas: lo que habia cabe.
+        // Al reves NO, aunque el ancho de: un `char(10)` rellena con espacios
+        // hasta 10 y un `varchar(10)` no, asi que el valor cambia de forma.
+        (Char, VarChar) | (Binary, VarBinary) => ancho(&an, 0) >= ancho(&av, 0) && ancho(&av, 0) >= 0,
+        // A texto sin limite siempre cabe.
+        (Char, Text) | (VarChar, Text) | (Text, Text) => true,
+        (Binary, Blob) | (VarBinary, Blob) | (Blob, Blob) => true,
+        // De decimal a decimal: hacen falta MAS enteros y MAS decimales. Subir
+        // la escala sin subir la precision quita digitos por la izquierda, que
+        // es donde estan los que importan.
+        (Decimal, Decimal) => {
+            let (pv, sv) = (ancho(&av, 0), ancho(&av, 1).max(0));
+            let (pn, sn) = (ancho(&an, 0), ancho(&an, 1).max(0));
+            pv >= 0 && pn >= pv && sn >= sv && (pn - sn) >= (pv - sv)
+        }
+        // Un decimal a coma flotante NO: un `decimal(38,10)` no cabe exacto en
+        // un `double`, y el valor cambia sin que nadie lo pida.
+        (Float32, Float64) => true,
+        // Una fecha cabe en una marca de tiempo; al reves se pierde la hora.
+        (Date, DateTime) | (Date, DateTimeTz) | (DateTime, DateTimeTz) => true,
+        // Un entero a decimal con parte entera suficiente. Se mide en digitos y
+        // tirando por lo alto: 8 bytes necesitan 19.
+        (_, Decimal) if int_bytes(cv).is_some() => {
+            let digitos = match cv {
+                Int8 => 3,
+                Int16 => 5,
+                Int32 => 10,
+                _ => 19,
+            };
+            ancho(&an, 0) - ancho(&an, 1).max(0) >= digitos
+        }
+        _ => false,
+    }
+}
+
 /// Traduce un tipo del motor `from` al motor `to`.
 ///
 /// Si los dos motores son el mismo NO se toca nada: comparar una base contra
@@ -769,6 +869,85 @@ pub fn required_version(d: Dialect, type_names: &[String]) -> Version {
 
 #[cfg(test)]
 mod tests {
+    use crate::types::type_widens;
+
+    #[test]
+    fn ensanchar_un_texto_no_pierde_nada() {
+        let ss = |a: &str, b: &str| type_widens(Dialect::SqlServer, a, b);
+        assert!(ss("varchar(400)", "varchar(800)"));
+        assert!(ss("nvarchar(50)", "nvarchar(max)"));
+        assert!(ss("varchar(50)", "text"));
+        assert!(ss("char(10)", "varchar(10)"));
+        assert!(ss("char(10)", "varchar(20)"));
+        // El mismo tipo escrito igual: nada que hacer.
+        assert!(ss("varchar(50)", "varchar(50)"));
+        assert!(ss("VARCHAR(50)", "varchar(50)"));
+    }
+
+    #[test]
+    fn estrechar_un_texto_si_puede_truncar() {
+        let ss = |a: &str, b: &str| type_widens(Dialect::SqlServer, a, b);
+        assert!(!ss("varchar(800)", "varchar(400)"));
+        assert!(!ss("nvarchar(max)", "nvarchar(50)"));
+        assert!(!ss("text", "varchar(50)"));
+        // De variable a fija NO, aunque el ancho de: un `char(10)` rellena con
+        // espacios hasta 10 y un `varchar(10)` no, asi que el valor cambia.
+        assert!(!ss("varchar(10)", "char(10)"));
+    }
+
+    #[test]
+    fn un_entero_mas_grande_cabe_siempre() {
+        let ss = |a: &str, b: &str| type_widens(Dialect::SqlServer, a, b);
+        assert!(ss("smallint", "int"));
+        assert!(ss("int", "bigint"));
+        assert!(ss("tinyint", "bigint"));
+        assert!(!ss("bigint", "int"));
+        assert!(!ss("int", "smallint"));
+    }
+
+    #[test]
+    fn en_un_decimal_hacen_falta_mas_enteros_y_mas_decimales() {
+        let ss = |a: &str, b: &str| type_widens(Dialect::SqlServer, a, b);
+        assert!(ss("decimal(10,2)", "decimal(18,2)"));
+        assert!(ss("decimal(10,2)", "decimal(18,4)"));
+        // Subir la escala sin subir la precision quita digitos por la IZQUIERDA,
+        // que es donde estan los que importan: 99999999.99 no cabe en (10,4).
+        assert!(!ss("decimal(10,2)", "decimal(10,4)"));
+        assert!(!ss("decimal(18,2)", "decimal(10,2)"));
+        assert!(!ss("decimal(10,4)", "decimal(10,2)"));
+    }
+
+    #[test]
+    fn un_decimal_a_coma_flotante_no_es_ensanchar() {
+        // Un `decimal(38,10)` no cabe exacto en un `float`, y el valor cambiaria
+        // sin que nadie lo pida.
+        assert!(!type_widens(Dialect::SqlServer, "decimal(38,10)", "float"));
+        assert!(!type_widens(Dialect::SqlServer, "decimal(10,2)", "real"));
+        // Entre flotantes si.
+        assert!(type_widens(Dialect::SqlServer, "real", "float"));
+        assert!(!type_widens(Dialect::SqlServer, "float", "real"));
+    }
+
+    #[test]
+    fn una_fecha_cabe_en_una_marca_de_tiempo_y_no_al_reves() {
+        let ss = |a: &str, b: &str| type_widens(Dialect::SqlServer, a, b);
+        assert!(ss("date", "datetime2"));
+        assert!(ss("datetime2", "datetimeoffset"));
+        assert!(!ss("datetime2", "date"));
+        assert!(!ss("datetimeoffset", "datetime2"));
+    }
+
+    #[test]
+    fn ante_la_duda_dice_que_no() {
+        // Un falso «ensancha» deja pasar un truncamiento en silencio, que es el
+        // peor resultado posible.
+        assert!(!type_widens(Dialect::SqlServer, "hierarchyid", "nvarchar(100)"));
+        assert!(!type_widens(Dialect::SqlServer, "nvarchar(100)", "hierarchyid"));
+        assert!(!type_widens(Dialect::SqlServer, "uniqueidentifier", "nvarchar(36)"));
+        assert!(!type_widens(Dialect::SqlServer, "int", "nvarchar(50)"));
+        assert!(!type_widens(Dialect::SqlServer, "nvarchar(50)", "int"));
+    }
+
     use crate::types::{map_type, Canon, canon_of};
 
     #[test]

@@ -886,6 +886,16 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **El guardia distingue ensanchar de estrechar.** Pasar de `varchar(400)` a `varchar(800)`
+  no puede truncar nada —lo que cabía en 400 cabe en 800— y antes detenía el script igual
+  que un estrechamiento. Lo malo no era el aviso de más: era que para seguir había que apagar
+  el guardia **entero**, y quedaba apagado para el cambio peligroso que viniera detrás. Solo
+  dice que ensancha donde es seguro, y ante la duda dice que no: un falso *ensancha* deja
+  pasar un truncamiento en silencio, que es el peor resultado posible; un falso *no ensancha*
+  solo molesta con un aviso de más. De ahí que `varchar(10)` → `char(10)` cuente como
+  estrechar aunque el ancho sea el mismo —el `char` rellena con espacios y el valor cambia de
+  forma— y que subir la escala de un decimal sin subir la precisión tampoco cuente: quita
+  dígitos por la izquierda, que es donde están los que importan.
 - **Las restricciones `UNIQUE` se leen y se escriben como restricciones**, no como índices
   únicos. El estado final de la base era el mismo por los dos caminos, pero no se manejan
   igual: pedirle a SQL Server que suelte con `DROP INDEX` el nombre de una restricción da un
@@ -1019,9 +1029,6 @@ El hueco que queda de aquellos dos es el del modelo común: de cada columna guar
 tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
 autogenera — pero nada más —.
 
-- **El guardia es más miedoso de lo necesario:** considera peligroso cualquier cambio de tipo,
-  también los que ensanchan. Pasar de `varchar(400)` a `varchar(800)` no puede perder nada y
-  SSDT no lo marca, pero Schemir detiene el script. Falta distinguir ensanchar de estrechar.
 - **Más objetos:** secuencias, tipos definidos por usuario, permisos.
 
 ## 🚀 Funcionalidad grande

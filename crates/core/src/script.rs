@@ -622,7 +622,14 @@ fn alter_table(
                 // recrearla lo devuelve igual. Marcarla como destructiva haria
                 // que el script se detuviera por algo que no puede perder nada.
                 let calculada = c.computed.is_some() || t.computed.is_some();
-                if type_changed && !calculada && d != Dialect::Sqlite {
+                // Y tampoco entra lo que solo ENSANCHA. Pasar de `varchar(400)`
+                // a `varchar(800)` no puede truncar nada —lo que cabia en 400
+                // cabe en 800— y hasta ahora detenia el script igual que un
+                // estrechamiento. Lo malo no era el aviso de mas: era que para
+                // seguir habia que apagar el guardia ENTERO, y quedaba apagado
+                // para el cambio peligroso que viniera detras.
+                let ensancha = crate::types::type_widens(d, &t.data_type, &tipo_nuevo);
+                if type_changed && !calculada && !ensancha && d != Dialect::Sqlite {
                     risks.push(format!(
                         "cambia el tipo de «{}» ({} → {})",
                         c.name, t.data_type, tipo_nuevo
@@ -1524,6 +1531,39 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    /// Un esquema de una tabla con una sola columna del tipo dado.
+    fn tabla_1col(ty: &str) -> Schema {
+        Schema {
+            tables: vec![Table {
+                schema: "dbo".into(),
+                name: "pedido".into(),
+                columns: vec![col("nota", ty, true)],
+                pk_name: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn el_guardia_no_salta_por_ensanchar_una_columna() {
+        // Lo malo no era el aviso de mas: era que para seguir habia que apagar
+        // el guardia ENTERO, y quedaba apagado para el cambio peligroso que
+        // viniera detras.
+        let mut o = CompareOptions::default();
+        o.block_on_data_loss = true;
+        let sql = generate_sync_script_opts(&tabla_1col("varchar(800)"), &tabla_1col("varchar(400)"), Dialect::SqlServer, &o);
+        assert!(sql.contains("ALTER COLUMN [nota] varchar(800)"), "{sql}");
+        assert!(!sql.contains("cambia el tipo"), "el guardia salto por ensanchar: {sql}");
+    }
+
+    #[test]
+    fn el_guardia_si_salta_por_estrechar_una_columna() {
+        let mut o = CompareOptions::default();
+        o.block_on_data_loss = true;
+        let sql = generate_sync_script_opts(&tabla_1col("varchar(400)"), &tabla_1col("varchar(800)"), Dialect::SqlServer, &o);
+        assert!(sql.contains("cambia el tipo de «nota» (varchar(800) → varchar(400))"), "{sql}");
+    }
+
     /// Una restriccion UNIQUE de prueba.
     fn uq_rest(nombre: &str, cols: &[&str]) -> Index {
         Index {
