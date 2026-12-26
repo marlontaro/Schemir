@@ -160,6 +160,39 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Marcar varias tablas, moverlas juntas y alinearlas.** Ctrl+clic suma y resta,
+  Ctrl+E marca todas las que se ven, y arrastrando sobre el lienzo vacio sale un
+  recuadro. En el menu Editar: alinear a izquierda, derecha, arriba, abajo y centrar en
+  los dos ejes, mas repartir el hueco a lo ancho y a lo alto.
+    - **El recuadro se queda con lo que TOCA, no con lo que rodea.** Exigir rodear la
+      tabla entera obliga a barridos enormes en un modelo apretado; en ERwin basta rozar.
+    - **Pulsar una que ya esta marcada no deshace el grupo**, solo le pasa el mando. Si no,
+      arrastrar cinco tablas seria imposible: el propio clic de agarrar dejaria una sola.
+    - Al arrastrar en bloque, cada tabla guarda de donde salio y el desplazamiento se
+      aplica a SU sitio, no al de la agarrada: asi el grupo conserva su forma.
+    - **La referencia al alinear es el borde del grupo, no la tabla principal.** Marcando
+      con el recuadro no hay ninguna que sea «la buena», y tomar la ultima pulsada haria
+      que el mismo boton diera resultados distintos segun el orden en que se marcaron.
+      Alinear a la derecha iguala los BORDES derechos, que con tarjetas de anchos
+      distintos no es lo mismo que igualar las esquinas.
+    - Repartir deja el mismo hueco entre BORDES y no entre esquinas: con anchos distintos,
+      repartir las esquinas deja huecos desiguales a la vista, que es lo que se queria
+      arreglar. Los extremos no se mueven, porque son los que marcan el hueco.
+    - Se mide con `offsetWidth`, no con `getBoundingClientRect`: el zoom no toca al
+      primero y si al segundo, y alinear al 50 % con medidas de pantalla dejaria las
+      tablas a mitad de camino.
+    - La cuenta de abajo se refresca MIENTRAS se barre, que es cuando dice cuantas te vas
+      a llevar. El arbol no: rehacerlo en cada movimiento del raton cuesta demasiado.
+    - Ctrl+E y no Ctrl+A, porque Ctrl+A es «seleccionar todo el texto» en cualquier caja.
+    - **Dos fallos que salieron al probarlo:**
+        - Una tabla en x=0 valia como «sin colocar» (`tbl.x || 20`) y saltaba sola a 20.
+          Se veia al arrastrar una hasta el borde izquierdo. Cero es un sitio como otro;
+          lo que no es un sitio es `undefined`.
+        - Al cargar otro modelo la marca se quedaba pegada, porque los ids se reparten por
+          orden (t1, t2…) y el modelo nuevo los reutiliza. Ahora se suelta al CAMBIAR de
+          modelo, pero no al deshacer: ahi es el mismo modelo un paso atras, y perder la
+          seleccion en cada Ctrl+Z seria perder el sitio donde estabas trabajando.
+
 - **Los CHECK de SQLite.** SQLite no los expone por ningun pragma: el unico sitio donde
   estan es el texto del `CREATE TABLE`, en `sqlite_master.sql`. Asi que se lee.
     - **No es un analizador de SQL** ni lo pretende: busca la palabra CHECK fuera de

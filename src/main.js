@@ -37,6 +37,19 @@ const I18N = {
     "dz.mUndoHint": "Ctrl+Z \u00b7 quita el \u00faltimo cambio",
     "dz.mRedo": "Rehacer",
     "dz.mRedoHint": "Ctrl+Y \u00b7 devuelve lo que quitaste",
+    "dz.mSelAll": "Marcar todas",
+    "dz.mSelAllHint": "Ctrl+E \u00b7 todas las tablas que se ven",
+    "dz.mAlign": "Alinear",
+    "dz.mAlignHint": "Marca dos tablas o m\u00e1s",
+    "dz.alLeft": "A la izquierda",
+    "dz.alCenterV": "Centrar en vertical",
+    "dz.alRight": "A la derecha",
+    "dz.alTop": "Arriba",
+    "dz.alCenterH": "Centrar en horizontal",
+    "dz.alBottom": "Abajo",
+    "dz.alDistH": "Repartir el hueco a lo ancho",
+    "dz.alDistV": "Repartir el hueco a lo alto",
+    "dz.stMarked": "{n} tablas marcadas",
     "dz.mbView": "Ver",
     "dz.mbDb": "Base de datos",
     "dz.examplesPlain": "Ejemplos",
@@ -463,6 +476,19 @@ const I18N = {
     "dz.mUndoHint": "Ctrl+Z \u00b7 takes back the last change",
     "dz.mRedo": "Redo",
     "dz.mRedoHint": "Ctrl+Y \u00b7 puts back what you took back",
+    "dz.mSelAll": "Select all",
+    "dz.mSelAllHint": "Ctrl+E \u00b7 every table on screen",
+    "dz.mAlign": "Align",
+    "dz.mAlignHint": "Select two tables or more",
+    "dz.alLeft": "Left",
+    "dz.alCenterV": "Center vertically",
+    "dz.alRight": "Right",
+    "dz.alTop": "Top",
+    "dz.alCenterH": "Center horizontally",
+    "dz.alBottom": "Bottom",
+    "dz.alDistH": "Space out horizontally",
+    "dz.alDistV": "Space out vertically",
+    "dz.stMarked": "{n} tables selected",
     "dz.mbView": "View",
     "dz.mbDb": "Database",
     "dz.examplesPlain": "Examples",
@@ -3519,7 +3545,12 @@ function dzRelatedTo(ids) {
 function tblPos(tbl) {
   const a = dzArea();
   const p = a && a.pos[tbl.id];
-  return p ? { x: p.x, y: p.y } : { x: tbl.x || 20, y: tbl.y || 20 };
+  // `??` y no `||`: con `||`, una tabla en x=0 valia como «sin colocar» y
+  // saltaba a 20 sola. Se veia al arrastrar una hasta el borde izquierdo, que
+  // la deja justo en 0, y al alinear a la izquierda un grupo cuya tabla mas a
+  // la izquierda ya estaba pegada al borde. Cero es un sitio como otro
+  // cualquiera; lo que no es un sitio es `undefined`.
+  return p ? { x: p.x, y: p.y } : { x: tbl.x ?? 20, y: tbl.y ?? 20 };
 }
 
 function setTblPos(tbl, x, y) {
@@ -4678,10 +4709,23 @@ function buildDesignCard(tbl) {
   // escrita, y es justo lo que se quiere saber al pasar por encima de una tabla
   // que no se conoce.
   card.title = unaLinea(tbl.note) ? unaLinea(tbl.note) + "\n\n" + t("dz.editHint") : t("dz.editHint");
-  if (dzSelEs("table", tbl.id)) card.classList.add("sel");
+  if (dzMarcada(tbl.id)) card.classList.add("sel");
   // Pulsar la tarjeta la selecciona en el árbol: el lienzo y el árbol son dos
   // vistas de lo mismo y señalar en una tiene que verse en la otra.
-  card.addEventListener("mousedown", () => dzSelect("table", tbl.id));
+  card.addEventListener("mousedown", (e) => {
+    if (e.ctrlKey || e.metaKey) { dzAlternaMarca(tbl.id); return; }
+    // Pulsar una que YA está marcada no deshace el grupo: si no, arrastrar
+    // cinco tablas sería imposible, porque el propio clic de agarrar dejaría
+    // solo esa. Para quedarte con una sola, se pulsa fuera y luego en ella.
+    if (dzMarcada(tbl.id) && dzTablasMarcadas().length > 1) {
+      dzSel = { kind: "table", id: tbl.id };
+      renderTree();
+      renderStatus();
+      marcarSeleccion();
+      return;
+    }
+    dzSelect("table", tbl.id);
+  });
   // Con una herramienta de relación armada, la tarjeta ENTERA es la agarradera:
   // se sale del padre y se suelta en la hija, sin apuntar a una columna. En
   // captura para adelantarse al arrastre de mover y a la selección, que si no
@@ -5130,14 +5174,27 @@ function makeDesignDraggable(card, handle, tbl) {
   handle.addEventListener("mousedown", (e) => {
     if (e.target.closest("input, button, select")) return; // no arrastres al editar
     e.preventDefault();
-    const p0 = tblPos(tbl);
-    const start = { x: e.clientX, y: e.clientY, left: p0.x, top: p0.y };
+    // Si la agarrada está marcada con otras, se mueven TODAS. Cada una guarda
+    // de dónde salió, porque el desplazamiento se aplica a su propio sitio y
+    // no al de la agarrada: así el grupo conserva su forma.
+    const enBloque = dzMarcada(tbl.id) ? dzTablasMarcadas() : [tbl];
+    const quienes = (enBloque.length > 1 ? enBloque : [tbl]).map((x) => {
+      const p = tblPos(x);
+      return { tbl: x, x0: p.x, y0: p.y, card: document.querySelector(`.dz-table[data-id="${x.id}"]`) };
+    });
+    const start = { x: e.clientX, y: e.clientY };
     const move = (ev) => {
-      const nx = Math.max(0, Math.round(start.left + (ev.clientX - start.x) / dzZoom));
-      const ny = Math.max(0, Math.round(start.top + (ev.clientY - start.y) / dzZoom));
-      setTblPos(tbl, nx, ny);
-      card.style.left = nx + "px";
-      card.style.top = ny + "px";
+      const dx = (ev.clientX - start.x) / dzZoom;
+      const dy = (ev.clientY - start.y) / dzZoom;
+      for (const q of quienes) {
+        const nx = Math.max(0, Math.round(q.x0 + dx));
+        const ny = Math.max(0, Math.round(q.y0 + dy));
+        setTblPos(q.tbl, nx, ny);
+        if (q.card) {
+          q.card.style.left = nx + "px";
+          q.card.style.top = ny + "px";
+        }
+      }
       drawDesignEdges();
     };
     const up = () => {
@@ -5882,6 +5939,74 @@ function renderPalette() {
 /** Lo que hay seleccionado en el árbol, o `null`. */
 let dzSel = null;
 
+/** Las tablas marcadas A LA VEZ, por id.
+ *
+ *  `dzSel` sigue mandando: es lo que se cuenta abajo, lo que se resalta en el
+ *  árbol y lo único que puede ser una relación o un dominio. Esto es solo el
+ *  puñado de tablas sobre el que actúan mover, alinear y repartir. Cuando hay
+ *  una sola marcada, las dos cosas dicen lo mismo; tener DOS estados sueltos
+ *  que pudieran contradecirse sería peor que tener uno que manda. */
+let dzVarias = new Set();
+
+/** Si una tabla está marcada, sea por `dzSel` o por el conjunto. */
+function dzMarcada(id) {
+  return dzVarias.has(id) || dzSelEs("table", id);
+}
+
+/** Las tablas marcadas de verdad, en el orden del modelo y solo las visibles:
+ *  alinear algo que no se ve movería cosas a ciegas. */
+function dzTablasMarcadas() {
+  return dzVisible().filter((t) => dzMarcada(t.id));
+}
+
+/** Suelta lo marcado. Se llama al CAMBIAR de modelo, no al cambiarlo.
+ *
+ *  Hace falta porque los ids se reparten por orden (t1, t2, t3…), asi que el
+ *  modelo nuevo los reutiliza y la marca de antes se quedaba pegada a tablas
+ *  que no tienen nada que ver. Deshacer no pasa por aqui a proposito: ahi es el
+ *  MISMO modelo un paso atras, y perder la seleccion en cada Ctrl+Z seria
+ *  perder el sitio donde estabas trabajando. */
+function dzSoltarSeleccion() {
+  dzVarias = new Set();
+  dzSel = null;
+}
+
+/** Marca todas las tablas que se ven ahora mismo.
+ *
+ *  Las que se ven, no las que hay: dentro de un área temática, Ctrl+E tiene que
+ *  marcar ESA área y no arrastrar tablas de otras que ni siquiera están en
+ *  pantalla. */
+function dzMarcarTodas() {
+  const todas = dzVisible();
+  if (!todas.length) return;
+  dzVarias = new Set(todas.map((t) => t.id));
+  dzSel = { kind: "table", id: todas[0].id };
+  renderTree();
+  renderStatus();
+  marcarSeleccion();
+}
+
+/** Marca o desmarca una tabla sin tocar las demás (Ctrl+clic).
+ *
+ *  Al quitar la principal hay que pasarle el mando a otra, porque si no la
+ *  tabla seguiría resaltada —`dzMarcada` mira también a `dzSel`— y el usuario
+ *  habría pulsado para nada. */
+function dzAlternaMarca(id) {
+  if (dzMarcada(id)) {
+    dzVarias.delete(id);
+    if (dzSelEs("table", id)) {
+      const otra = [...dzVarias][0];
+      dzSel = otra ? { kind: "table", id: otra } : null;
+    }
+  } else {
+    dzVarias.add(id);
+    dzSel = { kind: "table", id };
+  }
+  renderTree();
+  renderStatus();
+  marcarSeleccion();
+}
+
 function dzSelEs(kind, id) {
   return !!dzSel && dzSel.kind === kind && dzSel.id === id;
 }
@@ -5889,6 +6014,8 @@ function dzSelEs(kind, id) {
 /** Selecciona un objeto, lo deja a la vista en el lienzo y lo cuenta abajo. */
 function dzSelect(kind, id) {
   dzSel = { kind, id };
+  // Un clic normal empieza de cero: lo de antes deja de estar marcado.
+  dzVarias = kind === "table" ? new Set([id]) : new Set();
   // Un area no se «selecciona»: se mira. Y llevar a una tabla que no esta en el
   // recorte de ahora significa salir del recorte, porque si no el clic no hace
   // nada visible —es lo que pasa al pulsar un problema de una tabla oculta—.
@@ -5908,7 +6035,7 @@ function dzSelect(kind, id) {
 /** Pinta el resalte de lo seleccionado sin rehacer el lienzo entero. */
 function marcarSeleccion() {
   document.querySelectorAll(".dz-table").forEach((c) => {
-    c.classList.toggle("sel", dzSelEs("table", c.dataset.id));
+    c.classList.toggle("sel", dzMarcada(c.dataset.id));
   });
   document.querySelectorAll("#dz-edges polyline").forEach((p) => {
     p.classList.toggle("sel", dzSelEs("relation", p.dataset.id));
@@ -6462,6 +6589,13 @@ function renderStatus() {
   if (!el) return;
   const plural = (n, uno, varios) => (n === 1 ? t(uno) : t(varios).replace("{n}", n));
 
+  // Con varias marcadas, lo que importa es cuántas son: los datos de una sola
+  // de ellas no dicen nada del grupo.
+  const marcadas = dzTablasMarcadas();
+  if (marcadas.length > 1) {
+    el.textContent = t("dz.stMarked").replace("{n}", marcadas.length);
+    return;
+  }
   if (dzSel && dzSel.kind === "table") {
     const tbl = dzTableById(dzSel.id);
     if (tbl) {
@@ -6886,12 +7020,141 @@ document.getElementById("add-schema").addEventListener("click", nuevoEsquema);
 
 document.getElementById("design-area").addEventListener("change", (e) => setArea(e.target.value));
 
+/** La caja de una tabla en coordenadas del MODELO.
+ *
+ *  Se mide con `offsetWidth`/`offsetHeight` y no con `getBoundingClientRect`,
+ *  porque los primeros no los toca el zoom y los segundos sí: alinear al 50 %
+ *  con medidas de pantalla dejaría las tablas a mitad de camino. */
+function dzCaja(tbl) {
+  const p = tblPos(tbl);
+  const card = document.querySelector(`.dz-table[data-id="${tbl.id}"]`);
+  return {
+    tbl,
+    x: p.x,
+    y: p.y,
+    w: card ? card.offsetWidth : 220,
+    h: card ? card.offsetHeight : 90,
+  };
+}
+
+/** Alinea las tablas marcadas.
+ *
+ *  La referencia es el BORDE del grupo y no la tabla principal: al marcar
+ *  cinco tablas con el recuadro no hay ninguna que sea «la buena», y tomar la
+ *  última pulsada haría que el mismo botón diera resultados distintos según el
+ *  orden en que se marcaron. */
+function dzAlinear(como) {
+  const cajas = dzTablasMarcadas().map(dzCaja);
+  if (cajas.length < 2) return;
+  const izq = Math.min(...cajas.map((c) => c.x));
+  const der = Math.max(...cajas.map((c) => c.x + c.w));
+  const arr = Math.min(...cajas.map((c) => c.y));
+  const aba = Math.max(...cajas.map((c) => c.y + c.h));
+  for (const c of cajas) {
+    let { x, y } = c;
+    if (como === "izq") x = izq;
+    else if (como === "der") x = der - c.w;
+    else if (como === "arr") y = arr;
+    else if (como === "aba") y = aba - c.h;
+    else if (como === "cenv") x = Math.round((izq + der) / 2 - c.w / 2);
+    else if (como === "cenh") y = Math.round((arr + aba) / 2 - c.h / 2);
+    setTblPos(c.tbl, Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
+  }
+  saveDesign();
+  renderDesigner();
+}
+
+/** Reparte el hueco entre las marcadas a partes iguales.
+ *
+ *  Las de los extremos no se mueven —son las que marcan el hueco— y las de en
+ *  medio se recolocan dejando el MISMO espacio entre tarjetas. Es el espacio
+ *  entre bordes y no entre esquinas: con tarjetas de anchos distintos, repartir
+ *  las esquinas deja huecos desiguales a la vista, que es justo lo que se
+ *  quería arreglar. */
+function dzRepartir(eje) {
+  const cajas = dzTablasMarcadas().map(dzCaja);
+  if (cajas.length < 3) return; // con dos no hay nada que repartir
+  const hor = eje === "h";
+  cajas.sort((a, b) => (hor ? a.x - b.x : a.y - b.y));
+  const tam = (c) => (hor ? c.w : c.h);
+  const ini = hor ? cajas[0].x : cajas[0].y;
+  const ultima = cajas[cajas.length - 1];
+  const fin = (hor ? ultima.x + ultima.w : ultima.y + ultima.h);
+  const ocupado = cajas.reduce((n, c) => n + tam(c), 0);
+  const hueco = (fin - ini - ocupado) / (cajas.length - 1);
+  let donde = ini;
+  for (const c of cajas) {
+    const v = Math.max(0, Math.round(donde));
+    setTblPos(c.tbl, hor ? v : c.x, hor ? c.y : v);
+    donde += tam(c) + hueco;
+  }
+  saveDesign();
+  renderDesigner();
+}
+
+/** El recuadro de selección: se arrastra sobre el lienzo vacío y se queda con
+ *  las tablas que toca.
+ *
+ *  Toca, no contiene: en ERwin basta con rozar una tabla para llevársela, y
+ *  exigir rodearla entera obliga a barridos enormes en un modelo apretado. */
+function dzEmpiezaBanda(e) {
+  const zona = document.getElementById("dz-scale");
+  if (!zona) return;
+  const ini = dzPunto(e);
+  const banda = document.createElement("div");
+  banda.className = "dz-banda";
+  zona.appendChild(banda);
+  const pinta = (p) => {
+    banda.style.left = Math.min(ini.x, p.x) + "px";
+    banda.style.top = Math.min(ini.y, p.y) + "px";
+    banda.style.width = Math.abs(p.x - ini.x) + "px";
+    banda.style.height = Math.abs(p.y - ini.y) + "px";
+  };
+  pinta(ini);
+  let movido = false;
+  const move = (ev) => {
+    const p = dzPunto(ev);
+    if (Math.abs(p.x - ini.x) > 3 || Math.abs(p.y - ini.y) > 3) movido = true;
+    pinta(p);
+    if (!movido) return;
+    const caja = {
+      x1: Math.min(ini.x, p.x), y1: Math.min(ini.y, p.y),
+      x2: Math.max(ini.x, p.x), y2: Math.max(ini.y, p.y),
+    };
+    const dentro = dzVisible().filter((t) => {
+      const c = dzCaja(t);
+      return c.x < caja.x2 && caja.x1 < c.x + c.w && c.y < caja.y2 && caja.y1 < c.y + c.h;
+    });
+    dzVarias = new Set(dentro.map((t) => t.id));
+    dzSel = dentro.length ? { kind: "table", id: dentro[0].id } : null;
+    marcarSeleccion();
+    // La cuenta se refresca MIENTRAS se barre: es lo que dice cuantas te vas a
+    // llevar, y verla con el numero de antes enganiaria justo cuando hace
+    // falta. El arbol no, que rehacerlo entero en cada movimiento del raton
+    // cuesta demasiado para lo poco que aporta a medio barrido.
+    renderStatus();
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    banda.remove();
+    // Un clic seco en el vacío no es un recuadro: es soltar la selección.
+    if (!movido) { dzVarias = new Set(); dzSel = null; marcarSeleccion(); }
+    renderTree();
+    renderStatus();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
 // Con la herramienta de tabla armada, se pulsa en el lienzo y la tabla nace
 // ahí. Es la diferencia entre colocar y que te la coloquen: el botón «+ Tabla»
 // la deja donde le toca por orden, y en un modelo grande eso casi nunca es
 // donde la quieres.
 document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
-  if (dzTool !== "table" || e.target.closest(".dz-table")) return;
+  if (e.target.closest(".dz-table")) return;
+  if (dzTool === "select" && e.button === 0) { dzEmpiezaBanda(e); return; }
+  if (dzTool !== "table") return;
   const p = dzPunto(e);
   const nueva = {
     id: "t" + design.seq++,
@@ -6947,14 +7210,17 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!e.ctrlKey && !e.metaKey) return;
   const k = e.key.toLowerCase();
-  if (k !== "z" && k !== "y") return;
+  if (k !== "z" && k !== "y" && k !== "e") return;
   const d = document.getElementById("designer");
   if (!d || d.hidden) return;
   if (document.querySelector(".dz-modal-back")) return;
   const foco = document.activeElement;
   if (foco && (foco.tagName === "INPUT" || foco.tagName === "TEXTAREA" || foco.isContentEditable)) return;
   e.preventDefault();
-  if (k === "y" || (k === "z" && e.shiftKey)) dzRehacer();
+  // Ctrl+E y no Ctrl+A para marcar todas: Ctrl+A es «seleccionar todo el
+  // texto» en cualquier caja, y robarselo aqui dentro confunde mas que ayuda.
+  if (k === "e") dzMarcarTodas();
+  else if (k === "y" || (k === "z" && e.shiftKey)) dzRehacer();
   else dzDeshacer();
 });
 
@@ -7010,6 +7276,7 @@ async function modeloNuevo() {
   let ok = false;
   try { ok = await askConfirm(t("dz.clearConfirm")); } catch { ok = false; }
   if (!ok) return;
+  dzSoltarSeleccion();
   design = migrateDesign({ tables: [], relations: [], schemas: [], domains: [], seq: 1, dialect: design.dialect, version: design.version });
   saveDesign();
   renderDesigner();
@@ -7621,6 +7888,7 @@ async function leerDeLaBase(lado) {
     // El dialecto pasa a ser el de la base que se acaba de leer: seguir con el
     // de antes marcaria como desconocido cada tipo que es perfectamente valido.
     await applyDialect(cfg.engine);
+    dzSoltarSeleccion();
     design = esquemaAModelo(sch);
     saveDesign();
     renderDesigner();
@@ -7647,6 +7915,7 @@ async function cargarEjemplo(ej) {
     try { ok = await askConfirm(t("dz.ejLoad")); } catch { ok = false; }
     if (!ok) return;
   }
+  dzSoltarSeleccion();
   design = ejConstruir(ej);
   saveDesign();
   renderDesigner();
@@ -7773,6 +8042,21 @@ dzMenuBar(document.getElementById("dz-menubar"), [
   { clave: "dz.mbEdit", items: () => [
     { label: t("dz.mUndo"), hint: t("dz.mUndoHint"), off: !dzPuedeDeshacer(), run: dzDeshacer },
     { label: t("dz.mRedo"), hint: t("dz.mRedoHint"), off: !dzPuedeRehacer(), run: dzRehacer },
+    null,
+    { label: t("dz.mSelAll"), hint: t("dz.mSelAllHint"), off: dzVisible().length < 1, run: dzMarcarTodas },
+    { label: t("dz.mAlign"), hint: dzTablasMarcadas().length < 2 ? t("dz.mAlignHint") : "",
+      off: dzTablasMarcadas().length < 2, sub: () => [
+      { label: t("dz.alLeft"), run: () => dzAlinear("izq") },
+      { label: t("dz.alCenterV"), run: () => dzAlinear("cenv") },
+      { label: t("dz.alRight"), run: () => dzAlinear("der") },
+      null,
+      { label: t("dz.alTop"), run: () => dzAlinear("arr") },
+      { label: t("dz.alCenterH"), run: () => dzAlinear("cenh") },
+      { label: t("dz.alBottom"), run: () => dzAlinear("aba") },
+      null,
+      { label: t("dz.alDistH"), off: dzTablasMarcadas().length < 3, run: () => dzRepartir("h") },
+      { label: t("dz.alDistV"), off: dzTablasMarcadas().length < 3, run: () => dzRepartir("v") },
+    ] },
   ] },
   { clave: "dz.mbInsert", items: () => [
     { label: t("dz.tipTable"), run: nuevaTabla },
@@ -8164,6 +8448,7 @@ async function modeloAbrir() {
       try { ok = await askConfirm(t("dz.openConfirm")); } catch { ok = false; }
       if (!ok) return;
     }
+    dzSoltarSeleccion();
     design = cargado;
     saveDesign();
     await applyDialect(design.dialect || DZ_DIALECT_DEFAULT);

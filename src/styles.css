@@ -634,6 +634,12 @@ body.dz-full #design-output {
 /* La capa que se escala. `transform-origin` arriba a la izquierda para que las
    coordenadas del modelo y las de la pantalla solo se diferencien en un factor,
    sin un desplazamiento que habria que arrastrar por todas las cuentas. */
+/* El recuadro de seleccion. Va DENTRO de .dz-scale, en coordenadas del
+   modelo, para que al 50 % siga encima de lo que se esta barriendo. */
+.dz-banda { position: absolute; z-index: 5; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid var(--accent); border-radius: 3px; }
+
 .dz-zoom { position: relative; }
 .dz-scale { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 
