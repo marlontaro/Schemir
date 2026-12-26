@@ -118,18 +118,26 @@ const I18N = {
     "dz.piSummary": "{n} tablas y {r} relaciones.",
     "dz.piClean": "Entró entero: el archivo decía todo lo que hace falta.",
     "dz.piHeading": "Lo que se supuso o no se pudo traer:",
-    "dz.piGuessType": "Prisma solo dice `{p}` en {n} columnas, y eso no lleva ni tipo exacto ni longitud. Se puso `{s}`: {c}.",
     "dz.piGuessType1": "{c}: Prisma solo dice `{p}`, que no lleva ni tipo exacto ni longitud. Se puso `{s}`.",
+    "dz.piGuessType": "Prisma solo dice `{p}` en {n} columnas, y eso no lleva ni tipo exacto ni longitud. Se puso `{s}`: {c}.",
+    "dz.piNativeUnknown1": "{c}: el tipo nativo `{t}` no existe en este motor. Se eligió uno equivalente.",
+    "dz.piNativeUnknown": "El tipo nativo `{t}` no existe en este motor, en {n} columnas. Se eligió uno equivalente: {c}.",
+    "dz.piUnknownType1": "{c}: `{p}` no se parece a ningún tipo de este motor. Quedó como texto.",
+    "dz.piUnknownType": "`{p}` no se parece a ningún tipo de este motor, en {n} columnas. Quedaron como texto: {c}.",
+    "dz.piEnum1": "{c}: el enum `{e}` bajó a texto con una comprobación que acepta los mismos valores.",
+    "dz.piEnum": "El enum `{e}` bajó a texto en {n} columnas, con una comprobación que acepta los mismos valores: {c}.",
+    "dz.piCalcStored1": "{c}: el archivo no dice si la calculada va almacenada. En PostgreSQL es la única forma.",
+    "dz.piCalcStored": "El archivo no dice si la calculada va almacenada, en {n} columnas. En PostgreSQL es la única forma: {c}.",
+    "dz.piUpdatedAt1": "{c}: `@updatedAt` lo lleva Prisma al grabar, no la base. No tiene equivalente aquí.",
+    "dz.piUpdatedAt": "{n} columnas con `@updatedAt`: lo lleva Prisma al grabar, no la base, así que no tiene equivalente aquí ({c}).",
+    "dz.piView1": "`{c}` es una vista de Prisma. Entró como tabla: el diseñador no modela vistas.",
+    "dz.piView": "{n} vistas de Prisma entraron como tablas: el diseñador no modela vistas ({c}).",
+    "dz.piTypeBlock1": "`{c}` es un `type` incrustado, de Mongo. No tiene equivalente en una base relacional.",
+    "dz.piTypeBlock": "{n} bloques `type` incrustados, de Mongo. No tienen equivalente en una base relacional ({c}).",
+    "dz.piIgnored1": "`{c}` está marcada con `@@ignore` en Prisma. Aquí entró igual.",
+    "dz.piIgnored": "{n} modelos marcados con `@@ignore` en Prisma. Aquí entraron igual ({c}).",
     "dz.piAndMore": " y {m} más",
-    "dz.piNativeUnknown": "{d}: el tipo nativo `{t}` no existe en este motor. Se eligió uno equivalente.",
-    "dz.piUnknownType": "{d}: `{p}` no se parece a ningún tipo de este motor. Quedó como texto.",
-    "dz.piEnum": "{d}: el enum `{e}` bajó a texto con una comprobación que acepta los mismos valores.",
     "dz.piManyToMany": "{a} y {b} se relacionan de muchos a muchos. Prisma no escribe la tabla de en medio, así que se creó `{t}`.",
-    "dz.piCalcStored": "{d}: el archivo no dice si la calculada va almacenada. En PostgreSQL es la única forma.",
-    "dz.piUpdatedAt": "{d}: `@updatedAt` lo lleva Prisma al grabar, no la base. No tiene equivalente aquí.",
-    "dz.piView": "`{m}` es una vista de Prisma. Entró como tabla: el diseñador no modela vistas.",
-    "dz.piTypeBlock": "`{m}` es un `type` incrustado, de Mongo. No tiene equivalente en una base relacional.",
-    "dz.piIgnored": "`{m}` está marcada con `@@ignore` en Prisma. Aquí entró igual.",
     "dz.saveModelHint": "Escribe el modelo en un .xml",
     "dz.exportSqlHint": "El script que crea el modelo entero",
     "dz.exportPrismaHint": "El schema.prisma equivalente",
@@ -682,18 +690,26 @@ const I18N = {
     "dz.piSummary": "{n} tables and {r} relations.",
     "dz.piClean": "Nothing was lost: the file said everything that was needed.",
     "dz.piHeading": "What was assumed or could not be brought over:",
-    "dz.piGuessType": "Prisma only says `{p}` for {n} columns, which carries neither an exact type nor a length. Used `{s}`: {c}.",
     "dz.piGuessType1": "{c}: Prisma only says `{p}`, which carries neither an exact type nor a length. Used `{s}`.",
+    "dz.piGuessType": "Prisma only says `{p}` for {n} columns, which carries neither an exact type nor a length. Used `{s}`: {c}.",
+    "dz.piNativeUnknown1": "{c}: the native type `{t}` does not exist in this engine. An equivalent was chosen.",
+    "dz.piNativeUnknown": "The native type `{t}` does not exist in this engine, in {n} columns. An equivalent was chosen: {c}.",
+    "dz.piUnknownType1": "{c}: `{p}` matches no type in this engine. Left as text.",
+    "dz.piUnknownType": "`{p}` matches no type in this engine, in {n} columns. They were left as text: {c}.",
+    "dz.piEnum1": "{c}: the `{e}` enum became text with a check that accepts the same values.",
+    "dz.piEnum": "The `{e}` enum became text in {n} columns, with a check that accepts the same values: {c}.",
+    "dz.piCalcStored1": "{c}: the file does not say whether the computed column is stored. On PostgreSQL that is the only option.",
+    "dz.piCalcStored": "The file does not say whether the computed column is stored, in {n} columns. On PostgreSQL that is the only option: {c}.",
+    "dz.piUpdatedAt1": "{c}: `@updatedAt` is kept by Prisma on write, not by the database. It has no equivalent here.",
+    "dz.piUpdatedAt": "{n} columns with `@updatedAt`: Prisma keeps it on write, not the database, so it has no equivalent here ({c}).",
+    "dz.piView1": "`{c}` is a Prisma view. It came in as a table: the designer does not model views.",
+    "dz.piView": "{n} Prisma views came in as tables: the designer does not model views ({c}).",
+    "dz.piTypeBlock1": "`{c}` is an embedded `type`, from Mongo. It has no equivalent in a relational database.",
+    "dz.piTypeBlock": "{n} embedded `type` blocks, from Mongo. They have no equivalent in a relational database ({c}).",
+    "dz.piIgnored1": "`{c}` is marked `@@ignore` in Prisma. It came in anyway.",
+    "dz.piIgnored": "{n} models marked `@@ignore` in Prisma. They came in anyway ({c}).",
     "dz.piAndMore": " and {m} more",
-    "dz.piNativeUnknown": "{d}: the native type `{t}` does not exist in this engine. An equivalent was chosen.",
-    "dz.piUnknownType": "{d}: `{p}` matches no type in this engine. Left as text.",
-    "dz.piEnum": "{d}: the `{e}` enum became text with a check that accepts the same values.",
     "dz.piManyToMany": "{a} and {b} are many-to-many. Prisma does not write the join table, so `{t}` was created.",
-    "dz.piCalcStored": "{d}: the file does not say whether the computed column is stored. On PostgreSQL that is the only option.",
-    "dz.piUpdatedAt": "{d}: `@updatedAt` is kept by Prisma on write, not by the database. It has no equivalent here.",
-    "dz.piView": "`{m}` is a Prisma view. It came in as a table: the designer does not model views.",
-    "dz.piTypeBlock": "`{m}` is an embedded `type`, from Mongo. It has no equivalent in a relational database.",
-    "dz.piIgnored": "`{m}` is marked `@@ignore` in Prisma. It came in anyway.",
     "dz.saveModelHint": "Writes the model to an .xml",
     "dz.exportSqlHint": "The script that creates the whole model",
     "dz.exportPrismaHint": "The matching schema.prisma",
@@ -7975,7 +7991,6 @@ function prismaTipoASql(tipo, nativo, avisos, donde) {
   // Los tipos supuestos no se cuentan de uno en uno: en SQLite, donde Prisma no
   // admite tipos nativos, saldria un aviso por columna y la lista entera se
   // volveria ilegible. Se juntan por causa y se rinden al final.
-  const anota = (p, sql) => (avisos.tipos = avisos.tipos || []).push({ p, sql, donde });
   // 1) El nativo, si viene: es lo unico exacto que trae el archivo.
   if (nativo) {
     // El digito de `DateTime2` cuenta: sin el, el tipo vuelve como `datetime`.
@@ -7986,20 +8001,27 @@ function prismaTipoASql(tipo, nativo, avisos, donde) {
         const hallado = dzFind(sql);
         if (hallado) return conArgs(hallado, partes[0], partes[1], true);
       }
-      avisos.push(t("dz.piNativeUnknown").replace("{t}", nativo).replace("{d}", donde));
+      avisa(avisos, "dz.piNativeUnknown", donde, { t: nativo });
     }
   }
   // 2) Sin nativo: el primero de los candidatos que el motor tenga.
   for (const cand of DZ_PRISMA_ESCALAR[tipo] || []) {
     const hallado = dzFind(cand);
     if (hallado) {
-      if (!nativo) anota(tipo, hallado.name);
-      return conArgs(hallado);
+      const puesto = conArgs(hallado);
+      // Se avisa cuando se ha INVENTADO UN NUMERO, no por cada columna.
+      // `Int` -> `integer` no pierde nada: el motor tiene un entero y es ese.
+      // `String` -> `varchar(255)` si: la longitud no estaba en el archivo y
+      // 255 me la he sacado yo. Avisar de los dos por igual convertia el
+      // resumen en ciento treinta lineas que no decian nada, y entonces
+      // tampoco se leian las que si.
+      if (!nativo && puesto.a !== "") avisa(avisos, "dz.piGuessType", donde, { p: tipo, s: hallado.name });
+      return puesto;
     }
   }
   // 3) Ni eso: lo que haya de texto, para no dejar la columna sin tipo.
   const ult = dzFind("nvarchar") || dzFind("varchar") || dzFind("text") || (dz && dz.types[0]);
-  avisos.push(t("dz.piUnknownType").replace("{p}", tipo).replace("{d}", donde));
+  avisa(avisos, "dz.piUnknownType", donde, { p: tipo });
   return ult ? conArgs(ult) : { type: tipo, a: "", b: "" };
 }
 
@@ -8056,15 +8078,40 @@ function prismaDefaultASql(crudo) {
   return "";
 }
 
-/** Junta los tipos supuestos por la pareja (lo que dijo Prisma, lo que se puso). */
-function agrupaPorTipo(lista) {
-  const m = new Map();
-  for (const x of lista) {
-    const k = x.p + "\u0001" + x.sql;
-    if (!m.has(k)) m.set(k, { p: x.p, sql: x.sql, donde: [] });
-    m.get(k).donde.push(x.donde);
+/** Los avisos del importador, agrupados por causa.
+ *
+ *  Importar un esquema de verdad —ochenta tablas— daba cuarenta lineas, y
+ *  veintitantas eran el MISMO aviso cambiando el nombre de la columna. Una
+ *  lista asi no se lee: se cierra. Se junta por causa, se cuenta, y se nombran
+ *  unos pocos para saber donde mirar. */
+function nuevosAvisos() {
+  return { grupos: new Map(), sueltos: [] };
+}
+
+/** Un aviso agrupable: `clave` es la causa, `donde` el sitio, `extra` lo que
+ *  cambia dentro de la frase (el tipo, el enum…). Dos avisos se juntan cuando
+ *  coinciden la causa Y el `extra`: «solo dice Int» y «solo dice String» son
+ *  dos cosas distintas aunque compartan plantilla. */
+function avisa(av, clave, donde, extra) {
+  const k = clave + "\u0001" + JSON.stringify(extra || {});
+  if (!av.grupos.has(k)) av.grupos.set(k, { clave, extra: extra || {}, donde: [] });
+  av.grupos.get(k).donde.push(donde);
+}
+
+/** Los sueltos primero —cada uno dice algo distinto— y los grupos despues. */
+function rindeAvisos(av) {
+  const out = [...av.sueltos];
+  for (const g of av.grupos.values()) {
+    const nombres = g.donde.slice(0, 4).join(", ");
+    const resto = g.donde.length - 4;
+    // Una sola vez lleva su propia frase: «en 1 columnas» no se dice.
+    let linea = t(g.donde.length === 1 ? g.clave + "1" : g.clave)
+      .replace("{n}", String(g.donde.length))
+      .replace("{c}", resto > 0 ? nombres + t("dz.piAndMore").replace("{m}", String(resto)) : nombres);
+    for (const [k, v] of Object.entries(g.extra)) linea = linea.split("{" + k + "}").join(v);
+    out.push(linea);
   }
-  return [...m.values()];
+  return out;
 }
 
 /** Parte la lista de un atributo de bloque: `[a, b]` -> ["a","b"]. */
@@ -8079,7 +8126,7 @@ function prismaLista(s) {
  *  Devuelve `{ d, avisos }`: el modelo y la lista de lo que se supuso o no se
  *  pudo traer. La lista no es un adorno; es la mitad util del importador. */
 function prismaAModelo(txt) {
-  const avisos = [];
+  const avisos = nuevosAvisos();
   const lineas = String(txt || "").split(/\r?\n/);
 
   // ── Primera pasada: los bloques ──
@@ -8108,7 +8155,11 @@ function prismaAModelo(txt) {
       while (i < lineas.length && prof > 0) {
         const c = lineas[i];
         prof += (c.match(/\{/g) || []).length - (c.match(/\}/g) || []).length;
+        // La linea que cierra puede traer algo delante —`@@map("users") }`— y
+        // descartarla entera perdia ese atributo. `prisma format` pone la llave
+        // sola, pero un archivo escrito a mano no tiene por que.
         if (prof > 0) cuerpo.push(c);
+        else { const antes = c.replace(/\}\s*$/, ""); if (antes.trim()) cuerpo.push(antes); }
         i++;
       }
     } else {
@@ -8121,9 +8172,9 @@ function prismaAModelo(txt) {
         .map((x) => x.trim()).filter((x) => x && !x.startsWith("//") && !x.startsWith("@")));
     } else if (clase === "model" || clase === "view") {
       modelos.push({ nombre, doc: doc.join("\n"), lineas: cuerpo });
-      if (clase === "view") avisos.push(t("dz.piView").replace("{m}", nombre));
+      if (clase === "view") avisa(avisos, "dz.piView", nombre);
     } else {
-      avisos.push(t("dz.piTypeBlock").replace("{m}", nombre));
+      avisa(avisos, "dz.piTypeBlock", nombre);
     }
     doc = [];
   }
@@ -8183,7 +8234,7 @@ function prismaAModelo(txt) {
         else if (/^@@index\b/.test(l)) idxBloque.push({ name: "", unique: false, cols: prismaLista(l) });
         else if (/^@@map\b/.test(l)) { const q = /"([^"]*)"/.exec(l); if (q) tbl.name = q[1]; }
         else if (/^@@schema\b/.test(l)) { const q = /"([^"]*)"/.exec(l); if (q) tbl.schema = q[1]; }
-        else if (/^@@ignore\b/.test(l)) avisos.push(t("dz.piIgnored").replace("{m}", mo.nombre));
+        else if (/^@@ignore\b/.test(l)) avisa(avisos, "dz.piIgnored", mo.nombre);
         docCampo = [];
         continue;
       }
@@ -8241,7 +8292,7 @@ function prismaAModelo(txt) {
       if (esEnum) {
         const vals = enums.get(tipo).map((v) => "'" + v.replace(/'/g, "''") + "'").join(", ");
         if (vals) tbl.checks.push({ name: "", expr: `${col.name} IN (${vals})` });
-        avisos.push(t("dz.piEnum").replace("{e}", tipo).replace("{d}", `${mo.nombre}.${campo}`));
+        avisa(avisos, "dz.piEnum", `${mo.nombre}.${campo}`, { e: tipo });
       }
 
       // Calculada: nuestra propia convencion al exportar.
@@ -8253,7 +8304,7 @@ function prismaAModelo(txt) {
         const almacenada = !!calc[1] || design.dialect === "postgres";
         col.auto = almacenada ? "calcStored" : "calc";
         if (!calc[1] && design.dialect === "postgres") {
-          avisos.push(t("dz.piCalcStored").replace("{d}", `${mo.nombre}.${campo}`));
+          avisa(avisos, "dz.piCalcStored", `${mo.nombre}.${campo}`);
         }
       } else {
         const def = /@default\s*\(([\s\S]*?)\)\s*(?:@|$)/.exec(resto + " ");
@@ -8262,7 +8313,7 @@ function prismaAModelo(txt) {
         else if (/^(uuid|cuid)\(\)$/.test(dv)) col.auto = "uuid";
         else col.def = prismaDefaultASql(dv);
       }
-      if (/@updatedAt\b/.test(resto)) avisos.push(t("dz.piUpdatedAt").replace("{d}", `${mo.nombre}.${campo}`));
+      if (/@updatedAt\b/.test(resto)) avisa(avisos, "dz.piUpdatedAt", `${mo.nombre}.${campo}`);
       if (/@unique\b/.test(resto)) tbl.indexes.push({ name: "", unique: true, cols: [col.name] });
 
       tbl.columns.push(col);
@@ -8345,17 +8396,7 @@ function prismaAModelo(txt) {
       cols: [{ from: puente.columns[0].name, to: ka.name }], onDelete: "", onUpdate: "", verb: "", verbInv: "" });
     d.relations.push({ id: "r" + d.seq++, name: "", fromTable: puente.id, toTable: tb.id,
       cols: [{ from: puente.columns[1].name, to: kb.name }], onDelete: "", onUpdate: "", verb: "", verbInv: "" });
-    avisos.push(t("dz.piManyToMany").replace("{a}", ta.name).replace("{b}", tb.name).replace("{t}", puente.name));
-  }
-
-  // Los tipos supuestos, agrupados por causa.
-  for (const g of agrupaPorTipo(avisos.tipos || [])) {
-    const nombres = g.donde.slice(0, 4).join(", ");
-    const resto = g.donde.length - 4;
-    // Una sola columna lleva su propia frase: «en 1 columnas» no se dice.
-    avisos.push(t(g.donde.length === 1 ? "dz.piGuessType1" : "dz.piGuessType")
-      .replace("{p}", g.p).replace("{s}", g.sql).replace("{n}", String(g.donde.length))
-      .replace("{c}", resto > 0 ? nombres + t("dz.piAndMore").replace("{m}", String(resto)) : nombres));
+    avisos.sueltos.push(t("dz.piManyToMany").replace("{a}", ta.name).replace("{b}", tb.name).replace("{t}", puente.name));
   }
 
   // Sin `@@schema`, la tabla esta en el de siempre. Se escribe en vez de
@@ -8369,7 +8410,7 @@ function prismaAModelo(txt) {
   for (const tt of d.tables) {
     if (tt.schema && !d.schemas.includes(tt.schema)) d.schemas.push(tt.schema);
   }
-  return { d: migrateDesign(d), avisos };
+  return { d: migrateDesign(d), avisos: rindeAvisos(avisos) };
 }
 
 // ── El diagrama como imagen ─────────────────────────────────────────────────
