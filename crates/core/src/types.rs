@@ -486,6 +486,28 @@ pub fn uuid_default(d: Dialect) -> Option<&'static str> {
     }
 }
 
+/// La expresión del `DEFAULT` que da la fecha y la hora de ahora.
+///
+/// Los cuatro motores saben hacerlo y cada uno lo escribe a su manera. Está
+/// aquí y no en la pantalla porque es un hecho del motor, como el `uuid_default`
+/// de arriba: la pantalla pregunta, no decide.
+pub fn now_default(d: Dialect) -> &'static str {
+    match d {
+        // GETDATE y no SYSDATETIME: es la que lleva ahí desde siempre y la que
+        // escribe la propia herramienta de Microsoft. SYSDATETIME tiene más
+        // precisión, pero cambiarla por su cuenta sería cambiar el tipo del
+        // valor por defecto sin que nadie lo haya pedido.
+        Dialect::SqlServer => "GETDATE()",
+        // `now()` y `CURRENT_TIMESTAMP` son la misma función en PostgreSQL;
+        // `now()` es la forma nativa y la que devuelve el catálogo al leer.
+        Dialect::Postgres => "now()",
+        // MySQL admite `NOW()`, pero en un DEFAULT solo acepta la palabra
+        // reservada, y sin paréntesis.
+        Dialect::MySql => "CURRENT_TIMESTAMP",
+        Dialect::Sqlite => "CURRENT_TIMESTAMP",
+    }
+}
+
 /// Busca un tipo por nombre, sin distinguir mayúsculas.
 // ───────────────────────── Tipos entre motores ──────────────────────────────
 //
@@ -1265,6 +1287,15 @@ mod tests {
         assert_eq!(uuid_default(Dialect::Postgres), Some("gen_random_uuid()"));
         // SQLite no trae generador de uuid y no se inventa ninguno.
         assert_eq!(uuid_default(Dialect::Sqlite), None);
+    }
+
+    #[test]
+    fn cada_motor_escribe_ahora_a_su_manera() {
+        assert_eq!(now_default(Dialect::SqlServer), "GETDATE()");
+        assert_eq!(now_default(Dialect::Postgres), "now()");
+        // Sin paréntesis: en un DEFAULT, MySQL solo acepta la palabra reservada.
+        assert_eq!(now_default(Dialect::MySql), "CURRENT_TIMESTAMP");
+        assert_eq!(now_default(Dialect::Sqlite), "CURRENT_TIMESTAMP");
         assert!(uuid_types(Dialect::Sqlite).is_empty());
     }
 

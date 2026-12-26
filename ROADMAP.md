@@ -886,6 +886,32 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Traer un esquema de Prisma.** El diseñador ya exportaba a Prisma; ahora también lo lee.
+  Lo difícil no era leer el archivo —la gramática de Prisma es pequeña y el modelo de
+  destino ya estaba definido por `esquemaAModelo`— sino que **Prisma guarda menos que el
+  modelo**: `prismaType` es de muchos a uno, así que un `Float` no dice si era un
+  `decimal(18,2)` o un `double`, y un `String` no trae longitud. Eso no se arregla leyendo
+  mejor, porque no está en el archivo. De ahí las dos reglas: lo que el archivo diga se
+  respeta —los tipos nativos `@db.VarChar(200)` mandan sobre cualquier valor por omisión—,
+  y lo que no diga se supone **y se dice**, en un resumen al terminar. Los avisos van
+  agrupados por causa: en SQLite, donde Prisma no admite tipos nativos, uno por columna
+  habría dado una lista que nadie lee.
+
+  Para que la vuelta fuese de verdad, el exportador también cambió: escribe los tipos
+  nativos, el `@@map` con el nombre real de la tabla —Prisma exige que el modelo empiece
+  en mayúscula, así que `cliente` sale como `Cliente`—, el `onDelete`/`onUpdate` que Prisma
+  sí tiene y no se estaba usando, el nombre de cada comprobación, y los verbos de la
+  relación en un comentario, porque son la parte del modelo que se lee en voz alta y
+  perderlos en silencio es justo lo que el proyecto no hace. Resultado: de los doce casos
+  de prueba (tres ejemplos × cuatro motores), **nueve vuelven idénticos** hasta el nombre
+  del índice. Los tres que no son los de SQLite, y solo en la longitud: el conector de
+  SQLite de Prisma no admite tipos nativos, y SQLite no comprueba las longitudes de todos
+  modos.
+
+  De paso, `now_default` bajó al catálogo de Rust. Cómo escribe cada motor «ahora» es un
+  hecho del motor, como el `uuid_default` que tiene al lado; sin eso, un `GETDATE()` volvía
+  convertido en `CURRENT_TIMESTAMP`, que es lo mismo pero no es lo que había escrito.
+
 - **Capturas del README, y cómo rehacerlas.** Las tres eran de cuando el proyecto se llamaba
   *DataDiff* — el README enseñaba el **nombre anterior** del programa y un diseñador que ya no
   existe, y nadie se dio cuenta porque rehacerlas era un trabajo manual que no estaba escrito

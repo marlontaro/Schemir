@@ -108,6 +108,26 @@ const I18N = {
     "dz.tipSchema": "Esquema nuevo",
     "dz.tipExport": "Exportar",
     "dz.openModelHint": "Lee un .xml de Schemir",
+    "dz.mImportPrisma": "Importar Prisma…",
+    "dz.mImportPrismaHint": "Lee un schema.prisma y lo trae como modelo",
+    "dz.piNoModels": "El archivo no tiene ningún `model`. ¿Seguro que es un schema.prisma?",
+    "dz.piFail": "No se pudo leer el archivo de Prisma",
+    "dz.piTitle": "Esquema de Prisma importado",
+    "dz.piSummary": "{n} tablas y {r} relaciones.",
+    "dz.piClean": "Entró entero: el archivo decía todo lo que hace falta.",
+    "dz.piHeading": "Lo que se supuso o no se pudo traer:",
+    "dz.piGuessType": "Prisma solo dice `{p}` en {n} columnas, y eso no lleva ni tipo exacto ni longitud. Se puso `{s}`: {c}.",
+    "dz.piGuessType1": "{c}: Prisma solo dice `{p}`, que no lleva ni tipo exacto ni longitud. Se puso `{s}`.",
+    "dz.piAndMore": " y {m} más",
+    "dz.piNativeUnknown": "{d}: el tipo nativo `{t}` no existe en este motor. Se eligió uno equivalente.",
+    "dz.piUnknownType": "{d}: `{p}` no se parece a ningún tipo de este motor. Quedó como texto.",
+    "dz.piEnum": "{d}: el enum `{e}` bajó a texto con una comprobación que acepta los mismos valores.",
+    "dz.piManyToMany": "{a} y {b} se relacionan de muchos a muchos. Prisma no escribe la tabla de en medio, así que se creó `{t}`.",
+    "dz.piCalcStored": "{d}: el archivo no dice si la calculada va almacenada. En PostgreSQL es la única forma.",
+    "dz.piUpdatedAt": "{d}: `@updatedAt` lo lleva Prisma al grabar, no la base. No tiene equivalente aquí.",
+    "dz.piView": "`{m}` es una vista de Prisma. Entró como tabla: el diseñador no modela vistas.",
+    "dz.piTypeBlock": "`{m}` es un `type` incrustado, de Mongo. No tiene equivalente en una base relacional.",
+    "dz.piIgnored": "`{m}` está marcada con `@@ignore` en Prisma. Aquí entró igual.",
     "dz.saveModelHint": "Escribe el modelo en un .xml",
     "dz.exportSqlHint": "El script que crea el modelo entero",
     "dz.exportPrismaHint": "El schema.prisma equivalente",
@@ -646,6 +666,26 @@ const I18N = {
     "dz.tipSchema": "New schema",
     "dz.tipExport": "Export",
     "dz.openModelHint": "Reads a Schemir .xml",
+    "dz.mImportPrisma": "Import Prisma…",
+    "dz.mImportPrismaHint": "Reads a schema.prisma into a model",
+    "dz.piNoModels": "The file has no `model` block. Is it really a schema.prisma?",
+    "dz.piFail": "Could not read the Prisma file",
+    "dz.piTitle": "Prisma schema imported",
+    "dz.piSummary": "{n} tables and {r} relations.",
+    "dz.piClean": "Nothing was lost: the file said everything that was needed.",
+    "dz.piHeading": "What was assumed or could not be brought over:",
+    "dz.piGuessType": "Prisma only says `{p}` for {n} columns, which carries neither an exact type nor a length. Used `{s}`: {c}.",
+    "dz.piGuessType1": "{c}: Prisma only says `{p}`, which carries neither an exact type nor a length. Used `{s}`.",
+    "dz.piAndMore": " and {m} more",
+    "dz.piNativeUnknown": "{d}: the native type `{t}` does not exist in this engine. An equivalent was chosen.",
+    "dz.piUnknownType": "{d}: `{p}` matches no type in this engine. Left as text.",
+    "dz.piEnum": "{d}: the `{e}` enum became text with a check that accepts the same values.",
+    "dz.piManyToMany": "{a} and {b} are many-to-many. Prisma does not write the join table, so `{t}` was created.",
+    "dz.piCalcStored": "{d}: the file does not say whether the computed column is stored. On PostgreSQL that is the only option.",
+    "dz.piUpdatedAt": "{d}: `@updatedAt` is kept by Prisma on write, not by the database. It has no equivalent here.",
+    "dz.piView": "`{m}` is a Prisma view. It came in as a table: the designer does not model views.",
+    "dz.piTypeBlock": "`{m}` is an embedded `type`, from Mongo. It has no equivalent in a relational database.",
+    "dz.piIgnored": "`{m}` is marked `@@ignore` in Prisma. It came in anyway.",
     "dz.saveModelHint": "Writes the model to an .xml",
     "dz.exportSqlHint": "The script that creates the whole model",
     "dz.exportPrismaHint": "The matching schema.prisma",
@@ -7651,6 +7691,21 @@ function prismaDefault(c) {
   return alMotor;
 }
 
+/** Las acciones al borrar o actualizar, como las escribe Prisma. `NO ACTION` es
+ *  lo que hace el motor sin que nadie diga nada, asi que no se escribe. */
+const DZ_PRISMA_ACCION = {
+  "CASCADE": "Cascade", "SET NULL": "SetNull",
+  "SET DEFAULT": "SetDefault", "RESTRICT": "Restrict",
+};
+function prismaAccion(sql) {
+  return DZ_PRISMA_ACCION[String(sql || "").trim().toUpperCase()] || "";
+}
+function prismaAccionASql(pr) {
+  const n = String(pr || "").trim().toLowerCase();
+  for (const [sql, p] of Object.entries(DZ_PRISMA_ACCION)) if (p.toLowerCase() === n) return sql;
+  return "";
+}
+
 function prismaType(sqlType) {
   const s = (sqlType || "").toLowerCase();
   if (/bigint/.test(s)) return "BigInt";
@@ -7687,13 +7742,21 @@ function designToPrisma() {
       if (nota) out += `  /// ${nota}\n`;
       const optional = c.nn || c.pk ? "" : "?";
       let line = `  ${c.name} ${prismaType(c.type)}${optional}`;
+      // El tipo del motor, cuando Prisma sabe escribirlo. Sin esto `varchar(200)`
+      // sale como un `String` a secas y al volver no hay forma de recuperar ni
+      // el tipo ni la longitud: `prismaType` es de muchos a uno.
+      const nativo = prismaNativoDe(c);
+      if (nativo && !esCalc(c.auto)) line += ` ${nativo}`;
       if (c.pk && pkCols.length === 1) line += " @id";
       if (esCalc(c.auto)) {
         // Prisma no tiene columnas calculadas: las lee de la base pero no sabe
         // declararlas. Se comenta en vez de perderse, igual que se hace con las
         // comprobaciones: quien lea el esquema ve que ahi hay algo que Prisma
         // no gestiona, y eso vale mas que una columna normal que miente.
-        line += ` /// calculada: ${String(c.calc || "").trim()}`;
+        // Se dice SI va almacenada: es la diferencia que importa al volver, y
+        // la que no todos los motores admiten.
+        const comoSe = c.auto === "calcStored" ? "calculada almacenada" : "calculada";
+        line += ` /// ${comoSe}: ${String(c.calc || "").trim()}`;
       } else if (c.auto === "identity") line += " @default(autoincrement())";
       else if (c.auto === "uuid") line += " @default(uuid())";
       else {
@@ -7704,19 +7767,36 @@ function designToPrisma() {
     }
     for (const r of relFrom[tbl.id] || []) {
       const tt = dzTableById(r.toTable);
-      if (tt) out += `  ${(tt.name || "rel").toLowerCase()} ${pascal(tt.name)} @relation(fields: [${r.cols.map((p) => p.from).join(", ")}], references: [${r.cols.map((p) => p.to).join(", ")}])\n`;
+      if (!tt) continue;
+      // `onDelete`/`onUpdate` y el nombre SI existen en Prisma. Y los verbos de
+      // la relacion no, asi que van en un comentario en vez de perderse: son la
+      // parte del modelo que se lee en voz alta.
+      const partes = [];
+      if (r.name) partes.push(JSON.stringify(r.name));
+      partes.push(`fields: [${r.cols.map((p) => p.from).join(", ")}]`);
+      partes.push(`references: [${r.cols.map((p) => p.to).join(", ")}]`);
+      if (prismaAccion(r.onDelete)) partes.push(`onDelete: ${prismaAccion(r.onDelete)}`);
+      if (prismaAccion(r.onUpdate)) partes.push(`onUpdate: ${prismaAccion(r.onUpdate)}`);
+      if (r.verb || r.verbInv) out += `  /// verbo: ${r.verb || ""} | inverso: ${r.verbInv || ""}\n`;
+      out += `  ${(tt.name || "rel").toLowerCase()} ${pascal(tt.name)} @relation(${partes.join(", ")})\n`;
     }
     for (const r of relTo[tbl.id] || []) {
       const ft = dzTableById(r.fromTable);
       if (ft) out += `  ${(ft.name || "rel").toLowerCase()}s ${pascal(ft.name)}[]\n`;
     }
     if (pkCols.length > 1) out += `  @@id([${pkCols.join(", ")}])\n`;
+    // Prisma pide que el modelo empiece en mayuscula, asi que `cliente` se
+    // escribe `Cliente`. `@@map` guarda el nombre de verdad —es para lo que
+    // existe— y sin el, traer el archivo de vuelta renombraria la tabla.
+    if (pascal(tbl.name) !== tbl.name) out += `  @@map("${tbl.name}")\n`;
     // Prisma no modela las comprobaciones. Se escriben como comentario para que
     // no desaparezcan en silencio: quien lea el schema sabe que la regla existe
     // y que tiene que ponerla el, en vez de descubrirlo con los datos ya malos.
     for (const k of tblChecks(tbl)) {
       const expr = String(k.expr || "").trim();
-      if (expr) out += `  // CHECK (${expr})\n`;
+      // Con su nombre: lo escribio alguien a mano y perderlo al volver seria
+      // devolverle una restriccion bautizada por el motor.
+      if (expr) out += `  // CHECK ${k.name ? k.name + " " : ""}(${expr})\n`;
     }
     // Y las heredadas del dominio: no desaparecer en silencio vale igual para
     // estas, y mas, porque aqui ni siquiera se ven escritas en la tabla.
@@ -7733,6 +7813,489 @@ function designToPrisma() {
     out += `}\n\n`;
   }
   return out;
+}
+
+// ── Traer un esquema de Prisma ──────────────────────────────────────────────
+//
+// El reverso de `designToPrisma`. Lo dificil no es leer el archivo —la gramatica
+// de Prisma es pequena y regular, un bloque por modelo y un campo por linea—,
+// sino que Prisma guarda MENOS que el modelo: `prismaType` es de muchos a uno,
+// asi que un `Float` no dice si era `decimal(18,2)` o un `double`, y un `String`
+// no trae longitud. Eso no se arregla leyendo mejor: no esta en el archivo.
+//
+// De ahi las dos reglas de aqui:
+//
+//  1. Lo que el archivo SI diga, se respeta. Los tipos nativos (`@db.VarChar(200)`)
+//     mandan sobre cualquier valor por omision, y son lo que escribe tanto
+//     `prisma db pull` como nuestro propio exportador.
+//  2. Lo que el archivo NO diga, se supone y SE DICE. Cada suposicion y cada
+//     cosa que no se pudo traer sale en el resumen del final. Es la misma regla
+//     que sigue el generador de script: lo que no se puede expresar se dice,
+//     nunca se cambia a la callada.
+
+/** El motor que declara el `datasource`, para saber contra que catalogo
+ *  resolver los tipos. Sin esto, un esquema de PostgreSQL leido con SQL Server
+ *  puesto marcaria como desconocido cada tipo que es perfectamente valido. */
+function prismaProveedor(txt) {
+  const m = /datasource\s+\w+\s*\{[^}]*?provider\s*=\s*"([^"]+)"/s.exec(String(txt || ""));
+  if (!m) return "";
+  const p = m[1].toLowerCase();
+  if (p === "postgresql" || p === "postgres") return "postgres";
+  if (p === "mysql") return "mysql";
+  if (p === "sqlserver") return "sqlserver";
+  if (p === "sqlite") return "sqlite";
+  // cockroachdb, mongodb: no son ninguno de los cuatro. Se deja el que haya.
+  return "";
+}
+
+/** Nombres de tipo del motor que Prisma escribe como `@db.X`, en los dos
+ *  sentidos. Es una tabla explicita y no un «pon la primera en mayuscula»
+ *  porque Prisma escribe `VarChar` y no `Varchar`: inventarlo generaria un
+ *  esquema que no compila, que es peor que no poner el atributo. */
+const DZ_PRISMA_NATIVO = {
+  varchar: "VarChar", nvarchar: "NVarChar", char: "Char", nchar: "NChar",
+  text: "Text", ntext: "NText", tinytext: "TinyText", mediumtext: "MediumText", longtext: "LongText",
+  decimal: "Decimal", numeric: "Decimal", money: "Money", smallmoney: "SmallMoney",
+  float: "Float", real: "Real", "double precision": "DoublePrecision", double: "Double",
+  int: "Int", integer: "Int", bigint: "BigInt", smallint: "SmallInt", tinyint: "TinyInt",
+  bit: "Bit", boolean: "Boolean", bool: "Boolean",
+  date: "Date", datetime: "DateTime", datetime2: "DateTime2", smalldatetime: "SmallDateTime",
+  time: "Time", timestamp: "Timestamp", timestamptz: "Timestamptz",
+  datetimeoffset: "DateTimeOffset", timetz: "Timetz",
+  uniqueidentifier: "UniqueIdentifier", uuid: "Uuid",
+  varbinary: "VarBinary", binary: "Binary", bytea: "ByteA", blob: "Blob", image: "Image",
+  json: "Json", jsonb: "JsonB", xml: "Xml",
+};
+/** La vuelta: `VarChar` -> ["varchar"]. Es una LISTA porque un mismo nombre de
+ *  Prisma lo escriben distinto segun el motor —`Int` es `int` en SQL Server y
+ *  `integer` en PostgreSQL— y quedarse con el primero daba un aviso de tipo
+ *  desconocido por un tipo que existe. En orden de preferencia. */
+const DZ_PRISMA_NATIVO_INV = (() => {
+  const m = {};
+  for (const [sql, pr] of Object.entries(DZ_PRISMA_NATIVO)) {
+    (m[pr.toLowerCase()] = m[pr.toLowerCase()] || []).push(sql);
+  }
+  return m;
+})();
+
+/** El `@db.X(...)` que le toca a una columna del modelo, o cadena vacia.
+ *
+ *  Solo para los tipos cuya grafia en Prisma se conoce con certeza. Un atributo
+ *  inventado no se queda en un detalle feo: rompe el esquema entero. Y en
+ *  SQLite nunca: su conector no admite tipos nativos. */
+function prismaNativoDe(col) {
+  if (!dz || design.dialect === "sqlite") return "";
+  const nombre = DZ_PRISMA_NATIVO[String(col.type || "").toLowerCase()];
+  if (!nombre) return "";
+  const args = [col.a, col.b].filter((x) => String(x ?? "").trim() !== "");
+  return args.length ? `@db.${nombre}(${args.join(", ")})` : `@db.${nombre}`;
+}
+
+/** El tipo del modelo que le toca a un campo de Prisma.
+ *
+ *  El nativo manda. Sin el hay que elegir, y se elige preguntandole al catalogo
+ *  del motor en vez de a una tabla escrita aqui: la lista es de candidatos en
+ *  orden de preferencia y gana el primero que el motor tenga. Asi los cuatro
+ *  motores salen bien sin cuatro tablas que mantener. */
+const DZ_PRISMA_ESCALAR = {
+  Int: ["int", "integer"],
+  BigInt: ["bigint", "integer"],
+  Float: ["float", "double precision", "real", "double"],
+  Decimal: ["decimal", "numeric"],
+  Boolean: ["boolean", "bit", "tinyint"],
+  String: ["nvarchar", "varchar", "text"],
+  DateTime: ["datetime2", "timestamp", "datetime", "text"],
+  Bytes: ["varbinary", "bytea", "blob"],
+  Json: ["jsonb", "json", "nvarchar", "text"],
+};
+
+function prismaTipoASql(tipo, nativo, avisos, donde) {
+  // Los tipos supuestos no se cuentan de uno en uno: en SQLite, donde Prisma no
+  // admite tipos nativos, saldria un aviso por columna y la lista entera se
+  // volveria ilegible. Se juntan por causa y se rinden al final.
+  const anota = (p, sql) => (avisos.tipos = avisos.tipos || []).push({ p, sql, donde });
+  // 1) El nativo, si viene: es lo unico exacto que trae el archivo.
+  if (nativo) {
+    // El digito de `DateTime2` cuenta: sin el, el tipo vuelve como `datetime`.
+    const m = /^([A-Za-z][A-Za-z0-9]*)\s*(?:\(\s*([^)]*)\s*\))?$/.exec(nativo.trim());
+    if (m) {
+      const partes = m[2] ? m[2].split(",").map((x) => x.trim()) : [];
+      for (const sql of DZ_PRISMA_NATIVO_INV[m[1].toLowerCase()] || [m[1].toLowerCase()]) {
+        const hallado = dzFind(sql);
+        if (hallado) return conArgs(hallado, partes[0], partes[1], true);
+      }
+      avisos.push(t("dz.piNativeUnknown").replace("{t}", nativo).replace("{d}", donde));
+    }
+  }
+  // 2) Sin nativo: el primero de los candidatos que el motor tenga.
+  for (const cand of DZ_PRISMA_ESCALAR[tipo] || []) {
+    const hallado = dzFind(cand);
+    if (hallado) {
+      if (!nativo) anota(tipo, hallado.name);
+      return conArgs(hallado);
+    }
+  }
+  // 3) Ni eso: lo que haya de texto, para no dejar la columna sin tipo.
+  const ult = dzFind("nvarchar") || dzFind("varchar") || dzFind("text") || (dz && dz.types[0]);
+  avisos.push(t("dz.piUnknownType").replace("{p}", tipo).replace("{d}", donde));
+  return ult ? conArgs(ult) : { type: tipo, a: "", b: "" };
+}
+
+/** Los argumentos de un tipo, sacados del catalogo del motor y no inventados:
+ *  cada motor tiene su maximo y su valor habitual, y eso es un hecho del motor. */
+function conArgs(ty, a, b, explicito) {
+  const k = ty.args ? ty.args.kind : "plain";
+  if (k === "plain") return { type: ty.name, a: "", b: "" };
+  // Un `@db.DateTime2` a secas es una declaracion SIN precision, y eso es una
+  // declaracion distinta de `datetime2(7)`. Rellenarla con el valor de serie
+  // del motor seria inventarse algo que el archivo decia justamente al callar.
+  // Solo se rellena cuando el motor exige el argumento.
+  if (explicito && (a === undefined || a === "") && ty.args && ty.args.optional) {
+    return { type: ty.name, a: "", b: "" };
+  }
+  if (k === "length") {
+    const tope = ty.args.max || 0;
+    let n = a !== undefined && a !== "" ? String(a) : String(Math.min(255, tope || 255));
+    if (/^max$/i.test(n)) n = "max";
+    else if (tope && Number(n) > tope) n = String(tope);
+    return { type: ty.name, a: n, b: "" };
+  }
+  if (k === "precision") return { type: ty.name, a: a !== undefined && a !== "" ? String(a) : String(ty.args.default ?? ""), b: "" };
+  if (k === "precision_scale") {
+    return {
+      type: ty.name,
+      a: a !== undefined && a !== "" ? String(a) : String(ty.args.precision ?? 18),
+      b: b !== undefined && b !== "" ? String(b) : String(ty.args.scale ?? 0),
+    };
+  }
+  return { type: ty.name, a: "", b: "" };
+}
+
+/** El valor por defecto del modelo que le toca a un `@default(...)` de Prisma. */
+function prismaDefaultASql(crudo) {
+  const v = String(crudo || "").trim();
+  if (!v) return "";
+  let m = /^dbgenerated\(\s*"([\s\S]*)"\s*\)$/.exec(v);
+  // `dbgenerated` es la escotilla de Prisma: dentro va SQL del motor, tal cual.
+  if (m) return m[1];
+  // Cada motor escribe «ahora» a su manera y eso lo dice el catalogo, no
+  // esta pantalla. Sin esto, un `GETDATE()` volvia como `CURRENT_TIMESTAMP`:
+  // es lo mismo, pero no es lo que habia escrito.
+  if (/^now\(\)$/i.test(v)) return dz?.now_default || "CURRENT_TIMESTAMP";
+  if (/^(true|false)$/i.test(v)) {
+    // Un `bit` de SQL Server no entiende `TRUE`.
+    const esBit = design.dialect === "sqlserver";
+    return esBit ? (/^true$/i.test(v) ? "1" : "0") : v.toLowerCase();
+  }
+  m = /^"([\s\S]*)"$/.exec(v);
+  if (m) return "'" + m[1].replace(/'/g, "''") + "'";
+  if (/^-?\d+(\.\d+)?$/.test(v)) return v;
+  // `auto()`, `cuid()`, `autoincrement()`, `uuid()` los trata quien llama.
+  return "";
+}
+
+/** Junta los tipos supuestos por la pareja (lo que dijo Prisma, lo que se puso). */
+function agrupaPorTipo(lista) {
+  const m = new Map();
+  for (const x of lista) {
+    const k = x.p + "\u0001" + x.sql;
+    if (!m.has(k)) m.set(k, { p: x.p, sql: x.sql, donde: [] });
+    m.get(k).donde.push(x.donde);
+  }
+  return [...m.values()];
+}
+
+/** Parte la lista de un atributo de bloque: `[a, b]` -> ["a","b"]. */
+function prismaLista(s) {
+  const m = /\[([^\]]*)\]/.exec(String(s || ""));
+  if (!m) return [];
+  return m[1].split(",").map((x) => x.trim().replace(/\(.*$/, "")).filter(Boolean);
+}
+
+/** Lee un esquema de Prisma y lo devuelve como modelo del disenador.
+ *
+ *  Devuelve `{ d, avisos }`: el modelo y la lista de lo que se supuso o no se
+ *  pudo traer. La lista no es un adorno; es la mitad util del importador. */
+function prismaAModelo(txt) {
+  const avisos = [];
+  const lineas = String(txt || "").split(/\r?\n/);
+
+  // ── Primera pasada: los bloques ──
+  const enums = new Map();       // nombre -> [valores]
+  const modelos = [];            // { nombre, doc, lineas }
+  let i = 0;
+  let doc = [];
+  while (i < lineas.length) {
+    const l = lineas[i].trim();
+    let m = /^\/\/\/\s?(.*)$/.exec(l);
+    if (m) { doc.push(m[1]); i++; continue; }
+    if (!l || l.startsWith("//")) { i++; if (!l) doc = []; continue; }
+
+    m = /^(model|enum|type|view)\s+([A-Za-z_][\w]*)\s*\{/.exec(l);
+    if (!m) { doc = []; i++; continue; }
+    const clase = m[1];
+    const nombre = m[2];
+    // El resto de la linea de apertura cuenta: un `enum Status { A B C }` abre y
+    // cierra en la misma, y darla por abierta se tragaba el archivo entero.
+    const cuerpo = [];
+    const tras = l.slice(m[0].length);
+    let prof = 1 + (tras.match(/\{/g) || []).length - (tras.match(/\}/g) || []).length;
+    if (prof > 0) {
+      if (tras.trim()) cuerpo.push(tras);
+      i++;
+      while (i < lineas.length && prof > 0) {
+        const c = lineas[i];
+        prof += (c.match(/\{/g) || []).length - (c.match(/\}/g) || []).length;
+        if (prof > 0) cuerpo.push(c);
+        i++;
+      }
+    } else {
+      cuerpo.push(tras.replace(/\}\s*$/, ""));
+      i++;
+    }
+    if (clase === "enum") {
+      // Por espacios y no por lineas: Prisma admite las dos formas.
+      enums.set(nombre, cuerpo.join("\n").split(/\s+/)
+        .map((x) => x.trim()).filter((x) => x && !x.startsWith("//") && !x.startsWith("@")));
+    } else if (clase === "model" || clase === "view") {
+      modelos.push({ nombre, doc: doc.join("\n"), lineas: cuerpo });
+      if (clase === "view") avisos.push(t("dz.piView").replace("{m}", nombre));
+    } else {
+      avisos.push(t("dz.piTypeBlock").replace("{m}", nombre));
+    }
+    doc = [];
+  }
+
+  if (!modelos.length) throw new Error(t("dz.piNoModels"));
+
+  // ── Segunda pasada: tablas y columnas ──
+  const d = {
+    tables: [], relations: [], schemas: [], domains: [], areas: [], area: "",
+    naming: null, seq: 1, dialect: design.dialect, version: design.version, view: design.view,
+  };
+  const porModelo = new Map();   // nombre del modelo -> tabla
+  const nombres = new Set(modelos.map((x) => x.nombre));
+  const pendientes = [];         // relaciones, cuando ya existan las dos tablas
+  // Un `@map` separa el nombre del campo en Prisma del de la columna en la
+  // base, y TODO lo demas del archivo —las foraneas, los indices, la primaria
+  // compuesta— se escribe con el del campo. Sin traducirlo, la clave foranea
+  // apunta a una columna que no existe y el indice se queda a medias.
+  const mapas = new Map();       // modelo -> (campo de Prisma -> columna)
+  const listas = [];             // campos de lista, para las muchos-a-muchos
+
+  for (const mo of modelos) {
+    const tbl = {
+      id: "t" + d.seq++, name: mo.nombre, logical: "", schema: "", color: "",
+      note: mo.doc || "", x: 0, y: 0, w: 0, h: 0, columns: [], indexes: [], checks: [],
+    };
+    const pkBloque = [];
+    const idxBloque = [];        // se traducen al final, con el mapa ya hecho
+    const mapa = new Map();
+    let docCampo = [];
+    let verbos = null;
+
+    for (const bruta of mo.lineas) {
+      const l = bruta.trim();
+      if (!l) { docCampo = []; continue; }
+
+      // Antes que el `///` generico, que si no se la traga: los verbos de la
+      // relacion, escritos por nuestro propio exportador porque Prisma no los
+      // tiene y son la parte del modelo que se lee en voz alta.
+      let m = /^\/\/\/\s*verbo:\s*([^|]*)\|\s*inverso:\s*(.*)$/.exec(l);
+      if (m) { verbos = { verb: m[1].trim(), verbInv: m[2].trim() }; continue; }
+
+      m = /^\/\/\/\s?(.*)$/.exec(l);
+      if (m) { docCampo.push(m[1]); continue; }
+
+      // Nuestro propio exportador escribe las CHECK asi, porque Prisma no las
+      // tiene. Leerlas de vuelta es lo que hace que exportar e importar
+      // devuelva lo que tenias.
+      m = /^\/\/\s*CHECK\s+(?:([A-Za-z_][\w]*)\s+)?\(([\s\S]+)\)\s*(?:\/\/\s*(.*))?$/.exec(l);
+      if (m) { tbl.checks.push({ name: m[1] || "", expr: m[2].trim() }); continue; }
+      if (l.startsWith("//")) continue;
+
+      // Atributos de bloque.
+      if (l.startsWith("@@")) {
+        if (/^@@id\b/.test(l)) pkBloque.push(...prismaLista(l));
+        else if (/^@@unique\b/.test(l)) idxBloque.push({ name: "", unique: true, cols: prismaLista(l) });
+        else if (/^@@index\b/.test(l)) idxBloque.push({ name: "", unique: false, cols: prismaLista(l) });
+        else if (/^@@map\b/.test(l)) { const q = /"([^"]*)"/.exec(l); if (q) tbl.name = q[1]; }
+        else if (/^@@schema\b/.test(l)) { const q = /"([^"]*)"/.exec(l); if (q) tbl.schema = q[1]; }
+        else if (/^@@ignore\b/.test(l)) avisos.push(t("dz.piIgnored").replace("{m}", mo.nombre));
+        docCampo = [];
+        continue;
+      }
+
+      // Un campo: nombre, tipo y atributos.
+      m = /^([A-Za-z_][\w]*)\s+([A-Za-z_][\w]*)(\[\])?(\?)?\s*(.*)$/.exec(l);
+      if (!m) { docCampo = []; continue; }
+      const [, campo, tipo, lista, opc, resto] = m;
+      const notaCampo = docCampo.join(" ").trim();
+      docCampo = [];
+
+      // ¿Apunta a otro modelo? Entonces no es columna, es relacion.
+      if (nombres.has(tipo)) {
+        const rel = /@relation\s*\(([\s\S]*)\)/.exec(resto);
+        const campos = rel ? prismaLista(/fields\s*:\s*(\[[^\]]*\])/.exec(rel[1])?.[1] || "") : [];
+        const refs = rel ? prismaLista(/references\s*:\s*(\[[^\]]*\])/.exec(rel[1])?.[1] || "") : [];
+        if (campos.length && refs.length) {
+          const nom = rel ? (/^\s*"([^"]*)"/.exec(rel[1])?.[1] || "") : "";
+          pendientes.push({
+            hija: mo.nombre, padre: tipo, campos, refs, nombre: nom,
+            onDelete: prismaAccionASql(/onDelete\s*:\s*(\w+)/.exec(rel?.[1] || "")?.[1]),
+            onUpdate: prismaAccionASql(/onUpdate\s*:\s*(\w+)/.exec(rel?.[1] || "")?.[1]),
+            ...(verbos || {}),
+          });
+        } else if (lista) {
+          listas.push({ modelo: mo.nombre, otro: tipo, campo });
+        }
+        // El lado sin `fields` es la vuelta de la relacion y no lleva columna:
+        // la clave foranea esta declarada en el otro modelo.
+        verbos = null;
+        continue;
+      }
+
+      // Un enum: Prisma lo tiene y ningun motor de los cuatro lo tiene igual,
+      // asi que baja a texto con una comprobacion que dice lo mismo. Perderlo
+      // en silencio dejaria la columna aceptando cualquier cosa.
+      let esEnum = enums.has(tipo);
+      const nativoM = /@db\.([A-Za-z][A-Za-z0-9]*(?:\s*\([^)]*\))?)/.exec(resto);
+      const nativo = nativoM ? nativoM[1] : "";
+      const ty = prismaTipoASql(esEnum ? "String" : tipo, nativo, avisos, `${mo.nombre}.${campo}`);
+
+      const col = {
+        name: campo, logical: "", domain: "", type: ty.type, a: ty.a, b: ty.b,
+        auto: "", def: "", note: notaCampo, calc: "",
+        pk: /@id\b/.test(resto), nn: !opc,
+      };
+      if (col.pk) col.nn = true;
+
+      // El nombre real de la columna, cuando el del campo no lo es.
+      const mm = /@map\s*\(\s*"([^"]*)"\s*\)/.exec(resto);
+      if (mm) col.name = mm[1];
+      mapa.set(campo, col.name);
+
+      if (esEnum) {
+        const vals = enums.get(tipo).map((v) => "'" + v.replace(/'/g, "''") + "'").join(", ");
+        if (vals) tbl.checks.push({ name: "", expr: `${col.name} IN (${vals})` });
+        avisos.push(t("dz.piEnum").replace("{e}", tipo).replace("{d}", `${mo.nombre}.${campo}`));
+      }
+
+      // Calculada: nuestra propia convencion al exportar.
+      const calc = /\/\/\/\s*calculada(\s+almacenada)?\s*:\s*([\s\S]+)$/.exec(bruta);
+      if (calc) {
+        col.calc = calc[2].trim();
+        // PostgreSQL solo tiene calculadas almacenadas, asi que alli no hay
+        // eleccion que hacer.
+        const almacenada = !!calc[1] || design.dialect === "postgres";
+        col.auto = almacenada ? "calcStored" : "calc";
+        if (!calc[1] && design.dialect === "postgres") {
+          avisos.push(t("dz.piCalcStored").replace("{d}", `${mo.nombre}.${campo}`));
+        }
+      } else {
+        const def = /@default\s*\(([\s\S]*?)\)\s*(?:@|$)/.exec(resto + " ");
+        const dv = def ? def[1].trim() : "";
+        if (/^autoincrement\(\)$/.test(dv)) col.auto = "identity";
+        else if (/^(uuid|cuid)\(\)$/.test(dv)) col.auto = "uuid";
+        else col.def = prismaDefaultASql(dv);
+      }
+      if (/@updatedAt\b/.test(resto)) avisos.push(t("dz.piUpdatedAt").replace("{d}", `${mo.nombre}.${campo}`));
+      if (/@unique\b/.test(resto)) tbl.indexes.push({ name: "", unique: true, cols: [col.name] });
+
+      tbl.columns.push(col);
+    }
+
+    const comoColumna = (n) => mapa.get(n) || n;
+    for (const n of pkBloque) {
+      const c = tbl.columns.find((x) => x.name === comoColumna(n));
+      if (c) { c.pk = true; c.nn = true; }
+    }
+    for (const ix of idxBloque) {
+      tbl.indexes.push({ ...ix, cols: ix.cols.map(comoColumna) });
+    }
+    d.tables.push(tbl);
+    porModelo.set(mo.nombre, tbl);
+    mapas.set(mo.nombre, mapa);
+  }
+
+  // ── Relaciones ──
+  for (const p of pendientes) {
+    const hija = porModelo.get(p.hija);
+    const padre = porModelo.get(p.padre);
+    if (!hija || !padre) continue;
+    // Cada lado se traduce con SU mapa: `fields` son campos de la hija y
+    // `references` campos del padre.
+    const mh = mapas.get(p.hija) || new Map();
+    const mp = mapas.get(p.padre) || new Map();
+    d.relations.push({
+      id: "r" + d.seq++, name: p.nombre, fromTable: hija.id, toTable: padre.id,
+      cols: p.campos.map((x, k) => ({
+        from: mh.get(x) || x,
+        to: mp.get(p.refs[k]) || p.refs[k] || mh.get(x) || x,
+      })),
+      onDelete: p.onDelete || "", onUpdate: p.onUpdate || "",
+      verb: p.verb || "", verbInv: p.verbInv || "",
+    });
+  }
+
+  // ── Muchos a muchos implicitas ──
+  //
+  // Prisma no escribe la tabla intermedia: se la inventa por dentro. Traerla
+  // como una tabla de verdad es lo unico que deja un modelo que se pueda
+  // exportar a SQL; dejarla fuera perderia la relacion entera sin decirlo.
+  const hechas = new Set();
+  for (const a of listas) {
+    const vuelta = listas.find((b) => b.modelo === a.otro && b.otro === a.modelo);
+    if (!vuelta) continue;
+    const clave = [a.modelo, a.otro].sort().join("\u0001");
+    if (hechas.has(clave)) continue;
+    hechas.add(clave);
+    const ta = porModelo.get(a.modelo);
+    const tb = porModelo.get(a.otro);
+    if (!ta || !tb) continue;
+    const pkDe = (tt) => tt.columns.find((c) => c.pk) || tt.columns[0];
+    const ka = pkDe(ta);
+    const kb = pkDe(tb);
+    if (!ka || !kb) continue;
+    const puente = {
+      id: "t" + d.seq++, name: `${ta.name}_${tb.name}`, logical: "", schema: ta.schema,
+      color: "", note: "", x: 0, y: 0, w: 0, h: 0,
+      columns: [
+        { name: `${ta.name.toLowerCase()}_${ka.name}`, logical: "", domain: "", type: ka.type, a: ka.a, b: ka.b, auto: "", def: "", note: "", calc: "", pk: true, nn: true },
+        { name: `${tb.name.toLowerCase()}_${kb.name}`, logical: "", domain: "", type: kb.type, a: kb.a, b: kb.b, auto: "", def: "", note: "", calc: "", pk: true, nn: true },
+      ],
+      indexes: [], checks: [],
+    };
+    d.tables.push(puente);
+    d.relations.push({ id: "r" + d.seq++, name: "", fromTable: puente.id, toTable: ta.id,
+      cols: [{ from: puente.columns[0].name, to: ka.name }], onDelete: "", onUpdate: "", verb: "", verbInv: "" });
+    d.relations.push({ id: "r" + d.seq++, name: "", fromTable: puente.id, toTable: tb.id,
+      cols: [{ from: puente.columns[1].name, to: kb.name }], onDelete: "", onUpdate: "", verb: "", verbInv: "" });
+    avisos.push(t("dz.piManyToMany").replace("{a}", ta.name).replace("{b}", tb.name).replace("{t}", puente.name));
+  }
+
+  // Los tipos supuestos, agrupados por causa.
+  for (const g of agrupaPorTipo(avisos.tipos || [])) {
+    const nombres = g.donde.slice(0, 4).join(", ");
+    const resto = g.donde.length - 4;
+    // Una sola columna lleva su propia frase: «en 1 columnas» no se dice.
+    avisos.push(t(g.donde.length === 1 ? "dz.piGuessType1" : "dz.piGuessType")
+      .replace("{p}", g.p).replace("{s}", g.sql).replace("{n}", String(g.donde.length))
+      .replace("{c}", resto > 0 ? nombres + t("dz.piAndMore").replace("{m}", String(resto)) : nombres));
+  }
+
+  // Sin `@@schema`, la tabla esta en el de siempre. Se escribe en vez de
+  // dejarlo vacio para que coincida con lo que devuelve leer una base, donde el
+  // esquema siempre viene puesto.
+  if (dz && dz.supports_schemas) {
+    for (const tt of d.tables) if (!tt.schema) tt.schema = dz.default_schema || "";
+  }
+
+  // Los esquemas que aparecieron, para que el arbol del modelo los liste.
+  for (const tt of d.tables) {
+    if (tt.schema && !d.schemas.includes(tt.schema)) d.schemas.push(tt.schema);
+  }
+  return { d: migrateDesign(d), avisos };
 }
 
 // ── El diagrama como imagen ─────────────────────────────────────────────────
@@ -9411,6 +9974,7 @@ dzMenuBar(document.getElementById("dz-menubar"), [
       null,
       { label: t("dz.mNaming"), run: openNamingEditor },
       null,
+      { label: t("dz.mImportPrisma"), hint: t("dz.mImportPrismaHint"), run: prismaImportar },
       // Lo que en ERwin es la ingenieria inversa. Las conexiones son las del
       // comparador a proposito: un segundo formulario aqui seria un segundo
       // sitio donde escribir la contrasena.
@@ -9828,6 +10392,79 @@ async function modeloGuardar() {
   } catch (e) {
     showError(e);
   }
+}
+
+/** Trae un `schema.prisma` como modelo.
+ *
+ *  Calcada de `modeloAbrir` a proposito: abrir un modelo y traer uno de fuera
+ *  son la misma operacion para quien la usa, y el aviso de que se pierde lo que
+ *  hay abierto tiene que salir igual en las dos. */
+async function prismaImportar() {
+  errorBanner.hidden = true;
+  try {
+    const path = await pickFile(t("dz.mImportPrisma"), [
+      { name: "Prisma", extensions: ["prisma"] },
+      { name: "*", extensions: ["*"] },
+    ]);
+    if (!path) return;
+    const texto = await invoke("read_text_file", { path });
+
+    // El motor que declare el archivo manda: resolver los tipos contra el que
+    // hubiera puesto marcaria como desconocido cada tipo que es correcto.
+    const motor = prismaProveedor(texto);
+    const antes = design.dialect;
+    if (motor && motor !== antes) await applyDialect(motor);
+
+    let salida;
+    try {
+      // Se lee ANTES de preguntar: si el archivo no sirve, no tiene sentido
+      // avisar de que se va a perder el modelo que hay abierto.
+      salida = prismaAModelo(texto);
+    } catch (e) {
+      // Y si no sirve, se deja el motor como estaba: nadie pidio cambiarlo.
+      if (motor && motor !== antes) await applyDialect(antes);
+      throw e;
+    }
+    if (design.tables.length) {
+      let ok = false;
+      try { ok = await askConfirm(t("dz.openConfirm")); } catch { ok = false; }
+      if (!ok) {
+        if (motor && motor !== antes) await applyDialect(antes);
+        return;
+      }
+    }
+    dzSoltarSeleccion();
+    design = salida.d;
+    saveDesign();
+    await applyDialect(design.dialect);
+    // Un esquema de Prisma no trae posiciones: sin colocarlo, las tablas
+    // caerian todas en la esquina, una encima de otra.
+    dzAutoLayout();
+    dzZoomAjustar();
+    document.getElementById("design-output").hidden = true;
+    prismaResumen(salida.avisos);
+  } catch (e) {
+    alert(t("dz.piFail") + "\n\n" + (e?.message || e));
+  }
+}
+
+/** Lo que se supuso y lo que no se pudo traer, dicho entero y de una vez.
+ *
+ *  No es un adorno: es la mitad util del importador. Prisma guarda menos que el
+ *  modelo, asi que importar SIEMPRE supone algo, y la regla del proyecto es que
+ *  lo que no se puede expresar se dice, nunca se cambia a la callada. */
+function prismaResumen(avisos) {
+  const cuenta = t("dz.piSummary")
+    .replace("{n}", String(design.tables.length))
+    .replace("{r}", String(design.relations.length));
+  if (!avisos.length) {
+    alert(`${t("dz.piTitle")}\n\n${cuenta}\n${t("dz.piClean")}`);
+    return;
+  }
+  // Repetidos fuera: un esquema de cincuenta tablas sin longitudes daria
+  // cincuenta veces el mismo aviso y nadie lo leeria.
+  const unicos = [...new Set(avisos)];
+  alert(`${t("dz.piTitle")}\n\n${cuenta}\n\n${t("dz.piHeading")}\n\n• ${unicos.join("\n• ")}`);
 }
 
 async function modeloAbrir() {

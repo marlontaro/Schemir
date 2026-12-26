@@ -260,6 +260,15 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
   is newer than it. The exported SQL states the version your model actually requires.
 - 💾 **Save and open the model as XML** — shareable, diffable in git, and readable by
   hand; exports to **SQL** (SQL Server / PostgreSQL / MySQL / SQLite) and **Prisma**.
+- 📥 **Import a `schema.prisma`** — the engine comes from the file's own `datasource`,
+  native types (`@db.VarChar(200)`) are honoured, `@map` / `@@map` restore the real names,
+  enums become a column with a `CHECK` that accepts the same values, and an implicit
+  many-to-many gets the join table Prisma keeps to itself. Everything Prisma does **not**
+  carry — lengths it never wrote, `@updatedAt` — is listed when the import finishes instead
+  of being guessed at in silence. A model exported to Prisma and imported back comes out
+  **identical**, checks and relationship verbs included, on every engine but SQLite, where
+  Prisma accepts no native types and the lengths come back as the default (SQLite does not
+  enforce them anyway).
 - 📄 **Difference report** in HTML (printable to PDF) with summary, detail and script.
 
 **Comfort**
@@ -523,7 +532,7 @@ incluye un **diseñador ER** con tablas, relaciones, **índices**, **valores por
 contra el catálogo del motor** —tipos que ese motor no tiene, longitudes que no admite,
 foráneas que no apuntan a una clave o que se quedaron sin índice, contadores de más o mal
 puestos— antes de
-exportar a **SQL** y **Prisma**. Trae **modelos de ejemplo** —seguridad, ventas y
+exportar a **SQL** y **Prisma**, **importa un `schema.prisma`** y dice al acabar lo que ha supuesto. Trae **modelos de ejemplo** —seguridad, ventas y
 contenido— que se arman contra el motor que tengas puesto, con nombres físicos en inglés y
 claves uuid, **se trae una base de datos que ya existe** y la convierte en modelo, **compara el modelo contra una base real** y genera el script que la pone al día,
 **describe los indices enteros** (columnas con su sentido, INCLUDE y WHERE), **exporta el diagrama como imagen** y **el modelo entero como informe** para un documento, **organiza el diagrama solo** poniendo los padres arriba, **marca varias tablas** para moverlas juntas y alinearlas, las **copia y las pega** en otro modelo, **deshace y rehace** lo que toques, **baja el detalle** de las tarjetas para ver el modelo entero de una vez, **busca** por tabla, columna o relación con Ctrl+F, **acerca y aleja** el lienzo con Ctrl

@@ -8,7 +8,7 @@ use schemir_core::{
     engine_versions, generate_sync_script_opts, generate_sync_units_opts, identity_suffix,
     identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
     supports_index_desc, supports_index_filter, supports_index_include, supports_schemas,
-    uuid_default, uuid_types,
+    now_default, uuid_default, uuid_types,
     to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
     DataType, Dialect, DiagramModel, Schema, ScriptUnit, Version,
 };
@@ -53,6 +53,7 @@ struct DialectInfo {
     /// expresión que lo genera (vacía si el motor no trae ninguna).
     uuid_types: Vec<String>,
     uuid_default: String,
+    now_default: String,
     /// Qué partes de un índice sabe decir este motor. El diseñador solo ofrece
     /// las que valgan aquí: ofrecer un INCLUDE donde no existe sería dejarte
     /// escribir algo que luego no se puede generar.
@@ -78,6 +79,7 @@ fn dialect_info(dialect: Dialect) -> DialectInfo {
         identity_sole_pk: identity_requires_sole_pk(dialect),
         uuid_types: uuid_types(dialect).into_iter().map(String::from).collect(),
         uuid_default: uuid_default(dialect).unwrap_or("").to_string(),
+        now_default: now_default(dialect).to_string(),
         index_include: supports_index_include(dialect),
         index_filter: supports_index_filter(dialect),
         index_desc: supports_index_desc(dialect),
