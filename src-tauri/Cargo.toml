@@ -9,6 +9,11 @@ authors = ["SOEN"]
 # raíz) sea rápido y no tenga que resolver ni compilar Tauri / tiberius / rusqlite.
 [workspace]
 
+[dev-dependencies]
+# Solo para las pruebas: hay una que comprueba los NOMBRES de los campos del
+# JSON, porque el disenador los lee por su nombre al traerse una base.
+serde_json = "1"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

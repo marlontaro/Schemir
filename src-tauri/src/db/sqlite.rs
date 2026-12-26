@@ -409,4 +409,104 @@ mod tests {
         assert!(c.dml.contains("'Ana'"), "{}", c.dml); // texto entrecomillado
         assert!(c.dml.contains("10.5"), "{}", c.dml); // número sin comillas
     }
+
+    /// El contrato que usa el disenador al traerse una base.
+    ///
+    /// No basta con que el lector «funcione»: el disenador lee este JSON por el
+    /// NOMBRE de cada campo, asi que renombrar uno en Rust le rompe el
+    /// importador sin que nada mas se entere. Esta prueba fija las dos cosas:
+    /// los valores y como se llaman.
+    #[test]
+    fn el_esquema_leido_trae_lo_que_el_disenador_necesita() {
+        let path = std::env::temp_dir().join(format!("schemir_imp_{}.db", std::process::id()));
+        let p = path.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&p);
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE autor(\
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,\
+                   nombre TEXT NOT NULL,\
+                   activo INTEGER NOT NULL DEFAULT 1,\
+                   edad INTEGER CHECK (edad >= 0));\
+                 CREATE TABLE articulo(\
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,\
+                   autor_id INTEGER NOT NULL REFERENCES autor(id),\
+                   titulo VARCHAR(200) NOT NULL,\
+                   precio DECIMAL(10,2));\
+                 CREATE UNIQUE INDEX ix_titulo ON articulo(titulo);\
+                 CREATE INDEX ix_autor ON articulo(autor_id);",
+            )
+            .unwrap();
+        }
+        let schema = read_schema(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+
+        let art = schema.tables.iter().find(|t| t.name == "articulo").expect("articulo");
+        let aut = schema.tables.iter().find(|t| t.name == "autor").expect("autor");
+
+        // La clave primaria se marca EN LA COLUMNA: es de ahi de donde el
+        // disenador saca que columnas van en el compartimento de arriba.
+        assert!(aut.columns.iter().find(|c| c.name == "id").unwrap().is_primary_key);
+        assert!(!aut.columns.iter().find(|c| c.name == "nombre").unwrap().is_primary_key);
+        // El contador, para que la columna llegue marcada como autogenerada.
+        assert!(aut.columns.iter().find(|c| c.name == "id").unwrap().identity.is_some());
+        // Nulabilidad y valor por defecto.
+        let activo = aut.columns.iter().find(|c| c.name == "activo").unwrap();
+        assert!(!activo.is_nullable);
+        assert_eq!(activo.default_value.as_deref(), Some("1"));
+        // El tipo llega YA formateado, que es lo que `dzTipoDeSql` parte.
+        let precio = art.columns.iter().find(|c| c.name == "precio").unwrap();
+        assert!(precio.data_type.to_lowercase().starts_with("decimal"), "{}", precio.data_type);
+        assert!(precio.data_type.contains("10"), "{}", precio.data_type);
+
+        // La foranea, con sus columnas en orden y las tablas CALIFICADAS: el
+        // disenador empareja por el nombre calificado.
+        let fk = schema.foreign_keys.iter().find(|f| f.from_table.ends_with("articulo")).expect("fk");
+        assert_eq!(fk.from_columns, vec!["autor_id".to_string()]);
+        assert_eq!(fk.to_columns, vec!["id".to_string()]);
+        assert!(fk.to_table.ends_with("autor"), "{}", fk.to_table);
+        assert!(fk.from_table.contains('.'), "calificada: {}", fk.from_table);
+
+        let ix = schema.indexes.iter().find(|i| i.name == "ix_titulo").expect("ix_titulo");
+        assert!(ix.is_unique);
+        assert_eq!(ix.columns, vec!["titulo".to_string()]);
+        // SQLite NO devuelve los CHECK, y aqui queda escrito: los guarda dentro
+        // del DDL de la tabla y habria que parsear el `CREATE TABLE` entero
+        // para sacarlos. Los otros tres motores si los dan, asi que el
+        // disenador los trae al importar de ellos y no al importar de SQLite.
+        // Si algun dia se parsean, esta linea falla y hay que darle la vuelta,
+        // que es justo lo que se quiere que pase.
+        assert!(schema.checks.is_empty(), "SQLite ha empezado a dar los CHECK: actualiza el importador");
+
+        // Y ahora los NOMBRES, que es lo que el disenador escribe en su codigo.
+        let j = serde_json::to_value(&schema).unwrap();
+        let t0 = &j["tables"][0];
+        for k in ["schema", "name", "columns"] {
+            assert!(t0.get(k).is_some(), "falta tables[].{k}");
+        }
+        let c0 = &t0["columns"][0];
+        for k in ["name", "data_type", "is_nullable", "default_value", "ordinal", "is_primary_key", "identity"] {
+            assert!(c0.get(k).is_some(), "falta columns[].{k}");
+        }
+        let f0 = &j["foreign_keys"][0];
+        for k in ["name", "from_table", "from_columns", "to_table", "to_columns", "system_named"] {
+            assert!(f0.get(k).is_some(), "falta foreign_keys[].{k}");
+        }
+        let i0 = &j["indexes"][0];
+        for k in ["name", "table", "columns", "is_unique", "system_named"] {
+            assert!(i0.get(k).is_some(), "falta indexes[].{k}");
+        }
+        assert!(j["checks"].is_array(), "falta el array checks");
+        // Como SQLite no da ninguno, los nombres de sus campos se fijan sobre
+        // uno hecho a mano: el disenador los lee igual venga del motor que
+        // venga, y de otro modo este contrato se quedaria sin comprobar.
+        let ck = serde_json::to_value(schemir_core::CheckConstraint {
+            name: "ck".into(), system_named: false, table: "main.t".into(), definition: "x > 0".into(),
+        })
+        .unwrap();
+        for k in ["name", "table", "definition"] {
+            assert!(ck.get(k).is_some(), "falta checks[].{k}");
+        }
+    }
 }

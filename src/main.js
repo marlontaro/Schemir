@@ -41,6 +41,15 @@ const I18N = {
     "dz.mbDb": "Base de datos",
     "dz.examplesPlain": "Ejemplos",
     "dz.mNaming": "Nomenclatura\u2026",
+    "dz.mRead": "Leer de una base de datos\u2026",
+    "dz.mReadHint": "Trae un esquema que ya existe, con las conexiones del comparador",
+    "dz.mReadA": "Conexi\u00f3n A",
+    "dz.mReadB": "Conexi\u00f3n B",
+    "dz.mReadEmpty": "Config\u00farala antes en la pantalla Comparar",
+    "dz.readNoConn": "Esa conexi\u00f3n todav\u00eda no apunta a ninguna base. Config\u00farala en la pantalla Comparar.",
+    "dz.readConfirm": "Leer {t} reemplaza el modelo que tienes abierto. \u00bfSigo?",
+    "dz.readWait": "Leyendo la base de datos\u2026",
+    "dz.readFail": "No se ha podido leer la base de datos.",
     "dz.mRelation": "Relaci\u00f3n",
     "dz.mIdent": "Identificadora",
     "dz.mNoIdent": "No identificadora",
@@ -458,6 +467,15 @@ const I18N = {
     "dz.mbDb": "Database",
     "dz.examplesPlain": "Examples",
     "dz.mNaming": "Naming standards\u2026",
+    "dz.mRead": "Read from a database\u2026",
+    "dz.mReadHint": "Brings in an existing schema, using the comparator connections",
+    "dz.mReadA": "Connection A",
+    "dz.mReadB": "Connection B",
+    "dz.mReadEmpty": "Set it up on the Compare screen first",
+    "dz.readNoConn": "That connection does not point at any database yet. Set it up on the Compare screen.",
+    "dz.readConfirm": "Reading {t} replaces the model you have open. Go ahead?",
+    "dz.readWait": "Reading the database\u2026",
+    "dz.readFail": "The database could not be read.",
     "dz.mRelation": "Relationship",
     "dz.mIdent": "Identifying",
     "dz.mNoIdent": "Non-identifying",
@@ -7455,6 +7473,174 @@ function ejConstruir(ej) {
   return migrateDesign(d);
 }
 
+// ── Traerse una base de datos al disenador ──────────────────────────────────
+// Lo que en ERwin se llama ingenieria inversa. El lector ya existia para
+// comparar y sabe de los cuatro motores; lo que faltaba era traducir lo que
+// devuelve al modelo del disenador.
+//
+// La conexion NO se vuelve a pedir: se usa la del comparador. Montar aqui un
+// segundo formulario seria un segundo sitio donde escribir la contrasena, y
+// dos sitios donde equivocarse de servidor.
+
+/** La MISMA cosa escrita de otra manera.
+ *
+ *  PostgreSQL responde con `format_type`, que devuelve la grafia del estandar:
+ *  una columna `varchar(200)` vuelve como «character varying(200)». No es otro
+ *  tipo, es el mismo con su nombre largo, asi que reconocerlo es reconocer un
+ *  sinonimo y no cambiar nada.
+ *
+ *  Donde se para la lista es lo que importa: aqui NO entran los modificadores.
+ *  MySQL devuelve «int unsigned» por `COLUMN_TYPE`, y quitarle el `unsigned`
+ *  para que encaje con `int` si cambiaria la columna —a la mitad del rango y
+ *  con signo— sin avisar. Un tipo asi se deja tal cual: el script sale con el
+ *  texto exacto, que es SQL correcto, y el validador dice que no lo conoce, que
+ *  es verdad y se ve. */
+const DZ_SINONIMOS = {
+  "character varying": "varchar",
+  "character": "char",
+  "timestamp without time zone": "timestamp",
+  "timestamp with time zone": "timestamptz",
+  "time without time zone": "time",
+  "time with time zone": "timetz",
+  "bit varying": "varbit",
+};
+
+/** Parte un tipo ya formateado —«varchar(50)», «decimal(10,2)»— en el nombre y
+ *  sus argumentos.
+ *
+ *  Si el motor devuelve un tipo que el catalogo no conoce se deja TAL CUAL en
+ *  vez de cambiarlo por otro parecido: el validador lo marcara como
+ *  desconocido, que es verdad y se ve, mientras que sustituirlo por lo que mas
+ *  se le parezca seria cambiar el modelo sin decirlo. */
+function dzTipoDeSql(txt) {
+  const m = /^\s*(.+?)\s*(?:\(\s*([^)]*)\s*\))?\s*$/.exec(String(txt || ""));
+  const base = m ? m[1].trim() : String(txt || "");
+  const args = m && m[2] ? m[2].split(",").map((x) => x.trim()) : [];
+  // `TINYINT(1)` es como MySQL ESCRIBE `BOOLEAN`: no es un tinyint con ancho de
+  // presentacion 1, es la misma declaracion —`BOOLEAN` se analiza como
+  // `TINYINT(1)`, mismo almacenamiento y mismo rango—, y es lo que devuelve el
+  // lector por cada columna booleana. Sin esto, traerse una base de MySQL
+  // marcaba con error todos sus booleanos. Al exportar vuelve a salir
+  // `tinyint(1)`, asi que la vuelta es exacta.
+  if (/^tinyint$/i.test(base) && args[0] === "1" && dzFind("boolean")) {
+    return { type: dzFind("boolean").name, a: "", b: "" };
+  }
+  let ty = dzFind(base);
+  if (!ty) {
+    // El sinonimo solo vale si el catalogo del motor de ahora tiene de verdad
+    // el tipo al que apunta: asi nunca puede meter uno que ese motor no tenga.
+    const otro = DZ_SINONIMOS[base.toLowerCase()];
+    if (otro) ty = dzFind(otro);
+  }
+  return { type: ty ? ty.name : base, a: args[0] || "", b: args[1] || "" };
+}
+
+/** Convierte un esquema leido de una base en un modelo del disenador. */
+function esquemaAModelo(sch) {
+  const d = {
+    tables: [], relations: [], schemas: [], domains: [], areas: [], area: "",
+    naming: null, seq: 1, dialect: design.dialect, version: design.version, view: design.view,
+  };
+  // Por nombre CALIFICADO: las foraneas y los indices vienen con
+  // «esquema.tabla», y en una base con dos esquemas puede haber dos tablas que
+  // se llamen igual.
+  const porNombre = new Map();
+  const califica = (t) => (t.schema ? t.schema + "." : "") + t.name;
+
+  for (const t of sch.tables || []) {
+    const tbl = {
+      id: "t" + d.seq++, name: t.name, logical: "", schema: t.schema || "",
+      color: "", note: "", x: 0, y: 0, w: 0, h: 0, columns: [], indexes: [], checks: [],
+    };
+    for (const c of [...(t.columns || [])].sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0))) {
+      const ty = dzTipoDeSql(c.data_type);
+      tbl.columns.push({
+        name: c.name, logical: "", domain: "", type: ty.type, a: ty.a, b: ty.b,
+        // El motor dice SI se autogenera, no COMO lo llama el disenador: la
+        // etiqueta la pone luego `dzAutoLabel` a partir del dialecto.
+        auto: c.identity ? "identity" : "",
+        def: c.default_value || "", note: "",
+        pk: !!c.is_primary_key, nn: !c.is_nullable,
+      });
+    }
+    d.tables.push(tbl);
+    porNombre.set(califica(t), tbl);
+  }
+
+  for (const ix of sch.indexes || []) {
+    const tbl = porNombre.get(ix.table);
+    if (!tbl) continue;
+    // Los que bautizo el motor entran SIN nombre: un nombre automatico no dice
+    // nada y al exportar el motor destino pondra el suyo.
+    tbl.indexes.push({ name: ix.system_named ? "" : ix.name || "", unique: !!ix.is_unique, cols: [...(ix.columns || [])] });
+  }
+  for (const ck of sch.checks || []) {
+    const tbl = porNombre.get(ck.table);
+    if (!tbl) continue;
+    tbl.checks.push({ name: ck.system_named ? "" : ck.name || "", expr: ck.definition || "" });
+  }
+  for (const fk of sch.foreign_keys || []) {
+    const hija = porNombre.get(fk.from_table);
+    const padre = porNombre.get(fk.to_table);
+    // Una foranea a una tabla que no se leyo no se inventa: sin los dos
+    // extremos no hay relacion que dibujar.
+    if (!hija || !padre) continue;
+    d.relations.push({
+      id: "r" + d.seq++, name: fk.system_named ? "" : fk.name || "",
+      fromTable: hija.id, toTable: padre.id,
+      cols: (fk.from_columns || []).map((x, i) => ({ from: x, to: (fk.to_columns || [])[i] || x })),
+      onDelete: "", onUpdate: "", verb: "", verbInv: "",
+    });
+  }
+  return migrateDesign(d);
+}
+
+/** Como se llama, para el menu, la conexion de un lado del comparador.
+ *  Cadena vacia si ese lado no apunta a ninguna base todavia. */
+function dzConnDesc(lado) {
+  let c;
+  try { c = readConfig(lado); } catch { return ""; }
+  const quien = c.engine === "sqlite" ? (c.path || "").split(/[\\/]/).pop() : c.database;
+  return quien ? engineLabel(c.engine) + " \u00b7 " + quien : "";
+}
+
+/** Trae el esquema de una de las conexiones del comparador. */
+async function leerDeLaBase(lado) {
+  const cfg = readConfig(lado);
+  const quien = cfg.engine === "sqlite" ? cfg.path : cfg.database;
+  if (!quien) { alert(t("dz.readNoConn")); return; }
+  if (design.tables.length) {
+    let ok = false;
+    try { ok = await askConfirm(t("dz.readConfirm").replace("{t}", quien)); } catch { ok = false; }
+    if (!ok) return;
+  }
+  const antes = t("dz.readWait");
+  setDzStatus(antes);
+  try {
+    const sch = await invoke("read_schema", { config: cfg });
+    // El dialecto pasa a ser el de la base que se acaba de leer: seguir con el
+    // de antes marcaria como desconocido cada tipo que es perfectamente valido.
+    await applyDialect(cfg.engine);
+    design = esquemaAModelo(sch);
+    saveDesign();
+    renderDesigner();
+    // Lo que llega de una base no trae posiciones: sin colocarlo, las tablas
+    // caerian todas en la esquina, una encima de otra.
+    dzAutoLayout();
+    dzZoomAjustar();
+    document.getElementById("design-output").hidden = true;
+  } catch (e) {
+    alert(t("dz.readFail") + "\n\n" + (e?.message || e));
+    renderStatus();
+  }
+}
+
+/** Un aviso pasajero en la barra de estado, sin tocar lo que dice al pintar. */
+function setDzStatus(texto) {
+  const el = document.getElementById("dz-status");
+  if (el) el.textContent = texto;
+}
+
 async function cargarEjemplo(ej) {
   if (design.tables.length) {
     let ok = false;
@@ -7569,6 +7755,19 @@ dzMenuBar(document.getElementById("dz-menubar"), [
         DZ_EJEMPLOS.map((ej) => ({ label: t(ej.clave), hint: t(ej.hint), run: () => cargarEjemplo(ej) })) },
       null,
       { label: t("dz.mNaming"), run: openNamingEditor },
+      null,
+      // Lo que en ERwin es la ingenieria inversa. Las conexiones son las del
+      // comparador a proposito: un segundo formulario aqui seria un segundo
+      // sitio donde escribir la contrasena.
+      { label: t("dz.mRead"), hint: t("dz.mReadHint"), sub: () => ["a", "b"].map((lado) => {
+        const quien = dzConnDesc(lado);
+        return {
+          label: t(lado === "a" ? "dz.mReadA" : "dz.mReadB"),
+          hint: quien || t("dz.mReadEmpty"),
+          off: !quien,
+          run: () => leerDeLaBase(lado),
+        };
+      }) },
     ];
   } },
   { clave: "dz.mbEdit", items: () => [

@@ -160,6 +160,37 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Traerse una base de datos al disenador** (lo que en ERwin es la ingenieria inversa).
+  Modelo → «Leer de una base de datos», y el esquema entero entra como modelo: tablas,
+  columnas con su tipo y su nulabilidad, claves primarias, foraneas como relaciones,
+  indices y CHECK. Al terminar lo coloca con dagre y lo ajusta a la ventana, porque lo que
+  llega de una base no trae posiciones y si no caeria todo en la misma esquina.
+    - **La conexion no se vuelve a pedir: son las del comparador.** Montar aqui un segundo
+      formulario seria un segundo sitio donde escribir la contrasena y dos sitios donde
+      equivocarse de servidor. El submenu ensena a que apunta cada lado y sale apagado el
+      que no apunte a nada.
+    - El lector ya existia y sabe de los cuatro motores; lo nuevo es un comando que lee
+      UNA base —`compare_databases` leia dos— y la traduccion al modelo del disenador.
+    - **Los sinonimos se reconocen; los modificadores no se tocan.** PostgreSQL responde
+      con `format_type`, que da la grafia del estandar: `varchar(200)` vuelve como
+      «character varying(200)». No es otro tipo, es el mismo con su nombre largo. Igual
+      `tinyint(1)`, que es como MySQL ESCRIBE `BOOLEAN` —misma declaracion, mismo
+      almacenamiento—, y sin reconocerlo cada booleano de una base MySQL entraba con
+      error. En cambio «int unsigned» se deja TAL CUAL: quitarle el `unsigned` para que
+      encajara con `int` cambiaria la columna sin avisar. Sale con su texto exacto, que es
+      SQL correcto, y el validador dice que no lo conoce, que es verdad y se ve.
+    - Un sinonimo solo se aplica **si el catalogo del motor de ahora tiene de verdad** el
+      tipo al que apunta, asi que nunca puede meter uno que ese motor no tenga.
+    - Lo que el motor bautizo solo —indices, foraneas y CHECK con nombre automatico—
+      entra **sin nombre**: ese nombre no dice nada y al exportar el destino pondra el
+      suyo.
+    - Deshacer alcanza a la importacion: un Ctrl+Z devuelve el modelo que habia.
+    - **Limitacion conocida:** de SQLite no vienen los CHECK, porque los guarda dentro del
+      DDL de la tabla y habria que parsear el `CREATE TABLE` entero. Los otros tres si los
+      dan. Queda fijado en una prueba que falla el dia que SQLite empiece a darlos.
+    - Una prueba en Rust monta una base SQLite de verdad, la lee y comprueba **los valores
+      y los nombres de los campos del JSON**: el disenador los lee por su nombre, asi que
+      renombrar uno en Rust le romperia el importador sin que nada mas se enterara.
 - **Zoom del lienzo.** Ctrl y la rueda, Ctrl+`+` / Ctrl+`-` / Ctrl+`0`, y en el menu Ver
   acercar, alejar, tamano real y **ajustar el modelo**. De 25 % a 200 %, y el porcentaje
   sale en la barra de estado SOLO cuando no esta al 100 %.

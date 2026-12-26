@@ -9,7 +9,7 @@ use schemir_core::{
     identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
     supports_schemas, uuid_default, uuid_types,
     to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
-    DataType, Dialect, DiagramModel, ScriptUnit, Version,
+    DataType, Dialect, DiagramModel, Schema, ScriptUnit, Version,
 };
 use db::{ConnectionConfig, EngineKind};
 use serde::Serialize;
@@ -109,6 +109,17 @@ async fn compare_databases(
     Ok(CompareOutput { comparison, script, script_units, diagram_a, diagram_b, diagram_diff })
 }
 
+/// Lee el esquema de UNA base.
+///
+/// `compare_databases` ya leia dos, pero leia DOS: el disenador solo quiere
+/// una, para traersela y seguir modelando sobre ella. Es el mismo lector de
+/// siempre, que ya sabe de los cuatro motores; aqui no hay nada nuevo que
+/// pueda equivocarse de forma distinta a como se equivoca al comparar.
+#[tauri::command]
+async fn read_schema(config: ConnectionConfig) -> Result<Schema, String> {
+    db::read_schema(&config).await
+}
+
 /// Lista las bases de datos del servidor, para que se puedan elegir.
 #[tauri::command]
 async fn list_databases(config: ConnectionConfig) -> Result<Vec<String>, String> {
@@ -174,6 +185,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             compare_databases,
+            read_schema,
             test_connection,
             list_databases,
             save_text_file,
