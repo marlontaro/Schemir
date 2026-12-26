@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, Schema, Table, Trigger};
+use crate::Dialect;
 
 /// Estado de un objeto al comparar los dos esquemas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +110,16 @@ pub struct CompareOptions {
     /// dejaría la base peor de como estaba por algo que el modelo ni siquiera
     /// opina. Entre dos bases va apagada, porque ahí las dos lo saben decir.
     pub ignore_index_extras: bool,
+    /// El motor del que vienen los datos de ORIGEN, cuando no es el mismo que
+    /// el del destino.
+    ///
+    /// En `None` —que es lo normal y lo que hacia el programa hasta ahora— el
+    /// tipo de cada columna se copia letra por letra. Con un motor aqui, se
+    /// TRADUCE al del destino: comparar SQL Server contra PostgreSQL copiando
+    /// el tipo da un script que se lee bien y no corre, porque alli no existe
+    /// ni `nvarchar` ni `uniqueidentifier`.
+    #[serde(default)]
+    pub source_dialect: Option<Dialect>,
     /// Anteponer un guardia que detiene el script antes de una operación
     /// destructiva (quitar una columna o una tabla, cambiar el tipo de una
     /// columna) si la tabla afectada tiene filas. Es el equivalente de
@@ -137,6 +148,7 @@ impl Default for CompareOptions {
             keep_extra_tables: false,
             normalize_defaults: false,
             ignore_index_extras: false,
+            source_dialect: None,
             block_on_data_loss: true,
             tables: true,
             views: true,

@@ -101,7 +101,18 @@ async fn compare_databases(
     right: ConnectionConfig,
     options: Option<CompareOptions>,
 ) -> Result<CompareOutput, String> {
-    let opts = options.unwrap_or_default();
+    let mut opts = options.unwrap_or_default();
+    // Comparando motores DISTINTOS, el generador necesita saber de donde viene
+    // cada tipo para escribirlo como lo quiere el destino. Entre dos bases del
+    // mismo motor queda en `None` y el tipo se copia letra por letra, que es lo
+    // correcto ahi: traducir solo podria estropear lo que ya funciona.
+    //
+    // Lo decide el programa y no una casilla: el usuario ya eligio los dos
+    // motores en las tarjetas de conexion, y preguntarselo otra vez seria
+    // pedirle que confirme algo que el programa ya sabe.
+    if left.engine != right.engine {
+        opts.source_dialect = Some(dialect_of(left.engine));
+    }
     let source = db::read_schema(&left)
         .await
         .map_err(|e| format!("ORIGEN: {e}"))?;

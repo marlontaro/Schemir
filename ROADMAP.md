@@ -886,6 +886,21 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Mapeo de tipos entre motores.** El tipo se traduce al del destino cuando los dos motores
+  son distintos: `nvarchar(50)` sale como `varchar(50)` en PostgreSQL y `uniqueidentifier`
+  como `uuid`. Se traduce por **concepto** y no motor a motor — cuatro motores dan doce
+  direcciones y doce tablas que mantener; reduciendo cada tipo a lo que *es* hacen falta dos
+  tablas por motor, y añadir un quinto no toca las de los otros cuatro —. Lo que se pierde
+  **se dice**: un `datetimeoffset` en MySQL pierde el huso, un UUID se vuelve `char(36)`, y
+  eso sale como comentario delante del `CREATE TABLE`. Un tipo que no se reconoce va tal
+  cual y lo avisa, porque inventarse una traducción sería peor que dejarlo. Comparando dos
+  bases del **mismo** motor no se toca nada: el tipo sale letra por letra como siempre.
+- **Ordenación por dependencias.** Las vistas, los procedimientos y las funciones salen
+  ordenados por quién necesita a quién, y las tres categorías **juntas**, porque las
+  dependencias cruzan: una vista puede llamar a una función. Antes salían en el orden del
+  catálogo, que es alfabético, y una vista montada sobre otra fallaba **al ejecutar** el
+  script. Al borrar, al revés: primero el de arriba. Un ciclo —dos procedimientos que se
+  llaman entre sí, que es legal— no se deshace, se deja pasar.
 - **Informe del modelo (HTML)**, que es documentar el modelo para quien no va a abrir el
   programa. Un solo archivo: el diagrama va **dentro**, como SVG, no como un enlace a una
   imagen al lado — un informe que depende de un segundo archivo llega sin el diagrama en
@@ -981,20 +996,10 @@ _Última actualización: diciembre 2026._
 
 ## 🔜 Próximo
 
-Las dos primeras son el mismo hueco visto por dos lados: el modelo común guarda de cada
-columna nombre, tipo, nulabilidad, valor por defecto, posición, si es parte de la clave
-primaria y cómo se autogenera — pero nada más —, y el generador emite por categorías fijas
-en vez de ordenar por dependencias.
+El hueco que queda de aquellos dos es el del modelo común: de cada columna guarda nombre,
+tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
+autogenera — pero nada más —.
 
-- **Ordenación por dependencias.** Las unidades salen por categoría (tablas → columnas →
-  claves → índices → restricciones → vistas → rutinas → disparadores), no ordenadas por
-  quién necesita a quién. Una vista montada sobre otra vista puede salir al revés, y sin
-  esto no sirve de nada leer los tipos definidos por usuario: no habría forma de ponerlos
-  delante de quien los usa.
-- **Mapeo de tipos entre motores.** El tipo se copia tal como lo reportó el origen, así que
-  comparar motores *distintos* produce un script que se lee bien y no corre (`nvarchar(50)`
-  o `uniqueidentifier` contra PostgreSQL). Comparar el mismo motor contra sí mismo, que es
-  el uso real de hoy, no se ve afectado.
 - **Columnas calculadas**, que son otra cosa distinta de las que se autogeneran:
   `GENERATED ALWAYS AS (<expresión>)` (y las columnas calculadas de SQL Server) se leen hoy
   como una columna normal del tipo que devuelve la expresión, así que la expresión se pierde.

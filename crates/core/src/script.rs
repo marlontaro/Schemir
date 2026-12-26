@@ -145,16 +145,48 @@ fn identity_notes(d: Dialect, t: &Table) -> String {
 }
 
 /// Definición de una columna: `[nombre] tipo NULL/NOT NULL [autogeneración] [DEFAULT x]`.
-fn column_ddl(d: Dialect, c: &Column) -> String {
+/// El tipo de la columna tal como hay que escribirlo en el motor DESTINO.
+///
+/// Sin `source_dialect` sale el original letra por letra, que es lo que hace
+/// falta comparando dos bases del mismo motor y lo que se venia haciendo.
+fn col_type(d: Dialect, c: &Column, o: &CompareOptions) -> String {
+    match o.source_dialect {
+        Some(from) if from != d => crate::types::map_type(from, d, &c.data_type).name,
+        _ => c.data_type.clone(),
+    }
+}
+
+/// Los comentarios de lo que se pierde al traducir los tipos de una tabla.
+///
+/// Van DELANTE del `CREATE TABLE` y no al lado de cada columna porque algunos
+/// son largos y partirian la linea de la columna, que es lo que de verdad se
+/// lee. Mismo sitio y mismo motivo que las notas de identidad.
+fn type_notes(d: Dialect, t: &Table, o: &CompareOptions) -> String {
+    let Some(from) = o.source_dialect else { return String::new() };
+    if from == d {
+        return String::new();
+    }
+    let mut out = String::new();
+    for c in sorted_columns(t) {
+        let m = crate::types::map_type(from, d, &c.data_type);
+        if let Some(nota) = m.note {
+            let _ = writeln!(out, "-- {}.{}: {} -> {} · {}", t.name, c.name, c.data_type, m.name, nota);
+        }
+    }
+    out
+}
+
+fn column_ddl(d: Dialect, c: &Column, o: &CompareOptions) -> String {
+    let tipo = col_type(d, c, o);
     let clause = c.identity.as_ref().and_then(|id| identity_clause(d, id));
     // SQL Server quiere `IDENTITY(..)` entre el tipo y la nulabilidad;
     // PostgreSQL y MySQL la quieren después.
     let mut s = match (&clause, d) {
         (Some(cl), Dialect::SqlServer) => {
-            format!("{} {} {cl} {}", d.quote(&c.name), c.data_type, null_kw(c))
+            format!("{} {tipo} {cl} {}", d.quote(&c.name), null_kw(c))
         }
-        (Some(cl), _) => format!("{} {} {} {cl}", d.quote(&c.name), c.data_type, null_kw(c)),
-        (None, _) => format!("{} {} {}", d.quote(&c.name), c.data_type, null_kw(c)),
+        (Some(cl), _) => format!("{} {tipo} {} {cl}", d.quote(&c.name), null_kw(c)),
+        (None, _) => format!("{} {tipo} {}", d.quote(&c.name), null_kw(c)),
     };
     // Una columna que se autogenera no lleva DEFAULT: los motores rechazan las
     // dos cosas juntas, y el valor lo pone el motor.
@@ -353,7 +385,7 @@ fn primary_key_change(d: Dialect, src: &Table, tgt: &Table) -> Option<String> {
     Some(sql)
 }
 
-fn create_table(d: Dialect, t: &Table) -> String {
+fn create_table(d: Dialect, t: &Table, o: &CompareOptions) -> String {
     // Columnas primero y, si la tabla tiene clave primaria, su cláusula al final.
     // Sin esto la tabla nacía sin PK en el destino y cualquier clave foránea que
     // la referenciara fallaba después (SQL Server y PostgreSQL exigen la unicidad).
@@ -371,10 +403,10 @@ fn create_table(d: Dialect, t: &Table) -> String {
             parts.push(format!(
                 "    {} {} PRIMARY KEY AUTOINCREMENT",
                 d.quote(&c.name),
-                c.data_type
+                col_type(d, c, o)
             ));
         } else {
-            parts.push(format!("    {}", column_ddl(d, c)));
+            parts.push(format!("    {}", column_ddl(d, c, o)));
         }
     }
     if !inline_pk {
@@ -383,7 +415,8 @@ fn create_table(d: Dialect, t: &Table) -> String {
         }
     }
     format!(
-        "{}CREATE TABLE {} (\n{}\n);",
+        "{}{}CREATE TABLE {} (\n{}\n);",
+        type_notes(d, t, o),
         identity_notes(d, t),
         d.qname(&t.schema, &t.name),
         parts.join(",\n")
@@ -468,10 +501,10 @@ fn alter_table(
                 }
                 match d {
                     Dialect::SqlServer => {
-                        let _ = writeln!(out, "ALTER TABLE {qn} ADD {};", column_ddl(d, c));
+                        let _ = writeln!(out, "ALTER TABLE {qn} ADD {};", column_ddl(d, c, o));
                     }
                     Dialect::Sqlite | Dialect::Postgres | Dialect::MySql => {
-                        let _ = writeln!(out, "ALTER TABLE {qn} ADD COLUMN {};", column_ddl(d, c));
+                        let _ = writeln!(out, "ALTER TABLE {qn} ADD COLUMN {};", column_ddl(d, c, o));
                     }
                 }
                 *changes += 1;
@@ -480,15 +513,20 @@ fn alter_table(
                 // Cambiar el tipo puede truncar lo que ya hay guardado. En SQLite
                 // no emitimos ALTER (solo un comentario), así que allí no hay
                 // ninguna sentencia destructiva que frenar.
+                // El tipo de origen, ya escrito como lo quiere el destino.
+                // Comparar el ORIGINAL contra el del destino diria que un
+                // `nvarchar(50)` y el `varchar(50)` que le toca son distintos,
+                // y el script pondria un ALTER que no cambia nada.
+                let tipo_nuevo = col_type(d, c, o);
                 let type_changed = if o.ignore_case {
-                    !c.data_type.eq_ignore_ascii_case(&t.data_type)
+                    !tipo_nuevo.eq_ignore_ascii_case(&t.data_type)
                 } else {
-                    c.data_type != t.data_type
+                    tipo_nuevo != t.data_type
                 };
                 if type_changed && d != Dialect::Sqlite {
                     risks.push(format!(
                         "cambia el tipo de «{}» ({} → {})",
-                        c.name, t.data_type, c.data_type
+                        c.name, t.data_type, tipo_nuevo
                     ));
                 }
                 // Que una columna empiece o deje de autogenerarse es un cambio
@@ -501,8 +539,7 @@ fn alter_table(
                     Dialect::SqlServer => {
                         let _ = writeln!(
                             out,
-                            "ALTER TABLE {qn} ALTER COLUMN {col} {} {};",
-                            c.data_type,
+                            "ALTER TABLE {qn} ALTER COLUMN {col} {tipo_nuevo} {};",
                             null_kw(c)
                         );
                         if identity_changed {
@@ -520,7 +557,7 @@ fn alter_table(
                             c.name,
                             t.data_type,
                             null_kw(t),
-                            c.data_type,
+                            tipo_nuevo,
                             null_kw(c)
                         );
                         if identity_changed {
@@ -535,7 +572,7 @@ fn alter_table(
                         // ALTER COLUMN TYPE reescribe la tabla entera, incluso
                         // cuando el tipo nuevo es igual al viejo.
                         if type_changed {
-                            let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} TYPE {};", c.data_type);
+                            let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} TYPE {tipo_nuevo};");
                         }
                         if !type_changed && !identity_changed {
                             let _ = writeln!(
@@ -590,8 +627,7 @@ fn alter_table(
                         }
                         let _ = writeln!(
                             out,
-                            "ALTER TABLE {qn} MODIFY COLUMN {col} {} {}{auto};",
-                            c.data_type,
+                            "ALTER TABLE {qn} MODIFY COLUMN {col} {tipo_nuevo} {}{auto};",
                             null_kw(c)
                         );
                     }
@@ -1120,7 +1156,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         for t in &source.tables {
             if !tgt_tables.contains_key(&t.qualified_name()) {
                 reshaped.insert(t.qualified_name());
-                units.push(ScriptUnit::new("Tabla", t.qualified_name(), OnlyInLeft, "Tablas nuevas", create_table(d, t)));
+                units.push(ScriptUnit::new("Tabla", t.qualified_name(), OnlyInLeft, "Tablas nuevas", create_table(d, t, o)));
             }
         }
 

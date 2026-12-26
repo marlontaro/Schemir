@@ -487,6 +487,251 @@ pub fn uuid_default(d: Dialect) -> Option<&'static str> {
 }
 
 /// Busca un tipo por nombre, sin distinguir mayúsculas.
+// ───────────────────────── Tipos entre motores ──────────────────────────────
+//
+// Comparar dos bases del MISMO motor no pasa por aqui: el tipo se copia tal
+// cual, que es lo correcto y lo que se venia haciendo. Esto es para comparar
+// motores DISTINTOS, donde copiar el tipo produce un script que se lee bien y
+// no corre: `nvarchar(50)` o `uniqueidentifier` no existen en PostgreSQL.
+//
+// Se traduce por CONCEPTO y no motor a motor. Cuatro motores dan doce
+// direcciones y doce tablas que mantener; reduciendo cada tipo a lo que ES
+// —un entero de 32 bits, un texto de longitud variable, una marca de tiempo
+// con huso— hacen falta dos tablas por motor, una de ida y otra de vuelta, y
+// anadir un quinto motor no toca las de los otros cuatro.
+
+/// A lo que se reduce un tipo para poder cambiarlo de motor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Canon {
+    Bool,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    Decimal,
+    Float32,
+    Float64,
+    Char,
+    VarChar,
+    Text,
+    Date,
+    Time,
+    DateTime,
+    DateTimeTz,
+    Binary,
+    VarBinary,
+    Blob,
+    Uuid,
+    Json,
+    Xml,
+    Money,
+}
+
+/// El tipo traducido a otro motor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappedType {
+    /// Como se escribe en el motor destino.
+    pub name: String,
+    /// Que se pierde o que cambia al traducirlo, si algo. Va al script como
+    /// comentario: lo que no se puede expresar se DICE, no se calla.
+    pub note: Option<String>,
+    /// Si el tipo de origen no se reconocio. Entonces `name` es el original
+    /// sin tocar: inventarse una traduccion seria peor que dejarlo y avisar.
+    pub unknown: bool,
+}
+
+/// Que concepto es este tipo en su motor.
+pub fn canon_of(d: Dialect, name: &str) -> Option<Canon> {
+    use Canon::*;
+    let n = name.trim().to_lowercase();
+    // El nombre a secas, sin los argumentos: `varchar(50)` -> `varchar`.
+    let base = n.split(['(', ' ']).next().unwrap_or(&n).trim();
+    let c = match (d, base) {
+        (_, "boolean") | (_, "bool") => Bool,
+        (Dialect::SqlServer, "bit") => Bool,
+        (Dialect::MySql, "tinyint") if n.starts_with("tinyint(1)") => Bool,
+
+        (Dialect::SqlServer, "tinyint") => Int16, // el de SQL Server es 0..255 sin signo
+        (Dialect::MySql, "tinyint") => Int8,
+        // El `INTEGER` de SQLite guarda hasta 8 bytes, no 4: leerlo como de 32
+        // bits haria que un valor por encima de 2^31 se desbordara al llevarlo
+        // a otro motor. Va delante de los arcos genericos de abajo.
+        (Dialect::Sqlite, "integer") | (Dialect::Sqlite, "int") => Int64,
+        (_, "smallint") | (_, "int2") => Int16,
+        (Dialect::MySql, "mediumint") => Int32,
+        (_, "int") | (_, "integer") | (_, "int4") => Int32,
+        (_, "bigint") | (_, "int8") => Int64,
+
+        (_, "decimal") | (_, "numeric") | (_, "dec") => Decimal,
+        (_, "real") if d == Dialect::Postgres => Float32,
+        (Dialect::SqlServer, "real") => Float32,
+        (Dialect::MySql, "float") => Float32,
+        (_, "float") | (_, "double") | (_, "float8") | (_, "double precision") => Float64,
+        (Dialect::MySql, "real") => Float64,
+
+        (_, "money") | (_, "smallmoney") => Money,
+
+        (_, "char") | (_, "nchar") | (_, "bpchar") | (_, "character") => Char,
+        (_, "varchar") | (_, "nvarchar") | (_, "varchar2") | (_, "character varying") => VarChar,
+        (_, "text") | (_, "ntext") | (_, "tinytext") | (_, "mediumtext") | (_, "longtext")
+        | (_, "clob") => Text,
+
+        (_, "date") => Date,
+        (_, "time") | (_, "time without time zone") => Time,
+        (_, "datetime") | (_, "datetime2") | (_, "smalldatetime") | (_, "timestamp")
+        | (_, "timestamp without time zone") => DateTime,
+        (_, "datetimeoffset") | (_, "timestamptz") | (_, "timestamp with time zone") => DateTimeTz,
+
+        (_, "binary") => Binary,
+        (_, "varbinary") | (_, "bytea") => VarBinary,
+        (_, "blob") | (_, "tinyblob") | (_, "mediumblob") | (_, "longblob") | (_, "image") => Blob,
+
+        (_, "uniqueidentifier") | (_, "uuid") => Uuid,
+        (_, "json") | (_, "jsonb") => Json,
+        (_, "xml") => Xml,
+        _ => return None,
+    };
+    Some(c)
+}
+
+/// Los argumentos tal como vienen: `varchar(50)` -> `(50)`, `decimal(18,2)` ->
+/// `(18,2)`. Viajan con el tipo porque son parte de el: traducir `varchar(50)`
+/// a un `varchar` a secas cambiaria la columna.
+fn type_args_of(name: &str) -> Option<String> {
+    let abre = name.find('(')?;
+    let cierra = name.rfind(')')?;
+    if cierra <= abre {
+        return None;
+    }
+    Some(name[abre..=cierra].replace(' ', ""))
+}
+
+/// Como se escribe ese concepto en el motor destino, con lo que se pierda.
+fn canon_to(d: Dialect, c: Canon, args: Option<&str>) -> (String, Option<String>) {
+    use Canon::*;
+    use Dialect::*;
+    // `con` pega los argumentos cuando el tipo destino los admite.
+    let con = |base: &str| match args {
+        Some(a) => format!("{base}{a}"),
+        None => base.to_string(),
+    };
+    let nota = |s: &str| Some(s.to_string());
+    match (d, c) {
+        // ── SQL Server ──
+        (SqlServer, Bool) => ("bit".into(), None),
+        (SqlServer, Int8) => ("smallint".into(), nota("el `tinyint` de SQL Server es 0..255 sin signo, no -128..127")),
+        (SqlServer, Int16) => ("smallint".into(), None),
+        (SqlServer, Int32) => ("int".into(), None),
+        (SqlServer, Int64) => ("bigint".into(), None),
+        (SqlServer, Decimal) => (con("decimal"), None),
+        (SqlServer, Float32) => ("real".into(), None),
+        (SqlServer, Float64) => ("float".into(), None),
+        (SqlServer, Money) => ("money".into(), None),
+        (SqlServer, Char) => (con("nchar"), None),
+        (SqlServer, VarChar) => (con("nvarchar"), None),
+        (SqlServer, Text) => ("nvarchar(max)".into(), None),
+        (SqlServer, Date) => ("date".into(), None),
+        (SqlServer, Time) => ("time".into(), None),
+        (SqlServer, DateTime) => ("datetime2".into(), None),
+        (SqlServer, DateTimeTz) => ("datetimeoffset".into(), None),
+        (SqlServer, Binary) => (con("binary"), None),
+        (SqlServer, VarBinary) => (con("varbinary"), None),
+        (SqlServer, Blob) => ("varbinary(max)".into(), None),
+        (SqlServer, Uuid) => ("uniqueidentifier".into(), None),
+        (SqlServer, Json) => ("nvarchar(max)".into(), nota("SQL Server no tiene tipo JSON: se guarda como texto y se consulta con las funciones JSON_")),
+        (SqlServer, Xml) => ("xml".into(), None),
+
+        // ── PostgreSQL ──
+        (Postgres, Bool) => ("boolean".into(), None),
+        (Postgres, Int8) => ("smallint".into(), nota("PostgreSQL no tiene entero de un byte: el mas pequeno es `smallint`")),
+        (Postgres, Int16) => ("smallint".into(), None),
+        (Postgres, Int32) => ("integer".into(), None),
+        (Postgres, Int64) => ("bigint".into(), None),
+        (Postgres, Decimal) => (con("numeric"), None),
+        (Postgres, Float32) => ("real".into(), None),
+        (Postgres, Float64) => ("double precision".into(), None),
+        (Postgres, Money) => ("numeric(19,4)".into(), nota("el tipo `money` de PostgreSQL depende de la configuracion regional del servidor: se traduce a `numeric(19,4)`, que no")),
+        (Postgres, Char) => (con("char"), None),
+        (Postgres, VarChar) => (con("varchar"), None),
+        (Postgres, Text) => ("text".into(), None),
+        (Postgres, Date) => ("date".into(), None),
+        (Postgres, Time) => ("time".into(), None),
+        (Postgres, DateTime) => ("timestamp".into(), None),
+        (Postgres, DateTimeTz) => ("timestamptz".into(), None),
+        (Postgres, Binary) | (Postgres, VarBinary) | (Postgres, Blob) => ("bytea".into(), nota("PostgreSQL tiene un solo tipo binario y sin longitud: `bytea`")),
+        (Postgres, Uuid) => ("uuid".into(), None),
+        (Postgres, Json) => ("jsonb".into(), None),
+        (Postgres, Xml) => ("xml".into(), None),
+
+        // ── MySQL / MariaDB ──
+        (MySql, Bool) => ("tinyint(1)".into(), None),
+        (MySql, Int8) => ("tinyint".into(), None),
+        (MySql, Int16) => ("smallint".into(), None),
+        (MySql, Int32) => ("int".into(), None),
+        (MySql, Int64) => ("bigint".into(), None),
+        (MySql, Decimal) => (con("decimal"), None),
+        (MySql, Float32) => ("float".into(), None),
+        (MySql, Float64) => ("double".into(), None),
+        (MySql, Money) => ("decimal(19,4)".into(), nota("MySQL no tiene tipo `money`")),
+        (MySql, Char) => (con("char"), None),
+        (MySql, VarChar) => (con("varchar"), nota("en MySQL un `varchar` necesita longitud y la fila entera cabe en 65.535 bytes: revisa las largas")),
+        (MySql, Text) => ("longtext".into(), None),
+        (MySql, Date) => ("date".into(), None),
+        (MySql, Time) => ("time".into(), None),
+        (MySql, DateTime) => ("datetime".into(), None),
+        (MySql, DateTimeTz) => ("datetime".into(), nota("MySQL no guarda el huso horario en la columna: el desplazamiento se PIERDE. Guarda en UTC o anade una columna con el huso")),
+        (MySql, Binary) => (con("binary"), None),
+        (MySql, VarBinary) => (con("varbinary"), None),
+        (MySql, Blob) => ("longblob".into(), None),
+        (MySql, Uuid) => ("char(36)".into(), nota("MySQL no tiene tipo UUID: `char(36)` es la forma habitual, y ocupa el triple que los 16 bytes de un `binary(16)`")),
+        (MySql, Json) => ("json".into(), None),
+        (MySql, Xml) => ("longtext".into(), nota("MySQL no tiene tipo XML: se guarda como texto y se consulta con ExtractValue")),
+
+        // ── SQLite ──
+        // SQLite no tiene tipos, tiene AFINIDADES: cinco, y la columna acepta
+        // cualquier cosa igualmente. Se escribe el nombre que da la afinidad
+        // correcta, que es lo unico que el motor mira.
+        (Sqlite, Bool) => ("INTEGER".into(), nota("SQLite no tiene booleano: 0 y 1 en un INTEGER")),
+        // Un solo entero, de 8 bytes. No se pierde ningun valor al traerlo
+        // aqui, pero SI el ANCHO: al volver a otro motor no hay forma de saber
+        // si era de 2, 4 u 8 bytes, y sale el mas grande para no desbordar. Un
+        // `int` que va a SQLite y vuelve es un `bigint`.
+        (Sqlite, Int8) | (Sqlite, Int16) | (Sqlite, Int32) => ("INTEGER".into(), nota("SQLite tiene un solo tipo entero: el ancho original no se conserva y al volver a otro motor sale `bigint`")),
+        (Sqlite, Int64) => ("INTEGER".into(), None),
+        (Sqlite, Decimal) | (Sqlite, Money) => ("NUMERIC".into(), nota("SQLite no guarda la precision: un NUMERIC puede acabar en coma flotante y perder decimales en dinero")),
+        (Sqlite, Float32) | (Sqlite, Float64) => ("REAL".into(), None),
+        (Sqlite, Char) | (Sqlite, VarChar) | (Sqlite, Text) => ("TEXT".into(), nota("SQLite no limita la longitud del texto")),
+        (Sqlite, Date) | (Sqlite, Time) | (Sqlite, DateTime) | (Sqlite, DateTimeTz) => ("TEXT".into(), nota("SQLite no tiene tipos de fecha: se guardan como texto ISO 8601")),
+        (Sqlite, Binary) | (Sqlite, VarBinary) | (Sqlite, Blob) => ("BLOB".into(), None),
+        (Sqlite, Uuid) => ("TEXT".into(), nota("SQLite no tiene tipo UUID")),
+        (Sqlite, Json) => ("TEXT".into(), nota("SQLite guarda el JSON como texto; las funciones json_ lo leen igual")),
+        (Sqlite, Xml) => ("TEXT".into(), nota("SQLite no tiene tipo XML")),
+    }
+}
+
+/// Traduce un tipo del motor `from` al motor `to`.
+///
+/// Si los dos motores son el mismo NO se toca nada: comparar una base contra
+/// otra del mismo motor es el uso real de hoy y el tipo tiene que salir tal
+/// como lo reporto el catalogo, letra por letra. Traducir ahi solo podria
+/// estropear lo que ya funciona.
+pub fn map_type(from: Dialect, to: Dialect, name: &str) -> MappedType {
+    if from == to {
+        return MappedType { name: name.to_string(), note: None, unknown: false };
+    }
+    match canon_of(from, name) {
+        None => MappedType {
+            name: name.to_string(),
+            note: Some(format!("`{name}` no se reconocio como tipo de {}: va tal cual y puede que el motor destino no lo admita", from.label())),
+            unknown: true,
+        },
+        Some(c) => {
+            let (n, nota) = canon_to(to, c, type_args_of(name).as_deref());
+            MappedType { name: n, note: nota, unknown: false }
+        }
+    }
+}
+
 pub fn find_type(d: Dialect, name: &str) -> Option<DataType> {
     let n = name.trim().to_lowercase();
     data_types(d).into_iter().find(|t| t.name.to_lowercase() == n)
@@ -524,6 +769,137 @@ pub fn required_version(d: Dialect, type_names: &[String]) -> Version {
 
 #[cfg(test)]
 mod tests {
+    use crate::types::{map_type, Canon, canon_of};
+
+    #[test]
+    fn el_mismo_motor_no_se_toca() {
+        // Lo mas importante de todo esto: el uso real de hoy no cambia. El tipo
+        // sale letra por letra como lo reporto el catalogo.
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let m = map_type(d, d, "nvarchar(50)");
+            assert_eq!(m.name, "nvarchar(50)");
+            assert!(m.note.is_none());
+            assert!(!m.unknown);
+        }
+    }
+
+    #[test]
+    fn los_tipos_de_sql_server_se_escriben_como_los_quiere_postgres() {
+        let m = |t: &str| map_type(Dialect::SqlServer, Dialect::Postgres, t).name;
+        assert_eq!(m("nvarchar(50)"), "varchar(50)");
+        assert_eq!(m("nvarchar(max)"), "varchar(max)");
+        assert_eq!(m("uniqueidentifier"), "uuid");
+        assert_eq!(m("bit"), "boolean");
+        assert_eq!(m("datetime2"), "timestamp");
+        assert_eq!(m("datetimeoffset"), "timestamptz");
+        assert_eq!(m("int"), "integer");
+        assert_eq!(m("decimal(18,2)"), "numeric(18,2)");
+        assert_eq!(m("varbinary(max)"), "bytea");
+    }
+
+    #[test]
+    fn los_argumentos_viajan_con_el_tipo() {
+        // Traducir `varchar(50)` a un `varchar` a secas cambiaria la columna.
+        assert_eq!(map_type(Dialect::Postgres, Dialect::SqlServer, "varchar(80)").name, "nvarchar(80)");
+        assert_eq!(map_type(Dialect::Postgres, Dialect::MySql, "numeric(12, 4)").name, "decimal(12,4)");
+        assert_eq!(map_type(Dialect::MySql, Dialect::Postgres, "char(2)").name, "char(2)");
+    }
+
+    #[test]
+    fn lo_que_se_pierde_se_dice() {
+        // Un `datetimeoffset` en MySQL pierde el huso. Callarlo seria dar por
+        // bueno un script que guarda otra hora.
+        let m = map_type(Dialect::SqlServer, Dialect::MySql, "datetimeoffset");
+        assert_eq!(m.name, "datetime");
+        assert!(m.note.as_deref().unwrap_or("").contains("PIERDE"), "{m:?}");
+
+        let u = map_type(Dialect::Postgres, Dialect::MySql, "uuid");
+        assert_eq!(u.name, "char(36)");
+        assert!(u.note.is_some());
+
+        // Y lo que no se pierde, no se comenta: un script lleno de avisos de
+        // nada es un script que nadie lee.
+        assert!(map_type(Dialect::SqlServer, Dialect::Postgres, "int").note.is_none());
+    }
+
+    #[test]
+    fn un_tipo_desconocido_va_tal_cual_y_lo_dice() {
+        // Inventarse una traduccion seria peor que dejarlo: el usuario puede
+        // mirar un tipo que no entendimos, pero no uno que cambiamos mal.
+        let m = map_type(Dialect::SqlServer, Dialect::Postgres, "hierarchyid");
+        assert_eq!(m.name, "hierarchyid");
+        assert!(m.unknown);
+        assert!(m.note.is_some());
+    }
+
+    #[test]
+    fn sqlite_reduce_todo_a_sus_cinco_afinidades() {
+        let m = |t: &str| map_type(Dialect::SqlServer, Dialect::Sqlite, t).name;
+        assert_eq!(m("nvarchar(50)"), "TEXT");
+        assert_eq!(m("int"), "INTEGER");
+        assert_eq!(m("bigint"), "INTEGER");
+        assert_eq!(m("float"), "REAL");
+        assert_eq!(m("varbinary(max)"), "BLOB");
+        assert_eq!(m("datetime2"), "TEXT");
+        assert_eq!(m("decimal(18,2)"), "NUMERIC");
+    }
+
+    #[test]
+    fn el_tinyint_de_cada_motor_no_es_el_mismo() {
+        // El de SQL Server es 0..255 sin signo; el de MySQL es -128..127. No
+        // son el mismo concepto y traducirlos cruzados perderia valores.
+        assert_eq!(canon_of(Dialect::SqlServer, "tinyint"), Some(Canon::Int16));
+        assert_eq!(canon_of(Dialect::MySql, "tinyint"), Some(Canon::Int8));
+        // Y `tinyint(1)` de MySQL es como se escribe un booleano.
+        assert_eq!(canon_of(Dialect::MySql, "tinyint(1)"), Some(Canon::Bool));
+    }
+
+    /// La nota NO es decoracion: marca exactamente donde el viaje de vuelta ya
+    /// no recupera el tipo.
+    ///
+    /// Sin nota, el concepto tiene que aguantar ir y volver —no el nombre,
+    /// que `nvarchar` y `varchar` no son la misma palabra, pero si lo que la
+    /// columna ES—. Con nota, se admite que no vuelva: un `uniqueidentifier`
+    /// que pasa por MySQL se convierte en `char(36)` y al volver es texto,
+    /// porque alli dejo de haber un UUID. Esa perdida es la que la nota avisa,
+    /// y por eso no puede faltar donde ocurre.
+    #[test]
+    fn sin_nota_el_tipo_aguanta_la_ida_y_la_vuelta() {
+        let motores = [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite];
+        let tipos = ["int", "bigint", "smallint", "date", "boolean", "uuid", "varchar(50)", "decimal(18,2)", "json"];
+        let mut con_nota = 0;
+        for a in motores {
+            for b in motores {
+                for t in tipos {
+                    if a == b || canon_of(a, t).is_none() {
+                        continue;
+                    }
+                    let ida = map_type(a, b, t);
+                    assert!(!ida.unknown, "{a:?}->{b:?} {t}: {ida:?}");
+                    let vuelta = map_type(b, a, &ida.name);
+                    assert!(!vuelta.unknown, "{a:?}->{b:?}->{a:?} {t}: {vuelta:?}");
+                    // Cualquiera de las dos piernas puede ser la que pierde, y
+                    // a veces es la de VUELTA: un `json` hacia PostgreSQL gana
+                    // —se vuelve `jsonb` de verdad— y lo pierde al regresar a
+                    // un motor que no lo tiene. Avisa esa.
+                    if ida.note.is_some() || vuelta.note.is_some() {
+                        con_nota += 1;
+                        continue;
+                    }
+                    assert_eq!(
+                        canon_of(a, t),
+                        canon_of(a, &vuelta.name),
+                        "{a:?}->{b:?} {t}: volvio como «{}» SIN avisar de la perdida",
+                        vuelta.name
+                    );
+                }
+            }
+        }
+        // Y que de verdad hubo casos con nota: si no, la prueba se estaria
+        // saltando lo unico que comprueba.
+        assert!(con_nota > 0, "ningun caso con nota: la prueba no mira nada");
+    }
+
     use super::*;
 
     const MOTORES: [Dialect; 4] = [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite];
