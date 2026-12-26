@@ -10927,6 +10927,23 @@ document.getElementById("search").addEventListener("input", (e) => {
   renderRows();
 });
 
+// El orden de los grupos. Primero la tabla, que es de lo que cuelga todo lo
+// demas, y detras sus partes en el orden en que se leen al mirar una tabla.
+// Alfabetico seria mas facil de escribir y pondria «clave ajena» antes que
+// «tabla», que es justo al reves de como se piensa en un esquema.
+const ORDEN_TIPO = ["table", "view", "procedure", "function", "trigger", "primary_key",
+  "foreign_key", "unique", "index", "check", "sequence", "user_type", "grant"];
+
+// Cuantas filas se aguantan abiertas de golpe. Por encima, los grupos salen
+// plegados: con quinientos objetos, una lista abierta es una barra de
+// desplazamiento de kilometro y medio y no se encuentra nada.
+const DZ_ABIERTO_HASTA = 40;
+
+// Lo que el usuario ha plegado o desplegado A MANO. Solo eso: asi un cambio de
+// filtro no le deshace lo que acaba de abrir, pero los grupos que no ha tocado
+// siguen la regla de arriba.
+const grupoAbierto = new Map();
+
 function renderRows() {
   const container = document.getElementById("rows");
   const needle = searchText;
@@ -10935,7 +10952,60 @@ function renderRows() {
   );
 
   container.innerHTML = "";
+
+  // Por tipo, respetando el orden de `visible` dentro de cada grupo.
+  const grupos = new Map();
   for (const o of visible) {
+    const k = typeKey(o.object_type);
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(o);
+  }
+  const claves = [...grupos.keys()].sort((a, b) => {
+    const ia = ORDEN_TIPO.indexOf(a);
+    const ib = ORDEN_TIPO.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+
+  for (const k of claves) {
+    const losDelTipo = grupos.get(k);
+    // Buscando se abre todo: si el que busca tuviera que desplegar a mano para
+    // ver si hay resultado, la busqueda pareceria no encontrar nada.
+    const porDefecto = needle !== "" || visible.length <= DZ_ABIERTO_HASTA;
+    const abierto = grupoAbierto.has(k) ? grupoAbierto.get(k) : porDefecto;
+
+    const gr = document.createElement("div");
+    gr.className = "rows-g" + (abierto ? " open" : "");
+    const cab = document.createElement("button");
+    cab.type = "button";
+    cab.className = "rows-g-head";
+    // El desglose por estado en la propia cabecera: plegado, es lo unico que
+    // se ve, y «42 tablas» sin decir cuantas cambian no dice nada.
+    const porEstado = Object.keys(STATUS)
+      .map((e) => [e, losDelTipo.filter((o) => o.status === e).length])
+      .filter(([, n]) => n > 0)
+      .map(([e, n]) => `<span class="rows-g-n ${STATUS[e].badge}"><span class="dot"></span>${n}</span>`)
+      .join("");
+    cab.innerHTML =
+      `<span class="chev">${abierto ? "\u25be" : "\u25b8"}</span>` +
+      `<span class="otype">${objIcon(losDelTipo[0].object_type)}</span>` +
+      `<span class="rows-g-t">${esc(typeLabel(losDelTipo[0].object_type))}</span>` +
+      `<span class="rows-g-c">${losDelTipo.length}</span>` +
+      `<span class="spacer"></span>` +
+      porEstado;
+    const cuerpo = document.createElement("div");
+    cuerpo.className = "rows-g-body";
+    cuerpo.hidden = !abierto;
+    cab.addEventListener("click", () => {
+      const ahora = cuerpo.hidden;
+      cuerpo.hidden = !ahora;
+      gr.classList.toggle("open", ahora);
+      cab.querySelector(".chev").textContent = ahora ? "\u25be" : "\u25b8";
+      grupoAbierto.set(k, ahora);
+    });
+    gr.append(cab, cuerpo);
+    container.appendChild(gr);
+
+  for (const o of losDelTipo) {
     const m = STATUS[o.status];
     const hasDetails = o.details && o.details.length > 0;
     const uKey = unitKey(o.object_type, o.name);
@@ -10979,7 +11049,8 @@ function renderRows() {
         row.querySelector(".chev").textContent = det.hidden ? "▸" : "▾";
       });
     }
-    container.appendChild(row);
+    cuerpo.appendChild(row);
+  }
   }
   document.getElementById("empty").hidden = visible.length > 0;
 }

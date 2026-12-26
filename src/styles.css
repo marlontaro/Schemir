@@ -347,6 +347,49 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .sel-count { font-size: 12px; color: var(--muted); }
 .chev { color: var(--muted-2); width: 14px; text-align: center; font-size: 12px; }
 
+/* Los grupos de la lista de diferencias. Quinientos objetos en una lista
+   plana son una barra de desplazamiento de kilometro y medio; por tipo son
+   trece lineas que se abren a voluntad. */
+.rows-g { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin-bottom: 8px; }
+.rows-g-head {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 12px; background: var(--surface-2); border: 0; border-radius: 9px;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.rows-g.open > .rows-g-head { border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); }
+.rows-g-head:hover { background: var(--surface-3); }
+.rows-g-head .chev { color: var(--muted); font-size: 11px; width: 10px; }
+.rows-g-head .otype { display: grid; place-items: center; color: var(--muted); }
+.rows-g-head .otype svg { width: 16px; height: 16px; }
+.rows-g-t { font-weight: 700; font-size: 13px; }
+.rows-g-c {
+  font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted);
+  background: var(--surface-3); border-radius: 9px; padding: 1px 7px;
+}
+/* El desglose por estado: plegado, la cabecera es lo unico que se ve, y «42
+   tablas» sin decir cuantas cambian no dice nada. */
+.rows-g-n {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: 10px;
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.rows-g-n .dot { width: 7px; height: 7px; border-radius: 50%; }
+.rows-g-n.left { color: var(--a); } .rows-g-n.left .dot { background: var(--a); }
+.rows-g-n.right { color: var(--b); } .rows-g-n.right .dot { background: var(--b); }
+.rows-g-n.diff { color: var(--diff); } .rows-g-n.diff .dot { background: var(--diff); }
+.rows-g-n.equal { color: var(--equal); } .rows-g-n.equal .dot { background: var(--equal); }
+.rows-g-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+
+/* Con la comparacion delante se usa la pantalla entera. El limite de 1140 px
+   es para LEER —un formulario de conexion de dos metros de ancho es peor—,
+   pero una lista de quinientos objetos con nombre, tipo y estado agradece cada
+   pixel, y en un monitor de 1920 se desperdiciaban casi ochocientos.
+   Se mira la FASE, no `#results`: `#results` tambien existe mientras se elige
+   la base, y entonces el que manda en la pantalla es el formulario. */
+body:has(#step-comparison:not([hidden])) .content { max-width: none; }
+/* Y el formulario conserva su ancho pase lo que pase: aunque alguna vez se
+   vean las dos fases a la vez, un campo de texto de dos metros no se lee. */
+#step-connection { max-width: 1140px; margin: 0 auto; }
+
 .badge { font-size: 11px; font-weight: 700; border-radius: 7px; padding: 4px 10px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .badge .dot { width: 7px; height: 7px; border-radius: 50%; }
 .badge.left { background: rgba(245, 166, 35, 0.15); color: var(--a); } .badge.left .dot { background: var(--a); }
