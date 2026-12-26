@@ -777,6 +777,7 @@ mod tests {
             table: "dbo.C".into(),
             columns: cols.iter().map(|c| c.to_string()).collect(),
             is_unique: false,
+            is_constraint: false,
             include: incl.iter().map(|c| c.to_string()).collect(),
             filter: filtro.map(str::to_string),
             descending: vec![],
@@ -998,7 +999,7 @@ mod tests {
     fn indice_solo_en_izquierda() {
         use crate::model::Index;
         let left = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let r = compare_schemas(&left, &Schema::default());
@@ -1103,6 +1104,7 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: true,
+            is_constraint: false,
             include: vec![],
             filter: None,
             descending: vec![],

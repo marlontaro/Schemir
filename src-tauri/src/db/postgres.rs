@@ -437,13 +437,19 @@ SELECT ns.nspname AS schema_name, t.relname AS table_name, i.relname AS index_na
        pg_get_expr(ix.indpred, ix.indrelid) AS filter_def,
        -- El bit 0 de `indoption` es DESC. El vector va indexado desde 0 y
        -- `WITH ORDINALITY` cuenta desde 1, de ahi el -1.
-       ((ix.indoption[k.ord - 1] & 1) = 1) AS is_desc
+       ((ix.indoption[k.ord - 1] & 1) = 1) AS is_desc,
+       -- Una restriccion UNIQUE no se distingue en `pg_index`: alli es un
+       -- indice unico mas. Lo que la delata es tener fila en `pg_constraint`
+       -- con `contype = 'u'`, que es lo que PostgreSQL mira cuando le piden
+       -- soltarla con DROP CONSTRAINT.
+       (co.oid IS NOT NULL) AS is_unique_constraint
 FROM pg_index ix
 JOIN pg_class i ON i.oid = ix.indexrelid
 JOIN pg_class t ON t.oid = ix.indrelid
 JOIN pg_namespace ns ON ns.oid = t.relnamespace
 JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
 JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+LEFT JOIN pg_constraint co ON co.conindid = ix.indexrelid AND co.contype = 'u'
 WHERE NOT ix.indisprimary AND k.attnum > 0
   AND ns.nspname NOT IN ('pg_catalog','information_schema')
 ORDER BY ns.nspname, t.relname, i.relname, k.ord";
@@ -467,6 +473,7 @@ async fn read_indexes(client: &Client) -> DbResult<Vec<Index>> {
                     table: format!("{schema}.{table}"),
                     columns: Vec::new(),
                     is_unique: row.get("is_unique"),
+                    is_constraint: row.get("is_unique_constraint"),
                     include: Vec::new(),
                     filter: row.get("filter_def"),
                     descending: Vec::new(),

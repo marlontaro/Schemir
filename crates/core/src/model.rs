@@ -198,6 +198,19 @@ pub struct Index {
     /// devuelve `[]` dirían que el mismo índice es distinto.
     #[serde(default)]
     pub descending: Vec<bool>,
+    /// `true` cuando esto no es un índice sino una **restricción** `UNIQUE` que
+    /// el motor implementa con un índice único.
+    ///
+    /// El estado final de la base es el mismo por los dos caminos, pero no se
+    /// manejan igual: una restricción se suelta con `ALTER TABLE ... DROP
+    /// CONSTRAINT` y no con `DROP INDEX`, y se declara dentro del `CREATE
+    /// TABLE`. Tratarla como un índice funcionaba hasta que había que soltarla:
+    /// ahí el motor contesta que ese nombre no es un índice.
+    ///
+    /// Solo tiene sentido con `is_unique`: una restricción que no impone
+    /// unicidad no existe.
+    #[serde(default)]
+    pub is_constraint: bool,
 }
 
 impl Index {

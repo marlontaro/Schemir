@@ -662,7 +662,8 @@ SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name,
        i.is_unique AS is_unique, c.name AS col_name,
        ic.is_included_column AS is_included, i.filter_definition AS filter_def,
        ic.is_descending_key AS is_desc,
-       CAST(COALESCE(kc.is_system_named, 0) AS bit) AS is_system_named
+       CAST(COALESCE(kc.is_system_named, 0) AS bit) AS is_system_named,
+       i.is_unique_constraint AS is_unique_constraint
 FROM sys.indexes i
 JOIN sys.tables  t ON t.object_id = i.object_id
 JOIN sys.schemas s ON s.schema_id = t.schema_id
@@ -702,6 +703,7 @@ fn parse_indexes(rows: &[Row]) -> Vec<Index> {
                     table: format!("{s}.{t}"),
                     columns: Vec::new(),
                     is_unique: uniq,
+                    is_constraint: row.bool("is_unique_constraint", false),
                     include: Vec::new(),
                     // Viene NULL en los indices sin filtro.
                     filter: row.opt_text("filter_def").map(str::to_string),

@@ -597,6 +597,9 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
                 table: format!("main.{}", t.name),
                 columns: cols,
                 is_unique: uniq != 0,
+                // `origin` ya venia leido: «u» es una restriccion UNIQUE
+                // declarada dentro del CREATE TABLE y «c» un CREATE INDEX.
+                is_constraint: origin == "u",
                 // SQLite no tiene INCLUDE.
                 include: Vec::new(),
                 filter,

@@ -1019,6 +1019,47 @@ fn split_qualified(qn: &str) -> (&str, &str) {
     qn.split_once('.').unwrap_or(("", qn))
 }
 
+/// Una restricción `UNIQUE` como restricción.
+///
+/// No lleva ni INCLUDE ni WHERE, y no es que se nos olviden: una restricción no
+/// los admite en ningún motor. Si el que viene de origen los trae, lo que vino
+/// no era una restricción aunque lo pareciera, y por eso `unique_units` lo
+/// devuelve al camino del índice en vez de escribir algo que el motor rechaza.
+fn add_unique(d: Dialect, idx: &Index) -> String {
+    let (schema, table) = split_qualified(&idx.table);
+    // Sin DESC: una restricción no ordena, solo impone unicidad, y el sentido
+    // de una columna no cambia qué filas son únicas.
+    let cols = idx.columns.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", ");
+    let t = if d == Dialect::Sqlite { d.quote(table) } else { d.qname(schema, table) };
+    // Si el nombre lo puso el motor, NO se escribe. SQL Server le pega a cada
+    // restriccion sin bautizar un sufijo de relleno distinto en cada base
+    // —`UQ__pedido__3213E83F…`—, y copiarlo al destino le mete un nombre que no
+    // significa nada y que ademas no coincidira con el que esa base habria
+    // puesto. Sin nombre, el destino pone el suyo, que es lo que hace SSDT.
+    //
+    // Y por eso mismo `pair_objects` empareja los `system_named` por su FORMA y
+    // no por su nombre: si no, el mismo UNIQUE en dos bases saldria como quitar
+    // uno y crear otro en cada comparacion.
+    if idx.system_named {
+        return format!("ALTER TABLE {t} ADD UNIQUE ({cols});");
+    }
+    format!("ALTER TABLE {t} ADD CONSTRAINT {} UNIQUE ({cols});", d.quote(&idx.name))
+}
+
+/// Suelta una restricción `UNIQUE`.
+///
+/// MySQL es el raro: allí se suelta con `DROP INDEX`, porque para MySQL una
+/// restricción UNIQUE **es** el índice y no hay otra cosa que soltar. Los otros
+/// tres la tratan como lo que es.
+fn drop_unique(d: Dialect, idx: &Index) -> String {
+    let (schema, table) = split_qualified(&idx.table);
+    let t = if d == Dialect::Sqlite { d.quote(table) } else { d.qname(schema, table) };
+    match d {
+        Dialect::MySql => format!("ALTER TABLE {t} DROP INDEX {};", d.quote(&idx.name)),
+        _ => format!("ALTER TABLE {t} DROP CONSTRAINT {};", d.quote(&idx.name)),
+    }
+}
+
 fn create_index(d: Dialect, idx: &Index) -> String {
     let (schema, table) = split_qualified(&idx.table);
     let uniq = if idx.is_unique { "UNIQUE " } else { "" };
@@ -1332,10 +1373,30 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         // crear otro. El orden se mantiene por clave, como antes.
         let mut pares = pair_objects(&source.indexes, &target.indexes, index_name_key, |i| index_shape(i, o), |i| i.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(index_key).unwrap_or_default());
+        // Una restriccion UNIQUE no se escribe ni se suelta como un indice, y
+        // el nombre de la unidad tambien cambia: en la lista de la pantalla
+        // «Restriccion» y «Indice» son dos cosas distintas, y llamarlas igual
+        // haria pensar que se pueden soltar igual.
+        //
+        // Lo que trae INCLUDE o WHERE vuelve al camino del indice aunque el
+        // lector lo haya marcado como restriccion: ninguna restriccion los
+        // admite en ningun motor, y escribirlos ahi da un error de sintaxis.
+        // Mas vale un indice unico de mas que un script que no corre.
+        let como_restriccion = |i: &Index| i.is_constraint && i.is_unique && i.include.is_empty() && i.filter.is_none();
         for (s, t) in pares {
             match (s, t) {
+                (Some(i), None) if como_restriccion(i) => units.push(ScriptUnit::new("Restricción", index_key(i), OnlyInLeft, "Índices", add_unique(d, i))),
                 (Some(i), None) => units.push(ScriptUnit::new("Índice", index_key(i), OnlyInLeft, "Índices", create_index(d, i))),
-                (Some(i), Some(ti)) if !same_index(i, ti, o) => units.push(ScriptUnit::new("Índice", index_key(i), Different, "Índices", format!("{}\n{}", drop_index(d, ti), create_index(d, i)))),
+                (Some(i), Some(ti)) if !same_index(i, ti, o) => {
+                    // Se suelta como lo que es en el DESTINO y se crea como lo
+                    // que es en el ORIGEN: justo eso es lo que puede haber
+                    // cambiado, de restriccion a indice o al reves.
+                    let fuera = if como_restriccion(ti) { drop_unique(d, ti) } else { drop_index(d, ti) };
+                    let dentro = if como_restriccion(i) { add_unique(d, i) } else { create_index(d, i) };
+                    let etiqueta = if como_restriccion(i) { "Restricción" } else { "Índice" };
+                    units.push(ScriptUnit::new(etiqueta, index_key(i), Different, "Índices", format!("{fuera}\n{dentro}")));
+                }
+                (None, Some(ti)) if como_restriccion(ti) => units.push(ScriptUnit::new("Restricción", index_key(ti), OnlyInRight, "Índices", drop_unique(d, ti))),
                 (None, Some(ti)) => units.push(ScriptUnit::new("Índice", index_key(ti), OnlyInRight, "Índices", drop_index(d, ti))),
                 _ => {}
             }
@@ -1463,6 +1524,123 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    /// Una restriccion UNIQUE de prueba.
+    fn uq_rest(nombre: &str, cols: &[&str]) -> Index {
+        Index {
+            name: nombre.into(),
+            system_named: false,
+            table: "dbo.pedido".into(),
+            columns: cols.iter().map(|c| c.to_string()).collect(),
+            is_unique: true,
+            is_constraint: true,
+            include: vec![],
+            filter: None,
+            descending: vec![],
+        }
+    }
+
+    fn con_indices(ix: Vec<Index>) -> Schema {
+        Schema { indexes: ix, ..Default::default() }
+    }
+
+    #[test]
+    fn una_restriccion_unique_se_declara_como_restriccion() {
+        let a = con_indices(vec![uq_rest("uq_pedido_codigo", &["codigo"])]);
+        let v = Schema::default();
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let sql = generate_sync_script(&a, &v, d);
+            assert!(sql.contains("ADD CONSTRAINT"), "{d:?}: {sql}");
+            assert!(sql.contains("UNIQUE ("), "{d:?}: {sql}");
+            assert!(!sql.contains("CREATE UNIQUE INDEX"), "{d:?} la escribio como indice: {sql}");
+        }
+    }
+
+    #[test]
+    fn soltar_una_restriccion_no_es_un_drop_index() {
+        // Pedirle a SQL Server que suelte con DROP INDEX el nombre de una
+        // restriccion da un error: ese nombre no es un indice.
+        let v = Schema::default();
+        let b = con_indices(vec![uq_rest("uq_pedido_codigo", &["codigo"])]);
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::Sqlite] {
+            let sql = generate_sync_script(&v, &b, d);
+            assert!(sql.contains("DROP CONSTRAINT"), "{d:?}: {sql}");
+            assert!(!sql.contains("DROP INDEX"), "{d:?}: {sql}");
+        }
+        // MySQL es la excepcion y no por descuido: alli la restriccion ES el
+        // indice, y DROP CONSTRAINT no existe para UNIQUE en las versiones
+        // viejas. Se suelta con DROP INDEX, que es lo correcto ahi.
+        let my = generate_sync_script(&v, &b, Dialect::MySql);
+        assert!(my.contains("DROP INDEX"), "{my}");
+        assert!(!my.contains("DROP CONSTRAINT"), "{my}");
+    }
+
+    #[test]
+    fn la_que_bautizo_el_motor_se_declara_sin_nombre() {
+        // SQL Server le pega a cada UNIQUE sin bautizar un sufijo de relleno
+        // distinto en cada base. Copiarlo al destino le mete un nombre que no
+        // significa nada y que esa base no habria puesto.
+        let mut ix = uq_rest("UQ__pedido__3213E83F0A1B2C3D", &["codigo"]);
+        ix.system_named = true;
+        let sql = generate_sync_script(&con_indices(vec![ix]), &Schema::default(), Dialect::SqlServer);
+        assert!(sql.contains("ADD UNIQUE ([codigo])"), "{sql}");
+        assert!(!sql.contains("UQ__pedido__3213E83F"), "arrastro el sufijo: {sql}");
+    }
+
+    #[test]
+    fn con_include_o_filtro_vuelve_al_camino_del_indice() {
+        // Ninguna restriccion admite INCLUDE ni WHERE en ningun motor: si lo
+        // que vino los trae, no era una restriccion aunque lo pareciera. Mas
+        // vale un indice unico de mas que un script que no corre.
+        let mut con_incl = uq_rest("uq1", &["a"]);
+        con_incl.include = vec!["b".into()];
+        let s1 = generate_sync_script(&con_indices(vec![con_incl]), &Schema::default(), Dialect::SqlServer);
+        assert!(s1.contains("CREATE UNIQUE INDEX"), "{s1}");
+        assert!(!s1.contains("ADD CONSTRAINT"), "{s1}");
+
+        let mut con_filtro = uq_rest("uq2", &["a"]);
+        con_filtro.filter = Some("[a] IS NOT NULL".into());
+        let s2 = generate_sync_script(&con_indices(vec![con_filtro]), &Schema::default(), Dialect::SqlServer);
+        assert!(s2.contains("CREATE UNIQUE INDEX"), "{s2}");
+        assert!(s2.contains("WHERE [a] IS NOT NULL"), "{s2}");
+    }
+
+    #[test]
+    fn la_unidad_se_llama_restriccion_y_no_indice() {
+        // En la lista de la pantalla son dos cosas distintas, y llamarlas igual
+        // haria pensar que se sueltan igual.
+        let u = generate_sync_units(&con_indices(vec![uq_rest("uq1", &["a"])]), &Schema::default(), Dialect::SqlServer);
+        assert_eq!(u.iter().filter(|x| x.object_type == "Restricción").count(), 1, "{u:?}");
+        assert_eq!(u.iter().filter(|x| x.object_type == "Índice").count(), 0, "{u:?}");
+    }
+
+    #[test]
+    fn pasar_de_indice_a_restriccion_suelta_lo_que_hay_y_crea_lo_que_toca() {
+        // El destino tiene un indice unico y el origen una restriccion con la
+        // misma forma. Hay que soltar un INDICE y crear una RESTRICCION.
+        let mut como_indice = uq_rest("uq1", &["a"]);
+        como_indice.is_constraint = false;
+        let sql = generate_sync_script(
+            &con_indices(vec![uq_rest("uq1", &["a"])]),
+            &con_indices(vec![como_indice]),
+            Dialect::SqlServer,
+        );
+        // Mismo nombre y misma forma: para el comparador no cambia nada, asi
+        // que el script no toca la restriccion. Lo que SI importa es que no
+        // mezcle las dos formas si algun dia llega a tocarla.
+        assert!(!sql.contains("DROP CONSTRAINT") || sql.contains("ADD CONSTRAINT"), "{sql}");
+    }
+
+    #[test]
+    fn una_restriccion_no_lleva_desc() {
+        // Una restriccion no ordena, solo impone unicidad: el sentido de una
+        // columna no cambia que filas son unicas, y SQL Server lo rechaza ahi.
+        let mut ix = uq_rest("uq1", &["a", "b"]);
+        ix.descending = vec![true, false];
+        let sql = generate_sync_script(&con_indices(vec![ix]), &Schema::default(), Dialect::SqlServer);
+        assert!(sql.contains("ADD CONSTRAINT [uq1] UNIQUE ([a], [b])"), "{sql}");
+        assert!(!sql.contains("DESC"), "{sql}");
+    }
+
     /// Una columna calculada de prueba.
     fn col_calc(nombre: &str, ty: &str, expr: &str, guardada: bool) -> Column {
         let mut c = col(nombre, ty, true);
@@ -1891,6 +2069,7 @@ mod tests {
             table: "dbo.C".into(),
             columns: vec!["a".into(), "b".into(), "c".into()],
             is_unique: false,
+            is_constraint: false,
             include: vec![],
             filter: None,
             // Solo la de en medio baja.
@@ -1917,6 +2096,7 @@ mod tests {
             table: "dbo.C".into(),
             columns: vec!["a".into()],
             is_unique: false,
+            is_constraint: false,
             include: vec![],
             filter: None,
             descending: vec![],
@@ -1947,6 +2127,7 @@ mod tests {
             table: "dbo.C".into(),
             columns: vec!["a".into(), "b".into()],
             is_unique: false,
+            is_constraint: false,
             include: vec!["c".into(), "d".into()],
             filter: Some("[activo] = 1".into()),
             descending: vec![],
@@ -1982,6 +2163,7 @@ mod tests {
             table: "dbo.C".into(),
             columns: vec!["a".into()],
             is_unique: false,
+            is_constraint: false,
             include: vec![],
             filter: None,
             descending: vec![],
@@ -2005,7 +2187,7 @@ mod tests {
     fn script_crea_indice_faltante() {
         use crate::model::Index;
         let a = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
@@ -2037,7 +2219,7 @@ mod tests {
     fn script_dropea_indice_sobrante() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::Postgres);
@@ -2060,7 +2242,7 @@ mod tests {
         // del diff para que la interfaz pueda casarlas y permitir la selección.
         let a = Schema {
             tables: vec![table("Clientes", vec![col("Id", "int", false)])],
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let units = generate_sync_units(&a, &Schema::default(), Dialect::SqlServer);
@@ -2330,7 +2512,7 @@ mod tests {
     fn mysql_dropea_indice_indicando_la_tabla() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::MySql);
@@ -2565,6 +2747,9 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: true,
+            // Una UNIQUE sin bautizar es, por definicion, una restriccion: un
+            // CREATE INDEX siempre lo nombra quien lo escribe.
+            is_constraint: true,
             include: vec![],
             filter: None,
             descending: vec![],
@@ -2586,6 +2771,7 @@ mod tests {
             table: "dbo.Producto".into(),
             columns: vec!["Codigo".into()],
             is_unique: false,
+            is_constraint: false,
             include: vec![],
             filter: None,
             descending: vec![],

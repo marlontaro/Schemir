@@ -592,6 +592,11 @@ async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
                     table: format!("{schema}.{table}"),
                     columns: Vec::new(),
                     is_unique: non_unique == 0,
+                    // En MySQL una restriccion UNIQUE ES el indice unico: no
+                    // son dos cosas que el catalogo distinga, y alli se suelta
+                    // con DROP INDEX de todos modos. Marcarla como restriccion
+                    // solo cambiaria la palabra del script sin cambiar nada.
+                    is_constraint: false,
                     // MySQL no tiene ni INCLUDE ni indices parciales.
                     include: Vec::new(),
                     filter: None,

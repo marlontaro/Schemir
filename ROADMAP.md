@@ -886,6 +886,16 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Las restricciones `UNIQUE` se leen y se escriben como restricciones**, no como índices
+  únicos. El estado final de la base era el mismo por los dos caminos, pero no se manejan
+  igual: pedirle a SQL Server que suelte con `DROP INDEX` el nombre de una restricción da un
+  error, porque ese nombre no es un índice. Y la que bautizó el motor se declara **sin
+  nombre**, que es lo que hace SSDT: copiar el `UQ__pedido__3213E83F…` del origen le mete al
+  destino un nombre que no significa nada y que esa base no habría puesto. MySQL es la
+  excepción, y no por descuido: allí la restricción **es** el índice y se suelta con `DROP
+  INDEX`. Lo que trae `INCLUDE` o `WHERE` vuelve al camino del índice aunque venga marcado
+  como restricción: ninguna restricción los admite, y más vale un índice único de más que un
+  script que no corre.
 - **Columnas calculadas**, que son otra cosa distinta de las que se autogeneran: una de
   identidad recibe un valor **una** vez, al insertar, y ahí se queda; una calculada no tiene
   valor propio nunca. Se leen en los cuatro motores y se escriben como cada uno las quiere
@@ -1009,12 +1019,6 @@ El hueco que queda de aquellos dos es el del modelo común: de cada columna guar
 tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
 autogenera — pero nada más —.
 
-- **Leer las restricciones `UNIQUE` como restricciones y no como índices únicos.** SQL Server
-  las implementa con un índice único y Schemir las lee de `sys.indexes`, así que las emite con
-  un `CREATE UNIQUE INDEX` aparte donde SSDT las mete dentro del `CREATE TABLE`. El estado
-  final es el mismo, pero una restricción no se suelta con `DROP INDEX` ni se declara sin
-  nombre, que es lo que haría falta para no arrastrar al destino el sufijo de relleno del
-  origen.
 - **El guardia es más miedoso de lo necesario:** considera peligroso cualquier cambio de tipo,
   también los que ensanchan. Pasar de `varchar(400)` a `varchar(800)` no puede perder nada y
   SSDT no lo marca, pero Schemir detiene el script. Falta distinguir ensanchar de estrechar.
