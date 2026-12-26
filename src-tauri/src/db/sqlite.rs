@@ -7,7 +7,7 @@
 use schemir_core::{
     CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
     Routine, RoutineKind,
-    Schema, Table, Trigger, DATA_ROW_CAP,
+    Schema, Table, Trigger, Computed, DATA_ROW_CAP,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -312,6 +312,86 @@ fn read_tables(conn: &Connection) -> DbResult<Vec<Table>> {
     Ok(tables)
 }
 
+/// La expresion de una columna calculada, sacada del DDL de la tabla.
+///
+/// SQLite es el unico de los cuatro que no la da en ningun catalogo: su
+/// `table_xinfo` dice QUE la columna se calcula, pero no de que. Lo unico que
+/// queda es el texto del `CREATE TABLE`, que `sqlite_master` si guarda.
+///
+/// Busca el nombre de la columna como palabra, y a partir de ahi el primer `AS`
+/// seguido de parentesis, contando la anidacion para no cortar en el parentesis
+/// de dentro de un `max(a, (b + c))`. Si no la encuentra devuelve `None`: una
+/// expresion a medias seria peor que ninguna, porque el script la escribiria
+/// rota y el motor la aceptaria o no segun donde cayera el corte.
+fn computed_expr_from_ddl(ddl: &str, columna: &str) -> Option<String> {
+    let b: Vec<char> = ddl.chars().collect();
+    let bajo = ddl.to_lowercase();
+    let col = columna.to_lowercase();
+    let palabra = |i: usize, n: usize| {
+        let antes = i == 0 || !b[i - 1].is_alphanumeric() && b[i - 1] != '_';
+        let despues = i + n >= b.len() || !b[i + n].is_alphanumeric() && b[i + n] != '_';
+        antes && despues
+    };
+    let mut desde = 0usize;
+    while let Some(rel) = bajo[desde..].find(&col) {
+        let i = desde + rel;
+        desde = i + col.len();
+        // El nombre puede venir entrecomillado; en ese caso los delimitadores
+        // hacen de frontera igual que un espacio.
+        let entre_comillas = i > 0 && matches!(b[i - 1], '"' | '`' | '[' | '\'');
+        if !palabra(i, col.len()) && !entre_comillas {
+            continue;
+        }
+        // Desde aqui hasta la coma que cierra esta columna (en profundidad 0) o
+        // el final: dentro de ese trozo tiene que estar el `AS (`.
+        let mut j = desde;
+        let mut prof = 0i32;
+        let mut as_en = None;
+        while j < b.len() {
+            match b[j] {
+                '(' => prof += 1,
+                ')' => {
+                    if prof == 0 {
+                        break;
+                    }
+                    prof -= 1;
+                }
+                ',' if prof == 0 => break,
+                _ => {}
+            }
+            if prof == 0 && as_en.is_none() && j + 1 < b.len() {
+                let dos: String = b[j..(j + 2).min(b.len())].iter().collect();
+                if dos.eq_ignore_ascii_case("as") && palabra(j, 2) {
+                    as_en = Some(j + 2);
+                }
+            }
+            j += 1;
+        }
+        let Some(tras_as) = as_en else { continue };
+        // El parentesis que abre la expresion.
+        let abre = (tras_as..j).find(|&k| !b[k].is_whitespace())?;
+        if b[abre] != '(' {
+            continue;
+        }
+        let mut p = 1i32;
+        let mut k = abre + 1;
+        while k < b.len() && p > 0 {
+            match b[k] {
+                '(' => p += 1,
+                ')' => p -= 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        if p != 0 {
+            return None;
+        }
+        let expr: String = b[abre..k].iter().collect();
+        return Some(expr);
+    }
+    None
+}
+
 fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
     // `table_info` no dice nada de AUTOINCREMENT: hay que mirar el DDL que
     // guarda `sqlite_master`. Y como SQLite solo lo admite en la columna
@@ -328,7 +408,11 @@ fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
 
     // PRAGMA no admite parámetros; el nombre viene de sqlite_master, aun así
     // escapamos las comillas dobles por prolijidad.
-    let sql = format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\""));
+    // `table_xinfo` y no `table_info`: el primero trae la columna `hidden`, que
+    // es donde SQLite dice si la columna se calcula (2 = se recalcula al leer,
+    // 3 = se guarda). Devuelve ademas las columnas ocultas de las tablas
+    // virtuales, que aqui no aparecen porque solo se leen las `type = 'table'`.
+    let sql = format!("PRAGMA table_xinfo(\"{}\")", table.replace('"', "\"\""));
     let mut stmt = conn.prepare(&sql)?;
     // Columnas de table_info: cid, name, type, notnull, dflt_value, pk
     let cols = stmt
@@ -339,6 +423,11 @@ fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
             let notnull: i32 = row.get("notnull")?;
             let default: Option<String> = row.get("dflt_value")?;
             let pk: i32 = row.get("pk")?;
+            let hidden: i32 = row.get::<_, Option<i32>>("hidden")?.unwrap_or(0);
+            let computed = matches!(hidden, 2 | 3)
+                .then(|| computed_expr_from_ddl(&ddl, &name))
+                .flatten()
+                .map(|expression| Computed { expression, persisted: hidden == 3 });
             Ok(Column {
                 name,
                 data_type: if decl_type.is_empty() {
@@ -351,6 +440,7 @@ fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
                 ordinal: cid,
                 is_primary_key: pk > 0,
                 identity: (autoincrement && pk > 0).then(Identity::simple),
+                computed,
             })
         })?
         .collect::<Result<_, _>>()?;

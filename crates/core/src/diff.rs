@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, Schema, Table, Trigger};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, Schema, Table, Trigger};
 use crate::Dialect;
 
 /// Estado de un objeto al comparar los dos esquemas.
@@ -374,7 +374,25 @@ pub(crate) fn columns_equal(a: &Column, b: &Column, o: &CompareOptions) -> bool 
         } else {
             a.default_value == b.default_value
         };
-    type_eq && a.is_nullable == b.is_nullable && default_eq && a.identity == b.identity
+    // La expresion se compara SIN los parentesis de fuera y, si se pidio,
+    // sin distinguir mayusculas: cada motor la devuelve a su manera —SQL Server
+    // la guarda ya entre parentesis y MySQL no— y decir que `(precio*cantidad)`
+    // y `precio*cantidad` son distintas haria que el script reescribiera una
+    // columna que esta bien.
+    let calculada_eq = {
+        let limpio = |c: &Option<Computed>| {
+            c.as_ref().map(|x| {
+                let e = strip_wrapping_parens(&x.expression);
+                (if o.ignore_case { e.to_lowercase() } else { e.to_string() }, x.persisted)
+            })
+        };
+        limpio(&a.computed) == limpio(&b.computed)
+    };
+    type_eq
+        && a.is_nullable == b.is_nullable
+        && default_eq
+        && a.identity == b.identity
+        && calculada_eq
 }
 
 /// Cómo se autogenera una columna, para la vista de diferencias.
@@ -898,6 +916,7 @@ mod tests {
             ordinal: 0,
             is_primary_key: false,
             identity: None,
+            computed: None,
         }
     }
 
@@ -1223,6 +1242,7 @@ mod tests {
             ordinal: 0,
             is_primary_key: false,
             identity: None,
+            computed: None,
         };
         let modelo = col("1");
         let base = col("((1))");

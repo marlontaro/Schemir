@@ -77,6 +77,34 @@ pub struct Column {
     /// `None` = la columna no se autogenera.
     #[serde(default)]
     pub identity: Option<Identity>,
+    /// La expresión de la que sale su valor, si la columna se calcula.
+    /// `None` = es una columna normal, con su valor guardado.
+    #[serde(default)]
+    pub computed: Option<Computed>,
+}
+
+/// Una columna cuyo valor no se escribe: lo calcula el motor a partir de otras
+/// columnas de la misma fila.
+///
+/// No es lo mismo que una que se autogenera. Una de identidad recibe un valor
+/// UNA vez, al insertar, y ahí se queda; una calculada no tiene valor propio
+/// nunca: cambia sola en cuanto cambia aquello de lo que depende, y no se le
+/// puede escribir. Por eso va en un campo aparte de `identity` y no en el mismo:
+/// una columna no puede ser las dos cosas, pero tratarlas como una sola haría
+/// que el generador emitiera `IDENTITY` donde toca `AS (...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computed {
+    /// La expresión, tal como la devuelve el catálogo del motor.
+    pub expression: String,
+    /// Si el motor GUARDA el resultado en la tabla en vez de recalcularlo en
+    /// cada consulta.
+    ///
+    /// Guardarlo ocupa espacio y permite indexar la columna; recalcularlo no
+    /// ocupa nada y cuesta en cada lectura. Cada motor lo llama a su manera
+    /// —`PERSISTED` en SQL Server, `STORED` en los otros tres— y PostgreSQL
+    /// solo sabe hacerlo guardado.
+    #[serde(default)]
+    pub persisted: bool,
 }
 
 /// Cómo genera el motor, por sí solo, el valor de una columna: el `IDENTITY` de

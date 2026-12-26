@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger, Computed};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::{Client, Config};
@@ -243,7 +243,8 @@ SELECT
     pg_get_expr(d.adbin, d.adrelid) AS default_value,
     a.attnum::int AS ordinal,
     COALESCE(pk.is_pk, false) AS is_primary_key,
-    a.attidentity::text AS identity_kind
+    a.attidentity::text AS identity_kind,
+    a.attgenerated::text AS generated_kind
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid
@@ -288,6 +289,19 @@ async fn read_tables(client: &Client) -> DbResult<Vec<Table>> {
             // secuencias no se leen, el script copiaba ese DEFAULT y fallaba en
             // el destino; traducirla a identidad deja una columna que se
             // autogenera de verdad y sin secuencia suelta que crear.
+            // Una columna generada guarda su expresion en el MISMO sitio que
+            // un valor por defecto, `pg_attrdef`: lo que las distingue es
+            // `attgenerated`, que trae 's' cuando lo es. Sin mirarlo, la
+            // expresion saldria como un DEFAULT y el destino la rechazaria.
+            //
+            // PostgreSQL solo sabe hacerlas guardadas, de ahi el `true` fijo.
+            let generado: String = row.get("generated_kind");
+            let computed = (!generado.trim().is_empty()).then(|| Computed {
+                expression: default_value.clone().unwrap_or_default(),
+                persisted: true,
+            });
+            let default_value = if computed.is_some() { None } else { default_value };
+
             let (identity, default_value) = match identity_kind.as_str() {
                 "a" => (Some(Identity { seed: 1, increment: 1, always: true }), None),
                 "d" => (Some(Identity::simple()), None),
@@ -304,6 +318,7 @@ async fn read_tables(client: &Client) -> DbResult<Vec<Table>> {
                 ordinal: row.get("ordinal"),
                 is_primary_key: row.get("is_primary_key"),
                 identity,
+                computed,
             });
         }
     }

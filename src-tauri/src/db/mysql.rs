@@ -20,7 +20,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
 use schemir_core::{
     CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
-    Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
+    Routine, RoutineKind, Schema, Table, Trigger, Computed, DATA_ROW_CAP,
 };
 
 use super::{ConnectionConfig, DbResult};
@@ -310,7 +310,7 @@ fn flush(out: &mut Vec<String>, buf: &mut String) {
 const TABLES_SQL: &str = "\
 SELECT c.TABLE_SCHEMA, c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE,
        c.IS_NULLABLE, c.COLUMN_DEFAULT, c.ORDINAL_POSITION,
-       c.COLUMN_KEY, c.EXTRA
+       c.COLUMN_KEY, c.EXTRA, c.GENERATION_EXPRESSION
 FROM information_schema.COLUMNS c
 JOIN information_schema.TABLES t
   ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
@@ -318,14 +318,14 @@ WHERE t.TABLE_TYPE = 'BASE TABLE'
   AND c.TABLE_SCHEMA NOT IN (SYSTEM_SCHEMAS)
 ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION";
 
-type ColumnRow = (String, String, String, String, String, Option<String>, i64, String, String);
+type ColumnRow = (String, String, String, String, String, Option<String>, i64, String, String, Option<String>);
 
 async fn read_tables(conn: &mut Conn) -> DbResult<Vec<Table>> {
     let rows: Vec<ColumnRow> = conn.query(expand(TABLES_SQL)).await?;
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, Table> = BTreeMap::new();
 
-    for (schema, table, col, col_type, nullable, default, ordinal, key, extra) in rows {
+    for (schema, table, col, col_type, nullable, default, ordinal, key, extra, generada) in rows {
         let qn = format!("{schema}.{table}");
         if !map.contains_key(&qn) {
             order.push(qn.clone());
@@ -354,6 +354,16 @@ async fn read_tables(conn: &mut Conn) -> DbResult<Vec<Table>> {
                 .to_ascii_lowercase()
                 .contains("auto_increment")
                 .then(Identity::simple);
+            // `EXTRA` dice tambien si la columna se calcula, y de que forma:
+            // «VIRTUAL GENERATED» se recalcula en cada lectura y «STORED
+            // GENERATED» se guarda. La expresion viene aparte, en
+            // `GENERATION_EXPRESSION`, y sin parentesis: se los pone el
+            // generador.
+            let ex = extra.to_ascii_uppercase();
+            let computed = generada
+                .filter(|g| !g.trim().is_empty())
+                .filter(|_| ex.contains("GENERATED"))
+                .map(|expr| Computed { expression: expr, persisted: ex.contains("STORED") });
             t.columns.push(Column {
                 name: col,
                 data_type: col_type.clone(),
@@ -362,6 +372,7 @@ async fn read_tables(conn: &mut Conn) -> DbResult<Vec<Table>> {
                 ordinal: ordinal as i32,
                 is_primary_key: key.eq_ignore_ascii_case("PRI"),
                 identity,
+                computed,
             });
         }
     }

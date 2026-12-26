@@ -1152,3 +1152,10 @@ body.dz-tree-resizing { user-select: none; cursor: col-resize; }
 .dz-ed-cols .dz-col { background: var(--surface-2); border-radius: 7px; padding: 4px 6px; }
 .dz-ed-cols .dz-icon-btn:disabled { opacity: 0.3; cursor: default; }
 .dz-editor .dz-add-col { width: 100%; margin: 10px 0 0; }
+
+/* La casilla del valor cuando la columna se calcula: ahi no va un valor sino una
+   expresion, y una expresion se lee mejor en monoespaciada —las columnas se
+   alinean y un parentesis sin cerrar se ve—. Es la misma casilla de siempre con
+   otro contenido, asi que solo cambia la letra: cambiarle tambien el color o el
+   borde la haria parecer otro control. */
+.dz-def-calc input { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12px; }

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Index,
     Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
@@ -205,13 +205,17 @@ SELECT
     CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END AS is_pk,
     c.is_identity AS is_identity,
     CAST(idc.seed_value      AS bigint) AS identity_seed,
-    CAST(idc.increment_value AS bigint) AS identity_increment
+    CAST(idc.increment_value AS bigint) AS identity_increment,
+    cc.definition   AS computed_definition,
+    cc.is_persisted AS computed_persisted
 FROM sys.tables t
 JOIN sys.schemas s ON t.schema_id = s.schema_id
 JOIN sys.columns c ON c.object_id = t.object_id
 JOIN sys.types  ty ON c.user_type_id = ty.user_type_id
 LEFT JOIN sys.identity_columns idc
        ON idc.object_id = c.object_id AND idc.column_id = c.column_id
+LEFT JOIN sys.computed_columns cc
+       ON cc.object_id = c.object_id AND cc.column_id = c.column_id
 LEFT JOIN (
     SELECT ic.object_id, ic.column_id
     FROM sys.indexes i
@@ -252,6 +256,14 @@ fn parse_tables(rows: &[Row], pk_rows: &[Row]) -> Vec<Table> {
             None
         };
 
+        // La columna calculada. `sys.computed_columns` devuelve la expresion
+        // ya entre parentesis, tal como SQL Server la guardo: no se le quitan,
+        // porque es exactamente lo que hay que volver a escribir.
+        let computed = row.opt_text("computed_definition").map(|expr| Computed {
+            expression: expr.trim().to_string(),
+            persisted: row.bool("computed_persisted", false),
+        });
+
         let key = format!("{schema}.{table}");
         map.entry(key.clone()).or_insert_with(|| {
             order.push(key.clone());
@@ -267,6 +279,7 @@ fn parse_tables(rows: &[Row], pk_rows: &[Row]) -> Vec<Table> {
                 ordinal: column_id,
                 is_primary_key: is_pk != 0,
                 identity,
+                computed,
             });
         }
     }

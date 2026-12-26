@@ -11,7 +11,7 @@ use crate::diff::{
     check_shape, columns_equal, fk_sig, index_name_key, index_shape, normalize_def,
     pair_objects, pk_columns, CompareOptions, DiffStatus,
 };
-use crate::model::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
 
 /// Dialecto SQL del destino (determina el entrecomillado y la sintaxis).
 ///
@@ -168,6 +168,11 @@ fn type_notes(d: Dialect, t: &Table, o: &CompareOptions) -> String {
     }
     let mut out = String::new();
     for c in sorted_columns(t) {
+        if c.computed.is_some() {
+            // El tipo de una calculada lo pone la expresion, no el catalogo:
+            // traducirlo no dice nada util.
+            continue;
+        }
         let m = crate::types::map_type(from, d, &c.data_type);
         if let Some(nota) = m.note {
             let _ = writeln!(out, "-- {}.{}: {} -> {} · {}", t.name, c.name, c.data_type, m.name, nota);
@@ -176,8 +181,96 @@ fn type_notes(d: Dialect, t: &Table, o: &CompareOptions) -> String {
     out
 }
 
+/// La expresion entre un solo par de parentesis.
+///
+/// Hace falta porque los motores no coinciden: SQL Server y PostgreSQL la
+/// devuelven ya envuelta y MySQL pelada. Envolver sin mirar daria `((a+b))`,
+/// que funciona pero se compara distinto la proxima vez.
+fn envuelta(expr: &str) -> String {
+    let e = expr.trim();
+    if e.starts_with('(') && e.ends_with(')') {
+        // Que el parentesis de fuera sea DE VERDAD el de fuera: en `(a) + (b)`
+        // el primero cierra antes del final y envolver sigue haciendo falta.
+        let mut prof = 0i32;
+        let ch: Vec<char> = e.chars().collect();
+        let mut propio = true;
+        for (i, &c) in ch.iter().enumerate() {
+            match c {
+                '(' => prof += 1,
+                ')' => {
+                    prof -= 1;
+                    if prof == 0 && i + 1 < ch.len() {
+                        propio = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if propio {
+            return e.to_string();
+        }
+    }
+    format!("({e})")
+}
+
+/// La columna calculada escrita como la quiere cada motor.
+///
+/// Una columna calculada no lleva ni nulabilidad ni valor por defecto: no tiene
+/// valor propio que pueda faltar, y escribirle un DEFAULT es un error de
+/// sintaxis en los cuatro. De ahi que esto devuelva la linea ENTERA y
+/// `column_ddl` salga por aqui en cuanto la columna se calcula.
+fn computed_ddl(d: Dialect, c: &Column, cc: &Computed, tipo: &str) -> String {
+    let nombre = d.quote(&c.name);
+    let expr = envuelta(&cc.expression);
+    match d {
+        // SQL Server no quiere el tipo: lo deduce de la expresion, y ponerlo
+        // es un error. `PERSISTED` es lo que alli se llama «guardada».
+        Dialect::SqlServer => {
+            let p = if cc.persisted { " PERSISTED" } else { "" };
+            format!("{nombre} AS {expr}{p}")
+        }
+        // PostgreSQL solo sabe hacerlas GUARDADAS: el `STORED` no es opcional y
+        // una virtual no se puede expresar. Se escribe guardada y se avisa
+        // arriba, en los comentarios de la tabla, que no es lo mismo.
+        Dialect::Postgres => format!("{nombre} {tipo} GENERATED ALWAYS AS {expr} STORED"),
+        Dialect::MySql | Dialect::Sqlite => {
+            let p = if cc.persisted { "STORED" } else { "VIRTUAL" };
+            format!("{nombre} {tipo} GENERATED ALWAYS AS {expr} {p}")
+        }
+    }
+}
+
+/// Los comentarios de lo que cambia al escribir las columnas calculadas de una
+/// tabla en este motor.
+///
+/// Hoy solo hay uno, y es el de PostgreSQL: alli una columna calculada es
+/// siempre GUARDADA, asi que una virtual se convierte en guardada. El script
+/// seguira siendo correcto y la columna dara el mismo valor, pero ocupara
+/// espacio en la tabla que antes no ocupaba, y eso en una tabla de millones de
+/// filas no es un detalle.
+fn computed_notes(d: Dialect, t: &Table) -> String {
+    if d != Dialect::Postgres {
+        return String::new();
+    }
+    let mut out = String::new();
+    for c in sorted_columns(t) {
+        if c.computed.as_ref().is_some_and(|cc| !cc.persisted) {
+            let _ = writeln!(
+                out,
+                "-- {}.{}: PostgreSQL solo hace calculadas GUARDADAS: sale como STORED y ocupara espacio en la tabla.",
+                t.name, c.name
+            );
+        }
+    }
+    out
+}
+
 fn column_ddl(d: Dialect, c: &Column, o: &CompareOptions) -> String {
     let tipo = col_type(d, c, o);
+    if let Some(cc) = &c.computed {
+        return computed_ddl(d, c, cc, &tipo);
+    }
     let clause = c.identity.as_ref().and_then(|id| identity_clause(d, id));
     // SQL Server quiere `IDENTITY(..)` entre el tipo y la nulabilidad;
     // PostgreSQL y MySQL la quieren después.
@@ -415,7 +508,8 @@ fn create_table(d: Dialect, t: &Table, o: &CompareOptions) -> String {
         }
     }
     format!(
-        "{}{}CREATE TABLE {} (\n{}\n);",
+        "{}{}{}CREATE TABLE {} (\n{}\n);",
+        computed_notes(d, t),
         type_notes(d, t, o),
         identity_notes(d, t),
         d.qname(&t.schema, &t.name),
@@ -523,7 +617,12 @@ fn alter_table(
                 } else {
                     tipo_nuevo != t.data_type
                 };
-                if type_changed && d != Dialect::Sqlite {
+                // Una calculada no entra en el guardia de perdida de datos: no
+                // guarda nada propio, su valor sale de las otras columnas, y
+                // recrearla lo devuelve igual. Marcarla como destructiva haria
+                // que el script se detuviera por algo que no puede perder nada.
+                let calculada = c.computed.is_some() || t.computed.is_some();
+                if type_changed && !calculada && d != Dialect::Sqlite {
                     risks.push(format!(
                         "cambia el tipo de «{}» ({} → {})",
                         c.name, t.data_type, tipo_nuevo
@@ -535,6 +634,36 @@ fn alter_table(
                 // Server y SQLite no pueden sin recrear la tabla.
                 let identity_changed = c.identity != t.identity;
                 let col = d.quote(&c.name);
+
+                // Una columna calculada no se modifica. Ninguno de los cuatro
+                // motores tiene un ALTER que cambie la expresion: hay que
+                // quitarla y volver a ponerla, y eso es seguro porque la
+                // columna no guarda nada propio —su valor sale de las otras—,
+                // asi que al recrearla vuelve igual.
+                //
+                // Lo mismo si deja de serlo o empieza a serlo: pasar de
+                // calculada a normal y al reves es un cambio de naturaleza, no
+                // de tipo.
+                if c.computed.is_some() || t.computed.is_some() {
+                    if d == Dialect::Sqlite {
+                        // En SQLite un DROP COLUMN sobre una calculada no
+                        // siempre pasa, y un ADD de una guardada nunca: solo
+                        // admite anadir virtuales. Recrear la tabla es lo
+                        // unico que vale aqui, y eso no lo decide el script.
+                        let _ = writeln!(
+                            out,
+                            "-- SQLite no puede cambiar la columna calculada «{}»: hay que recrear {qn}.",
+                            c.name
+                        );
+                    } else {
+                        let _ = writeln!(out, "ALTER TABLE {qn} DROP COLUMN {col};");
+                        let add = if d == Dialect::SqlServer { "ADD" } else { "ADD COLUMN" };
+                        let _ = writeln!(out, "ALTER TABLE {qn} {add} {};", column_ddl(d, c, o));
+                    }
+                    *changes += 1;
+                    continue;
+                }
+
                 match d {
                     Dialect::SqlServer => {
                         let _ = writeln!(
@@ -1334,6 +1463,129 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    /// Una columna calculada de prueba.
+    fn col_calc(nombre: &str, ty: &str, expr: &str, guardada: bool) -> Column {
+        let mut c = col(nombre, ty, true);
+        c.computed = Some(Computed { expression: expr.into(), persisted: guardada });
+        c
+    }
+
+    fn tabla_con(cols: Vec<Column>) -> Schema {
+        let mut sch = Schema::default();
+        sch.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: cols, pk_name: None }];
+        sch
+    }
+
+    fn crear_sql(sch: &Schema, d: Dialect) -> String {
+        generate_sync_script(sch, &Schema::default(), d)
+    }
+
+    #[test]
+    fn cada_motor_escribe_la_calculada_a_su_manera() {
+        let sch = tabla_con(vec![
+            col("precio", "decimal(18,2)", true),
+            col_calc("total", "decimal(18,2)", "precio * 1.18", false),
+        ]);
+        // SQL Server NO quiere el tipo: lo deduce de la expresion y ponerlo es
+        // un error de sintaxis.
+        let ss = crear_sql(&sch, Dialect::SqlServer);
+        assert!(ss.contains("[total] AS (precio * 1.18)"), "{ss}");
+        assert!(!ss.contains("[total] decimal"), "le puso el tipo: {ss}");
+        assert!(!ss.contains("[total] AS (precio * 1.18) PERSISTED"), "no era guardada: {ss}");
+
+        // PostgreSQL y MySQL si lo quieren, y llevan GENERATED ALWAYS AS.
+        let pg = crear_sql(&sch, Dialect::Postgres);
+        assert!(pg.contains(r#""total" decimal(18,2) GENERATED ALWAYS AS (precio * 1.18) STORED"#), "{pg}");
+        let my = crear_sql(&sch, Dialect::MySql);
+        assert!(my.contains("GENERATED ALWAYS AS (precio * 1.18) VIRTUAL"), "{my}");
+        let lt = crear_sql(&sch, Dialect::Sqlite);
+        assert!(lt.contains("GENERATED ALWAYS AS (precio * 1.18) VIRTUAL"), "{lt}");
+    }
+
+    #[test]
+    fn una_calculada_no_lleva_nulabilidad_ni_defecto() {
+        // No tiene valor propio que pueda faltar, y un DEFAULT ahi es un error
+        // de sintaxis en los cuatro motores.
+        let mut c = col_calc("total", "int", "a + b", true);
+        c.is_nullable = false;
+        c.default_value = Some("0".into());
+        let sch = tabla_con(vec![c]);
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let sql = crear_sql(&sch, d);
+            let linea = sql.lines().find(|l| l.contains("total")).unwrap_or("");
+            assert!(!linea.contains("DEFAULT"), "{d:?}: {linea}");
+            assert!(!linea.contains("NOT NULL") && !linea.contains(" NULL"), "{d:?}: {linea}");
+        }
+    }
+
+    #[test]
+    fn guardada_se_dice_persisted_en_sql_server_y_stored_en_los_demas() {
+        let sch = tabla_con(vec![col_calc("total", "int", "a + b", true)]);
+        assert!(crear_sql(&sch, Dialect::SqlServer).contains("AS (a + b) PERSISTED"));
+        assert!(crear_sql(&sch, Dialect::MySql).contains("AS (a + b) STORED"));
+        assert!(crear_sql(&sch, Dialect::Sqlite).contains("AS (a + b) STORED"));
+    }
+
+    #[test]
+    fn postgres_avisa_de_que_una_virtual_pasa_a_guardada() {
+        // Alli no hay virtuales. El script sigue siendo correcto, pero la
+        // columna ocupara espacio que antes no ocupaba.
+        let sch = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
+        let pg = crear_sql(&sch, Dialect::Postgres);
+        assert!(pg.contains("solo hace calculadas GUARDADAS"), "{pg}");
+        // Y una ya guardada no genera aviso: no cambia nada.
+        let sch2 = tabla_con(vec![col_calc("total", "int", "a + b", true)]);
+        assert!(!crear_sql(&sch2, Dialect::Postgres).contains("solo hace calculadas"), "sobra el aviso");
+        // En los otros tres tampoco, que ahi la virtual si existe.
+        assert!(!crear_sql(&sch, Dialect::MySql).contains("solo hace calculadas"));
+    }
+
+    #[test]
+    fn los_parentesis_no_se_duplican_ni_faltan() {
+        // SQL Server la devuelve ya envuelta y MySQL pelada.
+        let ya = tabla_con(vec![col_calc("t", "int", "(a + b)", false)]);
+        let ss = crear_sql(&ya, Dialect::SqlServer);
+        assert!(ss.contains("[t] AS (a + b)"), "{ss}");
+        assert!(!ss.contains("((a + b))"), "los duplico: {ss}");
+        // Y `(a) + (b)` empieza y acaba en parentesis pero NO esta envuelta.
+        let falsa = tabla_con(vec![col_calc("t", "int", "(a) + (b)", false)]);
+        let ss2 = crear_sql(&falsa, Dialect::SqlServer);
+        assert!(ss2.contains("[t] AS ((a) + (b))"), "{ss2}");
+    }
+
+    #[test]
+    fn cambiar_la_expresion_quita_la_columna_y_la_vuelve_a_poner() {
+        // Ningun motor tiene un ALTER que cambie la expresion.
+        let a = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
+        let b = tabla_con(vec![col_calc("total", "int", "a * b", false)]);
+        let sql = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(sql.contains("DROP COLUMN [total]"), "{sql}");
+        assert!(sql.contains("ADD [total] AS (a + b)"), "{sql}");
+        assert!(!sql.contains("ALTER COLUMN [total]"), "no se modifica: {sql}");
+    }
+
+    #[test]
+    fn recrear_una_calculada_no_dispara_el_guardia_de_perdida() {
+        // No guarda nada propio: recrearla la devuelve igual, asi que detener
+        // el script seria pararlo por algo que no puede perder nada.
+        let a = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
+        let b = tabla_con(vec![col_calc("total", "bigint", "a + b", false)]);
+        let mut o = CompareOptions::default();
+        o.block_on_data_loss = true;
+        let sql = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &o);
+        assert!(!sql.contains("cambia el tipo de «total»"), "{sql}");
+    }
+
+    #[test]
+    fn la_misma_expresion_escrita_distinto_no_es_un_cambio() {
+        // SQL Server la guarda envuelta y MySQL pelada: decir que son
+        // distintas reescribiria una columna que esta bien.
+        let a = tabla_con(vec![col_calc("total", "int", "(a + b)", false)]);
+        let b = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
+        let sql = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(!sql.contains("DROP COLUMN"), "{sql}");
+    }
+
     /// Una rutina de prueba: nombre, tipo y cuerpo.
     fn rut(nombre: &str, kind: RoutineKind, cuerpo: &str) -> Routine {
         Routine {
@@ -1462,6 +1714,7 @@ mod tests {
             ordinal: 0,
             is_primary_key: false,
             identity: None,
+            computed: None,
         }
     }
     /// Columna que forma parte de la clave primaria (con su posición).
@@ -1474,6 +1727,7 @@ mod tests {
             ordinal,
             is_primary_key: true,
             identity: None,
+            computed: None,
         }
     }
     /// Columna que es la clave primaria Y se autogenera: el caso normal de una
@@ -1487,6 +1741,7 @@ mod tests {
             ordinal: 0,
             is_primary_key: true,
             identity: Some(id),
+            computed: None,
         }
     }
     fn table(name: &str, cols: Vec<Column>) -> Table {
