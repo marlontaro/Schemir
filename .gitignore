@@ -27,3 +27,6 @@ src-tauri/icons/ios/
 .DS_Store
 .idea/
 .vscode/
+
+# El arnes de pruebas del navegador: se genera, nunca se versiona.
+src/_harness.html
