@@ -91,6 +91,9 @@ _Última actualización: diciembre 2026._
 - **Diagrama ER** con renderizador propio (dagre): vista por esquema y **diagrama de
   diferencias** a color. Interactivo (zoom, desplazamiento, arrastrar, pantalla completa)
   y **exportable a PNG/SVG**.
+- **Informe del modelo**: un HTML de un solo archivo, con el diagrama dentro, las tablas con
+  sus columnas, índices, comprobaciones y relaciones dichas con palabras, y los dominios.
+  Se abre en cualquier parte y se imprime a PDF desde el navegador.
 - **Informe de diferencias** en HTML (imprimible a PDF) con resumen, detalle y script.
 - **Modelador al estilo de ERwin:** el tipo de dato se **elige** del catálogo del motor
   (`crates/core/src/types.rs`) y el diseñador sabe si lleva longitud (`varchar(50)`), las
@@ -882,6 +885,30 @@ _Última actualización: diciembre 2026._
   el compilador diga nada).
 
 ## 📌 Lo último
+
+- **Informe del modelo (HTML)**, que es documentar el modelo para quien no va a abrir el
+  programa. Un solo archivo: el diagrama va **dentro**, como SVG, no como un enlace a una
+  imagen al lado — un informe que depende de un segundo archivo llega sin el diagrama en
+  cuanto alguien lo reenvía, y llega **roto**, que es peor que llegar sin diagrama. Al ser
+  HTML se abre en cualquier parte y se imprime a PDF sin que el diagrama se pixele.
+  - Trae lo que SE VE: el área que estés mirando y la vista (lógica o física) que tengas
+    puesta. Esto es **lo contrario de lo que hace el script, y a propósito**. El SQL se
+    genera siempre del modelo entero porque uno recortado falla al ejecutarlo —la foránea a
+    una tabla que quedó fuera no encuentra a dónde apuntar—; un informe recortado no falla,
+    es justo lo que hace falta para documentar un subsistema. Lo que no puede pasar es que
+    se confunda con el modelo completo: cuando hay área, lo dice la cabecera con las cifras
+    y se listan aparte las relaciones que se van fuera.
+  - En vista lógica el título de cada tabla **no lleva esquema**, que es la regla que ya
+    seguía la pantalla: un esquema es una carpeta de la base de datos y no significa nada en
+    un modelo de negocio. La primera versión sí lo ponía.
+  - El documento se traduce entero, no solo la interfaz. Es lo que más sale del programa —se
+    manda, se imprime, se archiva—, y uno en castellano salido de un programa en inglés no lo
+    lee aquel a quien se le manda.
+  - La tabla de columnas lleva anchos **fijos**. Con el ancho automático el navegador reparte
+    según lo que mide cada celda, y a la definición le quedaban cien píxeles: una nota de dos
+    frases caía a **una palabra por línea** y la tabla se iba doscientas líneas hacia abajo.
+    La definición es la columna que de verdad se lee en un informe, así que se lleva el
+    tercio.
 
 - **Leer filas en PostgreSQL y MySQL / MariaDB**, que cierra el comparador de datos en los
   cuatro motores. Los cuatro siguen la misma idea, que es la que hace esto manejable: **la
