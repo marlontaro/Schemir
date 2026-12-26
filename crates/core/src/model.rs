@@ -35,6 +35,112 @@ pub struct Schema {
     /// Disparadores (triggers).
     #[serde(default)]
     pub triggers: Vec<Trigger>,
+    /// Secuencias. Vacío en MySQL y SQLite, que no las tienen.
+    #[serde(default)]
+    pub sequences: Vec<Sequence>,
+    /// Tipos definidos por el usuario.
+    #[serde(default)]
+    pub user_types: Vec<UserType>,
+}
+
+/// Un generador de números independiente de cualquier tabla.
+///
+/// No es lo mismo que una columna de identidad, aunque sirva para lo mismo: una
+/// identidad pertenece a SU tabla y nadie más la usa, y una secuencia es un
+/// objeto suelto del que pueden tirar varias tablas a la vez. De ahí que al
+/// compararlas no baste con mirar la tabla: hay que mirar el esquema.
+///
+/// Solo existen en SQL Server (2012+) y PostgreSQL. MySQL y SQLite no las
+/// tienen, y ahí la lista queda vacía en vez de traducirlas a otra cosa:
+/// fingir una secuencia con una tabla de un contador daría algo que se parece
+/// y no se comporta igual bajo concurrencia.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sequence {
+    pub schema: String,
+    pub name: String,
+    /// El tipo de los números que da, p.ej. "bigint".
+    pub data_type: String,
+    /// Por dónde empieza. Texto y no número a propósito: un `bigint` sin signo
+    /// no entra en un `i64`, y aquí el valor solo se escribe en el DDL, nunca
+    /// se opera con él.
+    pub start: String,
+    pub increment: String,
+    pub min_value: Option<String>,
+    pub max_value: Option<String>,
+    /// Si vuelve a empezar al llegar al final en vez de dar error.
+    #[serde(default)]
+    pub cycle: bool,
+    /// Cuántos reserva de golpe. `None` cuando el motor usa su valor por
+    /// defecto y no lo expone.
+    ///
+    /// No se compara: es una decisión de rendimiento del servidor, no parte de
+    /// lo que la secuencia ES, y dos bases iguales pueden tenerlo distinto sin
+    /// que nada esté mal.
+    #[serde(default)]
+    pub cache: Option<String>,
+}
+
+impl Sequence {
+    pub fn qualified_name(&self) -> String {
+        format!("{}.{}", self.schema, self.name)
+    }
+}
+
+/// Un tipo que creó alguien, no el motor.
+///
+/// Hace falta leerlos para poder ponerlos DELANTE de quien los usa: una columna
+/// de un tipo que todavía no existe no se puede crear, y hasta que el generador
+/// no supo ordenar por dependencias no servía de nada leerlos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserType {
+    pub schema: String,
+    pub name: String,
+    pub kind: UserTypeKind,
+    /// En qué se apoya: el tipo base de un alias o de un dominio, vacío en los
+    /// que no se apoyan en nada (una enumeración).
+    #[serde(default)]
+    pub base_type: String,
+    /// Si admite nulos. Solo lo dice SQL Server; en los demás queda en `None`,
+    /// que es distinto de `Some(true)`: uno es «no se sabe» y el otro «sí».
+    #[serde(default)]
+    pub is_nullable: Option<bool>,
+    /// La regla del dominio, cuando la tiene: el `CHECK` de un `CREATE DOMAIN`
+    /// de PostgreSQL, con `VALUE` por la columna.
+    #[serde(default)]
+    pub check: Option<String>,
+    /// El valor por defecto del dominio, si lo trae.
+    #[serde(default)]
+    pub default_value: Option<String>,
+    /// Los valores de una enumeración, en su orden. El orden importa: en
+    /// PostgreSQL una enumeración se ORDENA por él, así que dos con los mismos
+    /// valores en distinto orden no son el mismo tipo.
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+impl UserType {
+    pub fn qualified_name(&self) -> String {
+        format!("{}.{}", self.schema, self.name)
+    }
+}
+
+/// Qué clase de tipo definido por el usuario es.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserTypeKind {
+    /// Otro nombre para un tipo del motor: el `CREATE TYPE ... FROM` de SQL
+    /// Server.
+    Alias,
+    /// Un tipo con una regla: el `CREATE DOMAIN` de PostgreSQL. Es lo que el
+    /// diseñador de Schemir llama «dominio».
+    Domain,
+    /// Una lista cerrada de valores: el `CREATE TYPE ... AS ENUM` de
+    /// PostgreSQL.
+    Enum,
+    /// Un tipo con varios campos, o una tabla como tipo. No se genera: su DDL
+    /// no cabe en estos campos y escribirlo a medias daría algo que el motor
+    /// rechaza. Se lee para poder DECIR que existe.
+    Composite,
 }
 
 /// Una tabla con sus columnas.

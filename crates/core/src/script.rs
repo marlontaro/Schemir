@@ -11,7 +11,7 @@ use crate::diff::{
     check_shape, columns_equal, fk_sig, index_name_key, index_shape, normalize_def,
     pair_objects, pk_columns, CompareOptions, DiffStatus,
 };
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, UserType, UserTypeKind};
 
 /// Dialecto SQL del destino (determina el entrecomillado y la sintaxis).
 ///
@@ -1114,6 +1114,162 @@ fn drop_index(d: Dialect, idx: &Index) -> String {
     }
 }
 
+// ───────────────────── Secuencias y tipos del usuario ────────────────────────
+
+/// `true` si el motor tiene secuencias.
+///
+/// MySQL y SQLite no. Y ahí no se traducen a otra cosa: fingir una secuencia con
+/// una tabla de un contador daría algo que se parece y no se comporta igual bajo
+/// concurrencia, que es justo para lo que sirve una secuencia.
+fn has_sequences(d: Dialect) -> bool {
+    matches!(d, Dialect::SqlServer | Dialect::Postgres)
+}
+
+fn create_sequence(d: Dialect, q: &Sequence) -> String {
+    let mut s = format!("CREATE SEQUENCE {}", d.qname(&q.schema, &q.name));
+    // PostgreSQL lo escribe `AS bigint`; SQL Server, `AS bigint` tambien. La
+    // diferencia es que PostgreSQL solo admite los tres enteros con signo.
+    if !q.data_type.trim().is_empty() {
+        let _ = write!(s, " AS {}", q.data_type.trim());
+    }
+    let _ = write!(s, "\n    START WITH {}", q.start);
+    let _ = write!(s, "\n    INCREMENT BY {}", q.increment);
+    match &q.min_value {
+        Some(v) => { let _ = write!(s, "\n    MINVALUE {v}"); }
+        None => s.push_str("\n    NO MINVALUE"),
+    }
+    match &q.max_value {
+        Some(v) => { let _ = write!(s, "\n    MAXVALUE {v}"); }
+        None => s.push_str("\n    NO MAXVALUE"),
+    }
+    s.push_str(if q.cycle { "\n    CYCLE" } else { "\n    NO CYCLE" });
+    s.push(';');
+    s
+}
+
+fn drop_sequence(d: Dialect, q: &Sequence) -> String {
+    match d {
+        Dialect::Postgres => format!("DROP SEQUENCE IF EXISTS {};", d.qname(&q.schema, &q.name)),
+        _ => format!("DROP SEQUENCE {};", d.qname(&q.schema, &q.name)),
+    }
+}
+
+/// Cambia una secuencia sin soltarla.
+///
+/// Soltarla y crearla de nuevo la devolveria a su valor de arranque, y cualquier
+/// tabla que tire de ella empezaria a repetir numeros que ya uso. Por eso esto
+/// es un ALTER y no un DROP + CREATE como las rutinas: una secuencia tiene
+/// ESTADO, y el estado no se recrea.
+///
+/// El tipo es la excepcion y no se toca aqui: ninguno de los dos motores deja
+/// cambiarlo con un ALTER, y hacerlo a mano exige decidir que pasa con el valor
+/// actual. Eso se dice en un comentario y lo decide quien ejecuta el script.
+fn alter_sequence(d: Dialect, src: &Sequence, tgt: &Sequence) -> String {
+    let n = d.qname(&src.schema, &src.name);
+    let mut s = String::new();
+    if src.data_type.trim() != tgt.data_type.trim() {
+        let _ = writeln!(
+            s,
+            "-- (!) La secuencia {n} cambia de tipo ({} → {}): ningún motor lo hace con un ALTER. Hay que soltarla y crearla, y decidir con qué valor arranca.",
+            tgt.data_type, src.data_type
+        );
+    }
+    let mut partes: Vec<String> = Vec::new();
+    if src.increment != tgt.increment {
+        partes.push(format!("INCREMENT BY {}", src.increment));
+    }
+    match (&src.min_value, &tgt.min_value) {
+        (a, b) if a == b => {}
+        (Some(v), _) => partes.push(format!("MINVALUE {v}")),
+        (None, _) => partes.push("NO MINVALUE".into()),
+    }
+    match (&src.max_value, &tgt.max_value) {
+        (a, b) if a == b => {}
+        (Some(v), _) => partes.push(format!("MAXVALUE {v}")),
+        (None, _) => partes.push("NO MAXVALUE".into()),
+    }
+    if src.cycle != tgt.cycle {
+        partes.push(if src.cycle { "CYCLE".into() } else { "NO CYCLE".into() });
+    }
+    // El arranque: se escribe RESTART y no START. `START WITH` solo dice por
+    // donde empezaria si alguien la reiniciara; `RESTART WITH` la mueve ahora.
+    // Y no se emite si no cambio, porque reiniciar una secuencia en uso le hace
+    // repetir numeros.
+    if src.start != tgt.start {
+        let _ = writeln!(
+            s,
+            "-- (!) {n} arranca en {} y en el destino en {}. Reiniciarla le haría repetir números ya usados, así que se deja como está. Descoméntalo solo si la tabla está vacía.",
+            src.start, tgt.start
+        );
+        let _ = writeln!(s, "-- ALTER SEQUENCE {n} RESTART WITH {};", src.start);
+    }
+    if !partes.is_empty() {
+        let _ = writeln!(s, "ALTER SEQUENCE {n} {};", partes.join(" "));
+    }
+    s.trim_end().to_string()
+}
+
+/// `true` si el motor sabe crear esa clase de tipo.
+fn can_create_user_type(d: Dialect, k: UserTypeKind) -> bool {
+    match (d, k) {
+        (Dialect::SqlServer, UserTypeKind::Alias) => true,
+        (Dialect::Postgres, UserTypeKind::Domain | UserTypeKind::Enum) => true,
+        // Un compuesto no se genera: su DDL no cabe en estos campos y
+        // escribirlo a medias daría algo que el motor rechaza.
+        _ => false,
+    }
+}
+
+fn create_user_type(d: Dialect, t: &UserType) -> String {
+    let n = d.qname(&t.schema, &t.name);
+    match (d, t.kind) {
+        (Dialect::SqlServer, UserTypeKind::Alias) => {
+            // El NULL/NOT NULL es parte del tipo en SQL Server, no de la columna.
+            let nulo = match t.is_nullable {
+                Some(true) => " NULL",
+                Some(false) => " NOT NULL",
+                None => "",
+            };
+            format!("CREATE TYPE {n} FROM {}{nulo};", t.base_type)
+        }
+        (Dialect::Postgres, UserTypeKind::Domain) => {
+            let mut s = format!("CREATE DOMAIN {n} AS {}", t.base_type);
+            if let Some(v) = &t.default_value {
+                let _ = write!(s, "\n    DEFAULT {v}");
+            }
+            if t.is_nullable == Some(false) {
+                s.push_str("\n    NOT NULL");
+            }
+            if let Some(c) = &t.check {
+                // Tal cual lo dio el motor, con sus paréntesis: `pg_get_constraintdef`
+                // la devuelve ya como `CHECK ((VALUE > 0))`.
+                let c = c.trim();
+                if c.to_uppercase().starts_with("CHECK") {
+                    let _ = write!(s, "\n    {c}");
+                } else {
+                    let _ = write!(s, "\n    CHECK ({c})");
+                }
+            }
+            s.push(';');
+            s
+        }
+        (Dialect::Postgres, UserTypeKind::Enum) => {
+            let vals = t.values.iter().map(|v| format!("'{}'", v.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+            format!("CREATE TYPE {n} AS ENUM ({vals});")
+        }
+        _ => format!("-- (!) {n}: este motor no sabe crear un tipo de esta clase ({:?}).", t.kind),
+    }
+}
+
+fn drop_user_type(d: Dialect, t: &UserType) -> String {
+    let n = d.qname(&t.schema, &t.name);
+    match (d, t.kind) {
+        (Dialect::Postgres, UserTypeKind::Domain) => format!("DROP DOMAIN IF EXISTS {n};"),
+        (Dialect::Postgres, _) => format!("DROP TYPE IF EXISTS {n};"),
+        _ => format!("DROP TYPE {n};"),
+    }
+}
+
 fn add_fk(d: Dialect, fk: &ForeignKey) -> String {
     if matches!(d, Dialect::Sqlite) {
         return format!("-- SQLite: la FK «{}» requiere recrear la tabla (no soporta ADD CONSTRAINT).", fk.name);
@@ -1328,6 +1484,60 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
     // columnas. Son las que dejan con metadatos viejos a quien las referencia.
     let mut reshaped: BTreeSet<String> = BTreeSet::new();
 
+    // ── Tipos y secuencias, DELANTE de todo lo demás ──
+    //
+    // Y no por gusto: una columna de un tipo que todavía no existe no se puede
+    // crear, y una tabla cuyo DEFAULT llama a `NEXT VALUE FOR` una secuencia que
+    // no existe tampoco. Este es el orden que el generador no sabía dar hasta
+    // que supo ordenar por dependencias, y es por lo que leer los tipos no
+    // servía de nada antes.
+    if o.objects {
+        let tgt_tipos: BTreeMap<String, &UserType> =
+            target.user_types.iter().map(|t| (t.qualified_name(), t)).collect();
+        for t in &source.user_types {
+            if !can_create_user_type(d, t.kind) {
+                continue;
+            }
+            match tgt_tipos.get(&t.qualified_name()) {
+                None => units.push(ScriptUnit::new("Tipo", t.qualified_name(), OnlyInLeft, "Tipos y secuencias", create_user_type(d, t))),
+                Some(ti) if *ti != &t.clone() => {
+                    // Un tipo no se cambia con un ALTER en ninguno de los dos
+                    // motores que los tienen, y soltarlo exige que nadie lo use:
+                    // las columnas que lo llevan hay que pasarlas antes a otro
+                    // tipo. Eso no lo decide un script, así que se DICE.
+                    units.push(ScriptUnit::new(
+                        "Tipo",
+                        t.qualified_name(),
+                        Different,
+                        "Tipos y secuencias",
+                        format!(
+                            "-- (!) El tipo {} es distinto en las dos bases y no se puede cambiar con un ALTER.\n-- Para cambiarlo hay que pasar a otro tipo las columnas que lo usan, soltarlo y crearlo:\n-- {}\n-- {}",
+                            d.qname(&t.schema, &t.name),
+                            drop_user_type(d, ti),
+                            create_user_type(d, t).replace('\n', "\n-- ")
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if has_sequences(d) {
+            let tgt_seqs: BTreeMap<String, &Sequence> =
+                target.sequences.iter().map(|q| (q.qualified_name(), q)).collect();
+            for q in &source.sequences {
+                match tgt_seqs.get(&q.qualified_name()) {
+                    None => units.push(ScriptUnit::new("Secuencia", q.qualified_name(), OnlyInLeft, "Tipos y secuencias", create_sequence(d, q))),
+                    Some(tq) => {
+                        let sql = alter_sequence(d, q, tq);
+                        if !sql.is_empty() {
+                            units.push(ScriptUnit::new("Secuencia", q.qualified_name(), Different, "Tipos y secuencias", sql));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if o.tables {
         // ── Tablas nuevas ──
         for t in &source.tables {
@@ -1382,7 +1592,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         pares.sort_by_key(|(s, t)| s.or(*t).map(index_key).unwrap_or_default());
         // Una restriccion UNIQUE no se escribe ni se suelta como un indice, y
         // el nombre de la unidad tambien cambia: en la lista de la pantalla
-        // «Restriccion» y «Indice» son dos cosas distintas, y llamarlas igual
+        // «Restriccion UNIQUE» e «Indice» son dos cosas distintas, y llamarlas igual
         // haria pensar que se pueden soltar igual.
         //
         // Lo que trae INCLUDE o WHERE vuelve al camino del indice aunque el
@@ -1392,7 +1602,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         let como_restriccion = |i: &Index| i.is_constraint && i.is_unique && i.include.is_empty() && i.filter.is_none();
         for (s, t) in pares {
             match (s, t) {
-                (Some(i), None) if como_restriccion(i) => units.push(ScriptUnit::new("Restricción", index_key(i), OnlyInLeft, "Índices", add_unique(d, i))),
+                (Some(i), None) if como_restriccion(i) => units.push(ScriptUnit::new("Restricción UNIQUE", index_key(i), OnlyInLeft, "Índices", add_unique(d, i))),
                 (Some(i), None) => units.push(ScriptUnit::new("Índice", index_key(i), OnlyInLeft, "Índices", create_index(d, i))),
                 (Some(i), Some(ti)) if !same_index(i, ti, o) => {
                     // Se suelta como lo que es en el DESTINO y se crea como lo
@@ -1400,10 +1610,10 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                     // cambiado, de restriccion a indice o al reves.
                     let fuera = if como_restriccion(ti) { drop_unique(d, ti) } else { drop_index(d, ti) };
                     let dentro = if como_restriccion(i) { add_unique(d, i) } else { create_index(d, i) };
-                    let etiqueta = if como_restriccion(i) { "Restricción" } else { "Índice" };
+                    let etiqueta = if como_restriccion(i) { "Restricción UNIQUE" } else { "Índice" };
                     units.push(ScriptUnit::new(etiqueta, index_key(i), Different, "Índices", format!("{fuera}\n{dentro}")));
                 }
-                (None, Some(ti)) if como_restriccion(ti) => units.push(ScriptUnit::new("Restricción", index_key(ti), OnlyInRight, "Índices", drop_unique(d, ti))),
+                (None, Some(ti)) if como_restriccion(ti) => units.push(ScriptUnit::new("Restricción UNIQUE", index_key(ti), OnlyInRight, "Índices", drop_unique(d, ti))),
                 (None, Some(ti)) => units.push(ScriptUnit::new("Índice", index_key(ti), OnlyInRight, "Índices", drop_index(d, ti))),
                 _ => {}
             }
@@ -1485,6 +1695,28 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         }
     }
 
+    // ── Tipos y secuencias sobrantes, DETRÁS de todo ──
+    //
+    // Al revés que al crearlos, y por el mismo motivo: mientras quede una tabla
+    // o una columna que los use, el motor no los suelta. Detrás de los DROP TABLE
+    // ya no queda quien los use.
+    if o.objects && !o.keep_extra_tables {
+        let src_tipos: BTreeSet<String> = source.user_types.iter().map(|t| t.qualified_name()).collect();
+        for t in &target.user_types {
+            if !src_tipos.contains(&t.qualified_name()) && can_create_user_type(d, t.kind) {
+                units.push(ScriptUnit::new("Tipo", t.qualified_name(), OnlyInRight, "Tipos y secuencias sobrantes", drop_user_type(d, t)));
+            }
+        }
+        if has_sequences(d) {
+            let src_seqs: BTreeSet<String> = source.sequences.iter().map(|q| q.qualified_name()).collect();
+            for q in &target.sequences {
+                if !src_seqs.contains(&q.qualified_name()) {
+                    units.push(ScriptUnit::new("Secuencia", q.qualified_name(), OnlyInRight, "Tipos y secuencias sobrantes", drop_sequence(d, q)));
+                }
+            }
+        }
+    }
+
     units
 }
 
@@ -1531,6 +1763,181 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    fn seq(nombre: &str) -> Sequence {
+        Sequence {
+            schema: "dbo".into(),
+            name: nombre.into(),
+            data_type: "bigint".into(),
+            start: "1".into(),
+            increment: "1".into(),
+            min_value: None,
+            max_value: None,
+            cycle: false,
+            cache: Some("50".into()),
+        }
+    }
+
+    fn con_seqs(q: Vec<Sequence>) -> Schema {
+        Schema { sequences: q, ..Default::default() }
+    }
+
+    #[test]
+    fn una_secuencia_nueva_se_crea_con_todas_sus_piezas() {
+        let sql = generate_sync_script(&con_seqs(vec![seq("sq_pedido")]), &Schema::default(), Dialect::SqlServer);
+        assert!(sql.contains("CREATE SEQUENCE [dbo].[sq_pedido]"), "{sql}");
+        assert!(sql.contains("AS bigint"), "{sql}");
+        assert!(sql.contains("START WITH 1"), "{sql}");
+        assert!(sql.contains("INCREMENT BY 1"), "{sql}");
+        assert!(sql.contains("NO CYCLE"), "{sql}");
+    }
+
+    #[test]
+    fn los_motores_sin_secuencias_no_se_inventan_ninguna() {
+        // Fingirla con una tabla de un contador daria algo que se parece y no se
+        // comporta igual bajo concurrencia, que es justo para lo que sirve.
+        for d in [Dialect::MySql, Dialect::Sqlite] {
+            let sql = generate_sync_script(&con_seqs(vec![seq("sq_pedido")]), &Schema::default(), d);
+            assert!(!sql.contains("SEQUENCE"), "{d:?}: {sql}");
+        }
+    }
+
+    #[test]
+    fn cambiar_una_secuencia_es_un_alter_y_no_un_drop() {
+        // Soltarla y crearla la devolveria a su arranque, y cualquier tabla que
+        // tire de ella empezaria a repetir numeros que ya uso.
+        let mut a = seq("sq_pedido");
+        a.increment = "10".into();
+        let sql = generate_sync_script(&con_seqs(vec![a]), &con_seqs(vec![seq("sq_pedido")]), Dialect::Postgres);
+        assert!(sql.contains("ALTER SEQUENCE"), "{sql}");
+        assert!(sql.contains("INCREMENT BY 10"), "{sql}");
+        assert!(!sql.contains("DROP SEQUENCE"), "{sql}");
+        assert!(!sql.contains("CREATE SEQUENCE"), "{sql}");
+    }
+
+    #[test]
+    fn reiniciar_una_secuencia_se_deja_comentado() {
+        // Reiniciar una secuencia en uso le hace repetir numeros. El script lo
+        // dice y lo deja comentado: eso lo decide quien lo ejecuta.
+        let mut a = seq("sq_pedido");
+        a.start = "1000".into();
+        let sql = generate_sync_script(&con_seqs(vec![a]), &con_seqs(vec![seq("sq_pedido")]), Dialect::Postgres);
+        assert!(sql.contains("-- ALTER SEQUENCE"), "{sql}");
+        assert!(sql.contains("RESTART WITH 1000"), "{sql}");
+        // Comentado de verdad: ninguna linea viva lo hace.
+        assert!(!sql.lines().any(|l| l.trim_start().starts_with("ALTER SEQUENCE") && l.contains("RESTART")), "{sql}");
+    }
+
+    #[test]
+    fn el_cache_no_cuenta_como_diferencia() {
+        // Es una decision de rendimiento del servidor, no parte de lo que la
+        // secuencia ES: compararlo llenaria el informe de diferencias que nadie
+        // quiere arreglar.
+        let mut a = seq("sq_pedido");
+        a.cache = Some("1000".into());
+        let sql = generate_sync_script(&con_seqs(vec![a]), &con_seqs(vec![seq("sq_pedido")]), Dialect::Postgres);
+        assert!(!sql.contains("ALTER SEQUENCE"), "{sql}");
+    }
+
+    fn tipo(nombre: &str, k: UserTypeKind) -> UserType {
+        UserType {
+            schema: "dbo".into(),
+            name: nombre.into(),
+            kind: k,
+            base_type: "varchar(50)".into(),
+            is_nullable: Some(false),
+            check: None,
+            default_value: None,
+            values: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn un_alias_de_sql_server_lleva_su_nulabilidad() {
+        // En SQL Server el NULL/NOT NULL es parte del TIPO, no de la columna.
+        let a = Schema { user_types: vec![tipo("Nombre", UserTypeKind::Alias)], ..Default::default() };
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(sql.contains("CREATE TYPE [dbo].[Nombre] FROM varchar(50) NOT NULL;"), "{sql}");
+    }
+
+    #[test]
+    fn un_dominio_de_postgres_lleva_su_regla_y_su_defecto() {
+        let mut t = tipo("importe", UserTypeKind::Domain);
+        t.base_type = "numeric(18,2)".into();
+        t.check = Some("CHECK ((VALUE >= (0)::numeric))".into());
+        t.default_value = Some("0".into());
+        let a = Schema { user_types: vec![t], ..Default::default() };
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::Postgres);
+        assert!(sql.contains("CREATE DOMAIN \"dbo\".\"importe\" AS numeric(18,2)"), "{sql}");
+        assert!(sql.contains("DEFAULT 0"), "{sql}");
+        assert!(sql.contains("NOT NULL"), "{sql}");
+        // La regla tal cual la dio el motor, sin duplicarle el CHECK.
+        assert!(sql.contains("CHECK ((VALUE >= (0)::numeric))"), "{sql}");
+        assert!(!sql.contains("CHECK (CHECK"), "{sql}");
+    }
+
+    #[test]
+    fn una_enumeracion_respeta_el_orden_de_sus_valores() {
+        // En PostgreSQL una enumeracion se ORDENA por el: dos con los mismos
+        // valores en distinto orden no son el mismo tipo.
+        let mut t = tipo("estado", UserTypeKind::Enum);
+        t.values = vec!["nuevo".into(), "pagado".into(), "anulado".into()];
+        let a = Schema { user_types: vec![t], ..Default::default() };
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::Postgres);
+        assert!(sql.contains("CREATE TYPE \"dbo\".\"estado\" AS ENUM ('nuevo', 'pagado', 'anulado');"), "{sql}");
+    }
+
+    #[test]
+    fn los_tipos_salen_delante_de_las_tablas() {
+        // Una columna de un tipo que todavia no existe no se puede crear. Este
+        // es el orden que el generador no sabia dar hasta que supo ordenar por
+        // dependencias.
+        let mut a = Schema { user_types: vec![tipo("Nombre", UserTypeKind::Alias)], ..Default::default() };
+        a.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: vec![col("n", "[dbo].[Nombre]", true)], pk_name: None }];
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        let i_tipo = sql.find("CREATE TYPE").unwrap();
+        let i_tabla = sql.find("CREATE TABLE").unwrap();
+        assert!(i_tipo < i_tabla, "el tipo salio detras de la tabla:\n{sql}");
+    }
+
+    #[test]
+    fn los_tipos_sobrantes_se_sueltan_detras_de_todo() {
+        // Al reves que al crearlos: mientras quede una columna que los use, el
+        // motor no los suelta.
+        let b = Schema {
+            user_types: vec![tipo("Nombre", UserTypeKind::Alias)],
+            tables: vec![Table { schema: "dbo".into(), name: "vieja".into(), columns: vec![col("n", "int", true)], pk_name: None }],
+            ..Default::default()
+        };
+        let sql = generate_sync_script(&Schema::default(), &b, Dialect::SqlServer);
+        let i_tipo = sql.find("DROP TYPE").unwrap();
+        let i_tabla = sql.find("DROP TABLE").unwrap();
+        assert!(i_tabla < i_tipo, "el tipo salio antes que la tabla:\n{sql}");
+    }
+
+    #[test]
+    fn un_tipo_que_cambia_se_dice_y_no_se_toca() {
+        // No se cambia con un ALTER en ninguno de los dos motores, y soltarlo
+        // exige que nadie lo use: eso no lo decide un script.
+        let mut nuevo = tipo("Nombre", UserTypeKind::Alias);
+        nuevo.base_type = "varchar(100)".into();
+        let a = Schema { user_types: vec![nuevo], ..Default::default() };
+        let b = Schema { user_types: vec![tipo("Nombre", UserTypeKind::Alias)], ..Default::default() };
+        let sql = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(sql.contains("no se puede cambiar con un ALTER"), "{sql}");
+        // Todo comentado: ni una sentencia viva.
+        assert!(!sql.lines().any(|l| l.trim_start().starts_with("CREATE TYPE")), "{sql}");
+        assert!(!sql.lines().any(|l| l.trim_start().starts_with("DROP TYPE")), "{sql}");
+    }
+
+    #[test]
+    fn un_compuesto_se_lee_pero_no_se_genera() {
+        // Su DDL son columnas y no cabe en estos campos: escribirlo a medias
+        // daria algo que el motor rechaza.
+        let a = Schema { user_types: vec![tipo("TablaParam", UserTypeKind::Composite)], ..Default::default() };
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(!sql.contains("CREATE TYPE"), "{sql}");
+    }
+
     /// Un esquema de una tabla con una sola columna del tipo dado.
     fn tabla_1col(ty: &str) -> Schema {
         Schema {
@@ -1649,7 +2056,7 @@ mod tests {
         // En la lista de la pantalla son dos cosas distintas, y llamarlas igual
         // haria pensar que se sueltan igual.
         let u = generate_sync_units(&con_indices(vec![uq_rest("uq1", &["a"])]), &Schema::default(), Dialect::SqlServer);
-        assert_eq!(u.iter().filter(|x| x.object_type == "Restricción").count(), 1, "{u:?}");
+        assert_eq!(u.iter().filter(|x| x.object_type == "Restricción UNIQUE").count(), 1, "{u:?}");
         assert_eq!(u.iter().filter(|x| x.object_type == "Índice").count(), 0, "{u:?}");
     }
 

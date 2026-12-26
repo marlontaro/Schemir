@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, Schema, Table, Trigger};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, Schema, Sequence, Table, Trigger, UserType};
 use crate::Dialect;
 
 /// Estado de un objeto al comparar los dos esquemas.
@@ -76,6 +76,16 @@ pub struct Summary {
     pub equal: usize,
 }
 
+/// El valor por defecto de una opción que llega de una comparación guardada
+/// antes de que la opción existiera: encendida.
+///
+/// Apagada por omisión habría sido peor: una comparación vieja dejaría de
+/// mostrar objetos que SÍ está mirando, y el informe diría que las dos bases
+/// son iguales cuando no lo son.
+fn si() -> bool {
+    true
+}
+
 /// Opciones de comparación (al estilo de SSDT): qué ignorar y qué tipos comparar.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,6 +146,13 @@ pub struct CompareOptions {
     pub checks: bool,
     pub primary_keys: bool,
     pub triggers: bool,
+    /// Comparar secuencias y tipos definidos por el usuario.
+    ///
+    /// Una sola opción para los dos y no dos: quien no quiere ver secuencias
+    /// tampoco quiere ver tipos, y son los dos objetos del esquema que no
+    /// cuelgan de ninguna tabla.
+    #[serde(default = "si")]
+    pub objects: bool,
 }
 
 impl Default for CompareOptions {
@@ -159,6 +176,7 @@ impl Default for CompareOptions {
             checks: true,
             primary_keys: true,
             triggers: true,
+            objects: true,
         }
     }
 }
@@ -198,6 +216,10 @@ pub fn compare_schemas_opts(left: &Schema, right: &Schema, o: &CompareOptions) -
     }
     if o.triggers {
         diff_triggers(&left.triggers, &right.triggers, o, &mut objects);
+    }
+    if o.objects {
+        diff_sequences(&left.sequences, &right.sequences, &mut objects);
+        diff_user_types(&left.user_types, &right.user_types, o, &mut objects);
     }
 
     // Orden estable y predecible: primero por tipo, luego por nombre.
@@ -667,6 +689,77 @@ fn diff_triggers(left: &[Trigger], right: &[Trigger], o: &CompareOptions, out: &
                 let details = if same { vec![] } else { vec![FieldDiff { field: "definición".into(), left: Some(l.definition.clone()), right: Some(r.definition.clone()) }] };
                 let status = if same { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Disparador".into(), name, status, details }
+            }
+            (None, None) => unreachable!(),
+        };
+        out.push(diff);
+    }
+}
+
+/// Compara secuencias.
+///
+/// El `cache` queda fuera a propósito: es una decisión de rendimiento del
+/// servidor, no parte de lo que la secuencia es, y dos bases iguales pueden
+/// tenerlo distinto sin que nada esté mal. Compararlo llenaría el informe de
+/// diferencias que nadie quiere arreglar.
+fn diff_sequences(left: &[Sequence], right: &[Sequence], out: &mut Vec<ObjectDiff>) {
+    let lm: BTreeMap<String, &Sequence> = left.iter().map(|x| (x.qualified_name(), x)).collect();
+    let rm: BTreeMap<String, &Sequence> = right.iter().map(|x| (x.qualified_name(), x)).collect();
+    for name in union_keys(&lm, &rm) {
+        let diff = match (lm.get(&name), rm.get(&name)) {
+            (Some(_), None) => ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
+            (None, Some(_)) => ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), Some(r)) => {
+                let mut details = Vec::new();
+                let mut campo = |n: &str, a: Option<String>, b: Option<String>| {
+                    if a != b {
+                        details.push(FieldDiff { field: n.into(), left: a, right: b });
+                    }
+                };
+                campo("tipo", Some(l.data_type.clone()), Some(r.data_type.clone()));
+                campo("inicio", Some(l.start.clone()), Some(r.start.clone()));
+                campo("incremento", Some(l.increment.clone()), Some(r.increment.clone()));
+                campo("mínimo", l.min_value.clone(), r.min_value.clone());
+                campo("máximo", l.max_value.clone(), r.max_value.clone());
+                campo("ciclo", Some(l.cycle.to_string()), Some(r.cycle.to_string()));
+                let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
+                ObjectDiff { object_type: "Secuencia".into(), name, status, details }
+            }
+            (None, None) => unreachable!(),
+        };
+        out.push(diff);
+    }
+}
+
+/// Compara tipos definidos por el usuario.
+fn diff_user_types(left: &[UserType], right: &[UserType], o: &CompareOptions, out: &mut Vec<ObjectDiff>) {
+    let lm: BTreeMap<String, &UserType> = left.iter().map(|x| (x.qualified_name(), x)).collect();
+    let rm: BTreeMap<String, &UserType> = right.iter().map(|x| (x.qualified_name(), x)).collect();
+    for name in union_keys(&lm, &rm) {
+        let diff = match (lm.get(&name), rm.get(&name)) {
+            (Some(_), None) => ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
+            (None, Some(_)) => ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), Some(r)) => {
+                let mut details = Vec::new();
+                let mut campo = |n: &str, a: Option<String>, b: Option<String>| {
+                    if a != b {
+                        details.push(FieldDiff { field: n.into(), left: a, right: b });
+                    }
+                };
+                campo("clase", Some(format!("{:?}", l.kind)), Some(format!("{:?}", r.kind)));
+                campo("tipo base", Some(l.base_type.clone()), Some(r.base_type.clone()));
+                campo("nulable", l.is_nullable.map(|x| x.to_string()), r.is_nullable.map(|x| x.to_string()));
+                // La regla se compara normalizada, como cualquier definición: un
+                // espacio de más no es una diferencia.
+                let norma = |x: &Option<String>| x.as_deref().map(|e| normalize_def(e, o));
+                campo("regla", norma(&l.check), norma(&r.check));
+                campo("por defecto", l.default_value.clone(), r.default_value.clone());
+                // Los valores EN SU ORDEN: en PostgreSQL una enumeración se
+                // ordena por él, así que dos con los mismos valores en distinto
+                // orden no son el mismo tipo.
+                campo("valores", Some(l.values.join(", ")), Some(r.values.join(", ")));
+                let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
+                ObjectDiff { object_type: "Tipo".into(), name, status, details }
             }
             (None, None) => unreachable!(),
         };

@@ -57,6 +57,11 @@ pub fn read_schema(path: &str) -> DbResult<Schema> {
         indexes,
         checks: read_checks(&conn, &tables)?,
         triggers: read_triggers(&conn)?,
+        // SQLite no tiene secuencias ni tipos del usuario, y no se inventan:
+        // fingir una secuencia con una tabla de un contador daría algo que se
+        // parece y no se comporta igual bajo concurrencia.
+        sequences: Vec::new(),
+        user_types: Vec::new(),
         tables,
     })
 }

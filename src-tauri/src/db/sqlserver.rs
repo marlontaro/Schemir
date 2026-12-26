@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Index,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Index, Sequence, UserType, UserTypeKind,
     Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
@@ -84,6 +84,88 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     Ok(format!("Conexión OK · {} · {base} · {version}", transport_label()))
 }
 
+/// Las secuencias, de `sys.sequences`. Existen desde SQL Server 2012.
+///
+/// `current_value` NO se lee: es por donde va, no lo que la secuencia ES, y
+/// compararlo diria que dos bases identicas son distintas en cuanto alguien
+/// inserte una fila en una de ellas.
+const SEQ_SQL: &str = "\
+SELECT s.name AS schema_name, q.name AS seq_name,
+       TYPE_NAME(q.system_type_id) AS data_type,
+       CAST(q.start_value     AS nvarchar(40)) AS start_value,
+       CAST(q.increment       AS nvarchar(40)) AS increment_by,
+       CAST(q.minimum_value   AS nvarchar(40)) AS min_value,
+       CAST(q.maximum_value   AS nvarchar(40)) AS max_value,
+       q.is_cycling AS cycle,
+       CAST(q.cache_size AS nvarchar(40)) AS cache_size
+FROM sys.sequences q
+JOIN sys.schemas s ON s.schema_id = q.schema_id
+ORDER BY s.name, q.name";
+
+/// Los tipos que creo alguien.
+///
+/// SQL Server tiene dos clases: los ALIAS (`CREATE TYPE ... FROM`), que son otro
+/// nombre para un tipo del motor, y los tipos TABLA, que se usan como parametro
+/// de un procedimiento. Los segundos salen marcados como compuestos y sin
+/// cuerpo: su DDL son columnas, que no caben en estos campos. Se leen igual para
+/// poder DECIR que existen, que es mas honesto que callarlos y dejar que el
+/// script falle creando algo que los usa.
+const UTYPE_SQL: &str = "\
+SELECT s.name AS schema_name, t.name AS type_name,
+       t.is_table_type AS is_table_type,
+       TYPE_NAME(t.system_type_id) AS base_name,
+       t.max_length AS max_length, t.precision AS precision, t.scale AS scale,
+       t.is_nullable AS is_nullable
+FROM sys.types t
+JOIN sys.schemas s ON s.schema_id = t.schema_id
+WHERE t.is_user_defined = 1
+ORDER BY s.name, t.name";
+
+fn parse_sequences(rows: &[Row]) -> Vec<Sequence> {
+    rows.iter()
+        .map(|r| Sequence {
+            schema: r.text("schema_name").to_string(),
+            name: r.text("seq_name").to_string(),
+            data_type: r.text("data_type").to_string(),
+            start: r.text("start_value").to_string(),
+            increment: r.text("increment_by").to_string(),
+            min_value: r.opt_text("min_value").map(str::to_string),
+            max_value: r.opt_text("max_value").map(str::to_string),
+            cycle: r.bool("cycle", false),
+            cache: r.opt_text("cache_size").map(str::to_string),
+        })
+        .collect()
+}
+
+fn parse_user_types(rows: &[Row]) -> Vec<UserType> {
+    rows.iter()
+        .map(|r| {
+            let tabla = r.bool("is_table_type", false);
+            UserType {
+                schema: r.text("schema_name").to_string(),
+                name: r.text("type_name").to_string(),
+                kind: if tabla { UserTypeKind::Composite } else { UserTypeKind::Alias },
+                // El tipo base con sus argumentos, igual que una columna: un
+                // alias de `varchar(50)` no es lo mismo que uno de `varchar(10)`.
+                base_type: if tabla {
+                    String::new()
+                } else {
+                    format_type(
+                        r.text("base_name"),
+                        r.int("max_length", -1) as i16,
+                        r.int("precision", 0) as u8,
+                        r.int("scale", 0) as u8,
+                    )
+                },
+                is_nullable: if tabla { None } else { Some(r.bool("is_nullable", true)) },
+                check: None,
+                default_value: None,
+                values: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Lee el esquema completo: tablas+columnas y objetos con cuerpo SQL.
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let raw = fetch(cfg).await?;
@@ -93,6 +175,8 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let indexes = parse_indexes(&raw.indexes);
     let checks = parse_checks(&raw.checks);
     let triggers = parse_triggers(&raw.triggers);
+    let sequences = parse_sequences(&raw.sequences);
+    let user_types = parse_user_types(&raw.user_types);
     Ok(Schema {
         engine_label: format!("SQL Server · {}", cfg.database),
         tables,
@@ -103,6 +187,8 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         indexes,
         checks,
         triggers,
+        sequences,
+        user_types,
     })
 }
 
@@ -804,6 +890,8 @@ struct RawSchema {
     indexes: Vec<Row>,
     checks: Vec<Row>,
     triggers: Vec<Row>,
+    sequences: Vec<Row>,
+    user_types: Vec<Row>,
 }
 
 /// Lee todas las filas del esquema por el transporte que corresponda.
@@ -858,6 +946,8 @@ mod tds {
             indexes: rows(&mut c, INDEX_SQL).await?,
             checks: rows(&mut c, CHECK_SQL).await?,
             triggers: rows(&mut c, TRIGGER_SQL).await?,
+            sequences: rows(&mut c, SEQ_SQL).await?,
+            user_types: rows(&mut c, UTYPE_SQL).await?,
         })
     }
 
@@ -1008,6 +1098,8 @@ mod odbc {
             indexes: rows(&c, INDEX_SQL)?,
             checks: rows(&c, CHECK_SQL)?,
             triggers: rows(&c, TRIGGER_SQL)?,
+            sequences: rows(&c, SEQ_SQL)?,
+            user_types: rows(&c, UTYPE_SQL)?,
         })
     }
 

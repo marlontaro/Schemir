@@ -527,6 +527,9 @@ const I18N = {
     "type.foreign_key": "Clave foránea",
     "type.check": "Restricción",
     "type.trigger": "Disparador",
+    "type.unique": "Restricción UNIQUE",
+    "type.sequence": "Secuencia",
+    "type.user_type": "Tipo",
     "err.noBackend": "Sin backend: abre la app con cargo run o npm run tauri dev (en un navegador normal no hay conexión a las bases).",
     "err.needDatabase": "Elige la base de datos: sin ella la conexión entra en la que el servidor tenga por defecto, que casi nunca es la que quieres comparar.",
     "status.pickDb": "Conectado al servidor · {n} bases disponibles: elige una en «Base de datos».",
@@ -1054,6 +1057,9 @@ const I18N = {
     "type.foreign_key": "Foreign key",
     "type.check": "Constraint",
     "type.trigger": "Trigger",
+    "type.unique": "UNIQUE constraint",
+    "type.sequence": "Sequence",
+    "type.user_type": "Type",
     "err.noBackend": "No backend: open the app with cargo run or npm run tauri dev (a plain browser has no database connection).",
     "err.needDatabase": "Pick the database: without it the connection lands in whatever the server defaults to, which is almost never the one you meant to compare.",
     "status.pickDb": "Connected to the server · {n} databases available: pick one under “Database”.",
@@ -1166,6 +1172,9 @@ const ICON = {
   foreign_key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>',
   trigger: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
+  unique: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h9"/><circle cx="18" cy="18" r="3"/></svg>',
+  sequence: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h3M5 12h3M5 17h3M12 7h7M12 12h7M12 17h7"/></svg>',
+  user_type: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>',
 };
 
 // El backend manda el tipo en español; lo mapeamos a una clave estable.
@@ -1179,6 +1188,12 @@ const TYPE_KEY = {
   "Clave foránea": "foreign_key",
   "Restricción": "check",
   "Disparador": "trigger",
+  // «Restricción» a secas es la de CHECK, que ya estaba. Una UNIQUE lleva su
+  // palabra para que no compartan icono: en la lista se sueltan distinto y
+  // llamarlas igual haría pensar que no.
+  "Restricción UNIQUE": "unique",
+  "Secuencia": "sequence",
+  "Tipo": "user_type",
 };
 const typeKey = (ot) => TYPE_KEY[ot] || "table";
 const objIcon = (ot) => ICON[typeKey(ot)] || ICON.table;

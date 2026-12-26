@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger, Computed};
+    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::{Client, Config};
@@ -204,6 +204,102 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
 }
 
+/// Las secuencias.
+///
+/// De `pg_sequences` y no de `pg_class`: la vista trae ya el inicio, el salto y
+/// los limites, que en `pg_class` estan repartidos. Existe desde la 10, y antes
+/// habia que leer la secuencia como si fuera una tabla; en una base mas vieja
+/// esto devuelve la lista vacia en vez de romper la lectura entera, que seria
+/// peor: una base del 2016 dejaria de poder compararse por algo que no usa.
+///
+/// `last_value` NO se lee. Es por donde va, no lo que la secuencia ES, y
+/// compararlo diria que dos bases identicas son distintas en cuanto alguien
+/// inserte una fila en una de ellas.
+const SEQ_SQL: &str = "\
+SELECT schemaname AS schema_name, sequencename AS seq_name, data_type::text AS data_type,
+       start_value::text AS start_value, increment_by::text AS increment_by,
+       min_value::text AS min_value, max_value::text AS max_value,
+       cycle AS cycle, cache_size::text AS cache_size
+FROM pg_sequences
+WHERE schemaname NOT IN ('pg_catalog','information_schema')
+ORDER BY schemaname, sequencename";
+
+async fn read_sequences(client: &Client) -> DbResult<Vec<Sequence>> {
+    let rows = match client.query(SEQ_SQL, &[]).await {
+        Ok(r) => r,
+        // Antes de la 10 no existe `pg_sequences`.
+        Err(_) => return Ok(Vec::new()),
+    };
+    Ok(rows
+        .iter()
+        .map(|r| Sequence {
+            schema: r.get("schema_name"),
+            name: r.get("seq_name"),
+            data_type: r.get("data_type"),
+            start: r.get("start_value"),
+            increment: r.get("increment_by"),
+            min_value: r.get("min_value"),
+            max_value: r.get("max_value"),
+            cycle: r.get("cycle"),
+            cache: r.get("cache_size"),
+        })
+        .collect())
+}
+
+/// Los tipos que creo alguien: dominios y enumeraciones.
+///
+/// Los compuestos tambien salen, pero marcados y sin cuerpo: su DDL no cabe en
+/// estos campos. Se leen igualmente para poder DECIR que existen, que es mas
+/// honesto que callarlos y dejar que el script falle al crear una columna de un
+/// tipo que el destino no tiene.
+///
+/// Los de las tablas quedan fuera: PostgreSQL le crea a cada tabla un tipo
+/// compuesto con su mismo nombre, y listarlos pondria una entrada «Tipo» por
+/// cada tabla del esquema. De ahi el `relkind` del filtro.
+const UTYPE_SQL: &str = "\
+SELECT n.nspname AS schema_name, t.typname AS type_name, t.typtype::text AS kind,
+       CASE WHEN t.typtype = 'd' THEN format_type(t.typbasetype, t.typtypmod) ELSE '' END AS base_type,
+       CASE WHEN t.typtype = 'd' THEN NOT t.typnotnull ELSE NULL END AS is_nullable,
+       (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+         WHERE c.contypid = t.oid AND c.contype = 'c' LIMIT 1) AS check_def,
+       t.typdefault AS default_value,
+       (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+          FROM pg_enum e WHERE e.enumtypid = t.oid) AS enum_values
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+LEFT JOIN pg_class c ON c.oid = t.typrelid
+WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+  AND t.typtype IN ('d','e','c')
+  AND (c.oid IS NULL OR c.relkind = 'c')
+  -- El tipo que PostgreSQL crea para cada array (`_pedido`) no es de nadie.
+  AND t.typcategory <> 'A'
+ORDER BY n.nspname, t.typname";
+
+async fn read_user_types(client: &Client) -> DbResult<Vec<UserType>> {
+    let rows = client.query(UTYPE_SQL, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let k: String = r.get("kind");
+            let valores: Option<Vec<String>> = r.get("enum_values");
+            UserType {
+                schema: r.get("schema_name"),
+                name: r.get("type_name"),
+                kind: match k.as_str() {
+                    "d" => UserTypeKind::Domain,
+                    "e" => UserTypeKind::Enum,
+                    _ => UserTypeKind::Composite,
+                },
+                base_type: r.get("base_type"),
+                is_nullable: r.get("is_nullable"),
+                check: r.get("check_def"),
+                default_value: r.get("default_value"),
+                values: valores.unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
     let tables = read_tables(&client).await?;
@@ -212,6 +308,8 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let indexes = read_indexes(&client).await?;
     let checks = read_checks(&client).await?;
     let triggers = read_triggers(&client).await?;
+    let sequences = read_sequences(&client).await?;
+    let user_types = read_user_types(&client).await?;
     Ok(Schema {
         engine_label: format!("PostgreSQL · {}", cfg.database),
         tables,
@@ -222,6 +320,8 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         indexes,
         checks,
         triggers,
+        sequences,
+        user_types,
     })
 }
 

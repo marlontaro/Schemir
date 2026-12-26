@@ -227,6 +227,12 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         indexes,
         checks,
         triggers,
+        // MySQL no tiene secuencias ni tipos del usuario. Vacío y no otra cosa:
+        // fingir una secuencia con una tabla de un contador daría algo que se
+        // parece y no se comporta igual bajo concurrencia, que es justo para lo
+        // que sirve una secuencia.
+        sequences: Vec::new(),
+        user_types: Vec::new(),
     })
 }
 
