@@ -280,6 +280,12 @@ const I18N = {
     "dz.domains": "Dominios",
     "dz.domainNew": "Dominio nuevo",
     "dz.domainTitle": "Dominio",
+    "dz.domainCheck": "regla (CHECK)",
+    "dz.domainCheckHint": "La columna se llama VALUE aqu\u00ed dentro; al generar se cambia por su nombre.",
+    "dz.domainNote": "definici\u00f3n",
+    "dz.domainNotePh": "Para qu\u00e9 sirve este dominio",
+    "dz.vDomNoValue": "El dominio \u00ab{d}\u00bb tiene una regla que no nombra VALUE: se escribir\u00e1 igual en cada columna que lo use.",
+    "inf.rule": "Regla",
     "dz.domainName": "Nombre del dominio",
     "dz.domainAdd": "Dominio nuevo",
     "dz.domainUsed": "{n} columnas lo usan",
@@ -791,6 +797,12 @@ const I18N = {
     "dz.domains": "Domains",
     "dz.domainNew": "New domain",
     "dz.domainTitle": "Domain",
+    "dz.domainCheck": "rule (CHECK)",
+    "dz.domainCheckHint": "In here the column is called VALUE; on generating it becomes its name.",
+    "dz.domainNote": "definition",
+    "dz.domainNotePh": "What this domain is for",
+    "dz.vDomNoValue": "Domain \u00ab{d}\u00bb has a rule that does not mention VALUE: it will be written the same on every column that uses it.",
+    "inf.rule": "Rule",
     "dz.domainName": "Domain name",
     "dz.domainAdd": "New domain",
     "dz.domainUsed": "{n} columns use it",
@@ -2599,7 +2611,14 @@ function loadDesign() {
 function migrateDesign(d) {
   if (!Array.isArray(d.schemas)) d.schemas = [];
   if (!Array.isArray(d.domains)) d.domains = [];
-  for (const dm of d.domains) if (typeof dm.def !== "string") dm.def = "";
+  for (const dm of d.domains) {
+    if (typeof dm.def !== "string") dm.def = "";
+    // La definicion y la regla son del DOMINIO, no de cada columna que lo use:
+    // «Importe» es decimal(18,2), empieza en 0 y no puede ser negativo, y eso
+    // se escribe una vez. Columnas de modelos viejos no las traen.
+    if (typeof dm.note !== "string") dm.note = "";
+    if (typeof dm.check !== "string") dm.check = "";
+  }
   // Las reglas de nomenclatura son del modelo: viajan con el en el XML, porque
   // el glosario de una casa no se vuelve a escribir en cada equipo.
   if (d.naming && typeof d.naming === "object" && !Array.isArray(d.naming.words)) d.naming.words = [];
@@ -4281,10 +4300,89 @@ function dzDomainUses(nombre) {
 }
 
 /** El dominio como se lee de un vistazo: `Codigo · varchar(500)`. */
+/** La regla de un dominio escrita para UNA columna.
+ *
+ *  Dentro del dominio la columna se llama `VALUE`, que es la palabra que usa
+ *  PostgreSQL en su `CREATE DOMAIN ... CHECK (VALUE > 0)`. No es un invento de
+ *  aqui: es la convencion del unico motor de los cuatro que tiene dominios de
+ *  verdad, y asi la regla se puede copiar tal cual en los dos sentidos.
+ *
+ *  Se sustituye como PALABRA ENTERA y saltando lo que va entre comillas, para
+ *  que un `CHECK (VALUE IN ('VALUE','OTRO'))` cambie el primero y deje el
+ *  literal en paz. */
+function dzDomCheckFor(expr, columna) {
+  const txt = String(expr || "");
+  let out = "";
+  let i = 0;
+  while (i < txt.length) {
+    const c = txt[i];
+    if (c === "'" || c === '"') {
+      // Un literal o un identificador entrecomillado: se copia entero.
+      const cierre = c;
+      let j = i + 1;
+      while (j < txt.length) {
+        if (txt[j] === cierre) {
+          if (txt[j + 1] === cierre) { j += 2; continue; } // comilla duplicada
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += txt.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i;
+      while (j < txt.length && /[A-Za-z0-9_]/.test(txt[j])) j++;
+      const pal = txt.slice(i, j);
+      out += pal.toUpperCase() === "VALUE" ? columna : pal;
+      i = j;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/** Las comprobaciones que las COLUMNAS heredan de su dominio, ya escritas con
+ *  el nombre de cada columna.
+ *
+ *  No se copian dentro de `tbl.checks` a proposito. El tipo y el valor por
+ *  defecto si se copian —son propiedades de la columna y el motor los quiere
+ *  ahi—, pero una comprobacion es un objeto aparte con su nombre: copiada,
+ *  quedarian N copias editables de una regla que existe para estar escrita UNA
+ *  vez, y cambiar el dominio dejaria las viejas sueltas por el modelo. Se
+ *  derivan cada vez que se necesitan, que es lo que mantiene el dominio como
+ *  el unico sitio donde esta la regla.
+ *
+ *  El nombre lleva la columna y no un numero para que no choque con las
+ *  comprobaciones que se escriben a mano, que van numeradas. */
+function dzDomChecks(tbl, quoteName) {
+  const out = [];
+  for (const c of tbl.columns || []) {
+    if (!c.domain) continue;
+    const d = dzDomain(c.domain);
+    const expr = String(d?.check || "").trim();
+    if (!expr) continue;
+    out.push({
+      name: `ck_${tbl.name}_${c.name}`,
+      expr: dzDomCheckFor(expr, quoteName ? quoteName(c.name) : c.name),
+      domain: c.domain,
+      column: c.name,
+    });
+  }
+  return out;
+}
+
 function dzDomainLabel(d) {
   const tipo = fullType(d)
     + (d.auto && dz ? " " + dzAutoLabel(d.auto) : "")
-    + (!d.auto && String(d.def || "").trim() ? " DEFAULT " + String(d.def).trim() : "");
+    + (!d.auto && String(d.def || "").trim() ? " DEFAULT " + String(d.def).trim() : "")
+    // Que lleva regla se dice, pero no CUAL: el rotulo del arbol es una linea
+    // y una condicion larga lo partiria.
+    + (String(d.check || "").trim() ? " \u00b7 CHECK" : "");
   return tipo ? `${d.name} \u00b7 ${tipo}` : d.name;
 }
 
@@ -5742,7 +5840,7 @@ function openDomainEditor(dom) {
   const nuevo = !dom;
   // Se trabaja sobre una copia: si se cancela, el modelo no se ha enterado.
   const d = nuevo
-    ? { name: "", type: dz ? (dzFind("varchar") || dz.types[0] || {}).name || "" : "", a: "", b: "", auto: "", def: "" }
+    ? { name: "", type: dz ? (dzFind("varchar") || dz.types[0] || {}).name || "" : "", a: "", b: "", auto: "", def: "", note: "", check: "" }
     : { ...dom };
 
   const back = document.createElement("div");
@@ -5794,7 +5892,35 @@ function openDomainEditor(dom) {
     spDef.textContent = t("dz.thDefault");
     lblDef.append(spDef, buildDefaultCell(d));
 
-    body.append(lbl, lblTipo, lblDef, aviso);
+    // La regla del dominio. Dentro se llama `VALUE`, igual que en el
+    // `CREATE DOMAIN` de PostgreSQL, y al generar se cambia por el nombre de
+    // cada columna que use el dominio.
+    const lblCk = document.createElement("label");
+    const spCk = document.createElement("span");
+    spCk.textContent = t("dz.domainCheck");
+    const inCk = document.createElement("input");
+    inCk.type = "text";
+    inCk.value = d.check || "";
+    inCk.placeholder = "VALUE >= 0";
+    inCk.addEventListener("input", () => { d.check = inCk.value; });
+    const pistaCk = document.createElement("small");
+    pistaCk.className = "dz-dom-hint";
+    pistaCk.textContent = t("dz.domainCheckHint");
+    lblCk.append(spCk, inCk, pistaCk);
+
+    // Para que sirve el dominio, en palabras. Viaja al comentario de la base
+    // igual que la de una columna.
+    const lblNota = document.createElement("label");
+    const spNota = document.createElement("span");
+    spNota.textContent = t("dz.domainNote");
+    const inNota = document.createElement("input");
+    inNota.type = "text";
+    inNota.value = d.note || "";
+    inNota.placeholder = t("dz.domainNotePh");
+    inNota.addEventListener("input", () => { d.note = inNota.value; });
+    lblNota.append(spNota, inNota);
+
+    body.append(lbl, lblTipo, lblDef, lblCk, lblNota, aviso);
     if (foco && inNombre) { inNombre.focus(); inNombre.setSelectionRange(pos, pos); }
   };
   pintar();
@@ -5835,7 +5961,13 @@ function openDomainEditor(dom) {
     const choca = (design.domains || []).some((x) => x !== dom && x.name === nombre);
     if (choca) { aviso.textContent = t("dz.domainDup"); aviso.hidden = false; return; }
     const viejo = dom ? dom.name : "";
-    const guardado = { name: nombre, type: d.type, a: d.a, b: d.b, auto: d.auto };
+    // `def` entra aqui, que antes NO entraba: el editor lo mostraba, dejaba
+    // escribirlo y al aceptar lo tiraba, asi que un dominio con valor por
+    // defecto lo perdia en cuanto alguien lo abria.
+    const guardado = {
+      name: nombre, type: d.type, a: d.a, b: d.b, auto: d.auto,
+      def: d.def || "", note: d.note || "", check: (d.check || "").trim(),
+    };
     if (nuevo) design.domains.push(guardado);
     else Object.assign(dom, guardado);
     // Renombrarlo arrastra a sus columnas: si no, se quedarían apuntando a un
@@ -6823,6 +6955,15 @@ function validateDesign() {
   // Un dominio que nadie usa no da error en ninguna columna, pero al cambiar de
   // motor se queda con el tipo del anterior y espera ahi a que alguien lo use.
   for (const d of design.domains || []) {
+    // Una regla que no nombra `VALUE` no se aplica a la columna: se escribiria
+    // tal cual en cada tabla que use el dominio, y o no compila o compila
+    // comprobando otra cosa. Es AVISO y no error porque podria ser a proposito
+    // —una condicion que no mira el valor, como `1 = 1`—, y porque el motor la
+    // va a aceptar: el que se equivoca aqui es el modelo, no el SQL.
+    const ck = String(d.check || "").trim();
+    if (ck && !/(^|[^A-Za-z0-9_])VALUE([^A-Za-z0-9_]|$)/i.test(ck)) {
+      di("aviso", "domain", d.name, () => openDomainEditor(d), "dz.vDomNoValue", { d: d.name });
+    }
     if (!dz || !String(d.type || "").trim() || dzFind(d.type)) continue;
     di("aviso", "domain", d.name, () => openDomainEditor(d), "dz.vDomType", { d: d.name, x: d.type, m: motor });
   }
@@ -7158,6 +7299,13 @@ function designToSql(dialect) {
       const expr = String(k.expr || "").trim();
       if (expr) lines.push(`    CONSTRAINT ${q(dzChkName(tbl, k, i))} CHECK (${expr})`);
     });
+    // Y las que vienen del dominio de cada columna. Ninguno de los cuatro
+    // motores sabe que el dominio existe —solo PostgreSQL tiene CREATE DOMAIN,
+    // y aun ahi el disenador no lo crea—, asi que la regla se escribe donde SI
+    // la entienden los cuatro: en la tabla.
+    for (const k of dzDomChecks(tbl, q)) {
+      if (k.expr.trim()) lines.push(`    CONSTRAINT ${q(k.name)} CHECK (${k.expr})`);
+    }
     // SQLite no sabe agregar una foránea con ALTER TABLE: va dentro.
     if (dialect === "sqlite") {
       for (const r of design.relations.filter((x) => x.fromTable === tbl.id)) {
@@ -7391,6 +7539,11 @@ function designToPrisma() {
     for (const k of tblChecks(tbl)) {
       const expr = String(k.expr || "").trim();
       if (expr) out += `  // CHECK (${expr})\n`;
+    }
+    // Y las heredadas del dominio: no desaparecer en silencio vale igual para
+    // estas, y mas, porque aqui ni siquiera se ven escritas en la tabla.
+    for (const k of dzDomChecks(tbl)) {
+      if (k.expr.trim()) out += `  // CHECK (${k.expr})  // ${k.domain}\n`;
     }
     for (const ix of tblIndexes(tbl)) {
       if (!ix.cols.length) continue;
@@ -7626,7 +7779,7 @@ function dzInforme() {
     tablas: t("inf.tables"), cols: t("inf.columns"), relsN: t("inf.relations"),
     ixN: t("inf.indexN"), diagrama: t("inf.diagram"), hTablas: t("inf.hTables"),
     hFuera: t("inf.hOutside"), fueraNota: t("inf.outsideNote"), hDom: t("inf.hDomains"),
-    nombre: t("inf.name"), pie: t("inf.footer"),
+    nombre: t("inf.name"), pie: t("inf.footer"), regla: t("inf.rule"),
   };
   const fuera = dzOutRels();
   const logico = dzLogical();
@@ -7640,6 +7793,15 @@ function dzInforme() {
   const otroNombre = (principal, alterno) => {
     const a = String(alterno || "").trim();
     return a && a !== principal ? `<span class="alt">${esc(a)}</span>` : "";
+  };
+
+  // La regla que la columna hereda de su dominio, debajo del tipo. En el
+  // modelo no esta escrita en la columna —vive en el dominio, una sola vez—,
+  // pero en un informe hay que poder leerla sin saltar a la tabla de dominios.
+  const reglaDe = (col) => {
+    const d = col.domain ? dzDomain(col.domain) : null;
+    const expr = String(d?.check || "").trim();
+    return expr ? `<div class="regla"><code>${esc(dzDomCheckFor(expr, col.name))}</code></div>` : "";
   };
 
   const filasCol = (tbl) =>
@@ -7657,7 +7819,7 @@ function dzInforme() {
         const fk = esFk ? '<span class="tag fk">FK</span>' : "";
         return `<tr>
 <td class="n">${esc(mostrado)}${otroNombre(mostrado, logico ? col.name : col.logical)}</td>
-<td class="t"><code>${infCell(col.domain || fullType(col))}</code>${col.domain ? `<span class="tag dom">${esc(L.dom)}</span>` : ""}</td>
+<td class="t"><code>${infCell(col.domain || fullType(col))}</code>${col.domain ? `<span class="tag dom">${esc(L.dom)}</span>` : ""}${reglaDe(col)}</td>
 <td class="c">${col.nullable ? infCell("") : "NOT NULL"}</td>
 <td class="c"><code>${infCell(col.def)}</code></td>
 <td class="c">${pk}${fk}${col.auto ? `<span class="tag">${esc(L.auto)}</span>` : ""}</td>
@@ -7718,10 +7880,17 @@ ${suyas ? `<h4>${esc(L.rel)}</h4><ul class="lista">${suyas}</ul>` : ""}
 </section>`;
   };
 
+  // Cuatro columnas y no tres. La primera version ponia `d.def` bajo el
+  // titulo «Definicion», y `def` es el VALOR POR DEFECTO: el informe ensenaba
+  // un `0` donde decia que iba la explicacion.
   const dominios = (design.domains || [])
     .map(
       (d) =>
-        `<tr><td class="n">${esc(d.name)}</td><td class="t"><code>${infCell(fullType(d))}</code></td><td class="d">${infCell(d.def)}</td></tr>`
+        `<tr><td class="n">${esc(d.name)}</td>` +
+        `<td class="t"><code>${infCell(fullType(d))}</code></td>` +
+        `<td class="c"><code>${infCell(d.def)}</code></td>` +
+        `<td class="t"><code>${infCell(d.check)}</code></td>` +
+        `<td class="d">${infCell(d.note)}</td></tr>`
     )
     .join("");
 
@@ -7790,6 +7959,7 @@ code { font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace; background:
 .tag.pk { background:#fdf0d8; color:#8a5a08; }
 .tag.fk { background:#e4f0fb; color:#1a5490; }
 .tag.dom { background:#ece9fb; color:#4b3f9e; margin-left:5px; }
+.regla { margin-top:3px; font-size:11px; color:var(--suave); }
 .lista { margin:0; padding-left:18px; font-size:13px; }
 .lista li { margin:2px 0; }
 .pares { color:var(--suave); font-size:12px; }
@@ -7823,7 +7993,7 @@ ${salientes ? `<h2>${esc(L.hFuera)}</h2>
 <p class="meta">${esc(L.fueraNota)}</p>
 <ul class="lista">${salientes}</ul>` : ""}
 ${dominios ? `<h2>${esc(L.hDom)}</h2>
-<table><thead><tr><th>${esc(L.nombre)}</th><th>${esc(L.tipo)}</th><th>${esc(L.definicion)}</th></tr></thead><tbody>${dominios}</tbody></table>` : ""}
+<table><thead><tr><th>${esc(L.nombre)}</th><th>${esc(L.tipo)}</th><th>${esc(L.def)}</th><th>${esc(L.regla)}</th><th>${esc(L.definicion)}</th></tr></thead><tbody>${dominios}</tbody></table>` : ""}
 <footer>${esc(L.pie)}</footer>
 </div>
 </body>
@@ -8813,14 +8983,23 @@ function modeloAEsquema(cfg) {
       descending: dz?.index_desc ? ix.cols.map((_, i) => ixDesc(ix, i)) : [],
     }))
   );
-  const checks = dzVisible().flatMap((t) =>
-    (t.checks || []).map((ck) => ({
+  // Las escritas a mano Y las que vienen de un dominio. Si estas no fueran,
+  // compararse contra una base ya creada por este mismo script diria que a la
+  // base le SOBRAN comprobaciones, y el script de sincronizacion las borraria.
+  const checks = dzVisible().flatMap((t) => [
+    ...(t.checks || []).map((ck) => ({
       name: ck.name || "",
       system_named: !ck.name,
       table: califica(t),
       definition: ck.expr || "",
-    }))
-  );
+    })),
+    ...dzDomChecks(t).map((ck) => ({
+      name: ck.name,
+      system_named: false,
+      table: califica(t),
+      definition: ck.expr,
+    })),
+  ]);
   // Vistas, procedimientos, funciones y disparadores van VACIOS porque el
   // disenador no los modela. El comando los deja fuera de la comparacion por
   // eso mismo: si se compararan, los de la base saldrian todos como que sobran.
