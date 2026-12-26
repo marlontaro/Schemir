@@ -6,7 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use schemir_core::{CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use schemir_core::{
+    CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
+    Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
+};
 use tiberius::{AuthMethod, Client, Config};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -346,6 +349,155 @@ fn format_type(name: &str, max_length: i16, precision: u8, scale: u8) -> String 
     }
 }
 
+// ─────────────────────────── Datos de las filas ─────────────────────────────
+
+/// Un identificador entre corchetes, que es como los escribe SQL Server. El
+/// corchete de cierre se escapa duplicandolo.
+fn quote_ident(ident: &str) -> String {
+    format!("[{}]", ident.replace(']', "]]"))
+}
+
+/// Un texto como literal SQL. La comilla se escapa duplicandola.
+///
+/// Va pegado al texto de la consulta y no como parametro porque los dos
+/// transportes no los escriben igual —tiberius usa `@P1` y ODBC usa `?`—, y
+/// tener dos variantes del mismo SQL romperia justo lo que se buscaba: que el
+/// codigo de aqui en adelante sea uno solo.
+fn quote_literal(v: &str) -> String {
+    format!("\'{}\'", v.replace('\'', "\'\'"))
+}
+
+/// Las columnas de UNA tabla, con su tipo y si forman la clave primaria.
+const DATA_COLS_SQL: &str = "\
+SELECT c.name AS column_name, ty.name AS data_type, c.column_id,
+       CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END AS is_pk,
+       ISNULL(ic.key_ordinal, 0) AS pk_order
+FROM sys.columns c
+JOIN sys.tables t ON t.object_id = c.object_id
+JOIN sys.schemas s ON s.schema_id = t.schema_id
+JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+LEFT JOIN sys.indexes pk ON pk.object_id = t.object_id AND pk.is_primary_key = 1
+LEFT JOIN sys.index_columns ic ON ic.object_id = t.object_id
+     AND ic.index_id = pk.index_id AND ic.column_id = c.column_id
+WHERE s.name = {ESQUEMA} AND t.name = {TABLA}
+ORDER BY c.column_id";
+
+/// Cómo entrecomillar cada tipo al escribir el INSERT.
+fn sqlserver_kind(ty: &str) -> ColumnKind {
+    match ty.to_lowercase().as_str() {
+        "bit" => ColumnKind::Bool,
+        "tinyint" | "smallint" | "int" | "bigint" | "decimal" | "numeric" | "float" | "real"
+        | "money" | "smallmoney" => ColumnKind::Numeric,
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => ColumnKind::Blob,
+        _ => ColumnKind::Text,
+    }
+}
+
+/// Cómo pedirle a SQL Server esa columna YA convertida a texto.
+///
+/// La conversión la hace el motor y no nosotros, y es a propósito. Por TCP,
+/// tiberius solo sabe decodificar los pocos tipos que aparecen en las consultas
+/// del catálogo —enteros, bit y cadenas—; cualquier `decimal`, fecha o `GUID`
+/// llegaría como NULL, y el comparador vería diferencias donde no las hay. Por
+/// ODBC, en cambio, TODO llega ya como texto. Pidiendo el texto al motor los
+/// dos transportes devuelven exactamente lo mismo, y de paso el formato lo
+/// elegimos aquí en vez de heredarlo del driver.
+///
+/// Los estilos no son decorativos: 126 y 127 son ISO 8601, que ordena y compara
+/// bien y no depende del idioma del servidor; el 1 escribe los binarios como
+/// `0xABCD`, que es como se vuelven a escribir en el script; y el 2 da el float
+/// en notación científica con dígitos fijos, para que dos servidores no
+/// discrepen por el último decimal.
+fn data_cast(col: &str, ty: &str) -> String {
+    let q = quote_ident(col);
+    let estilo = match ty.to_lowercase().as_str() {
+        "datetimeoffset" => Some(127),
+        "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(1),
+        "float" | "real" => Some(2),
+        _ => None,
+    };
+    match estilo {
+        Some(e) => format!("CONVERT(nvarchar(max), {q}, {e}) AS {q}"),
+        None => format!("CONVERT(nvarchar(max), {q}) AS {q}"),
+    }
+}
+
+/// El SELECT que trae la tabla entera como texto.
+fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
+    let lista = cols
+        .iter()
+        .map(|(n, t)| data_cast(n, t))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {lista} FROM {}.{}",
+        quote_ident(schema),
+        quote_ident(table)
+    )
+}
+
+/// Lee las filas de una tabla para compararlas.
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+
+    let meta = consulta(
+        cfg,
+        &DATA_COLS_SQL
+            .replace("{ESQUEMA}", &quote_literal(&esquema))
+            .replace("{TABLA}", &quote_literal(&tabla)),
+    )
+    .await?;
+    if meta.is_empty() {
+        return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
+    }
+    let mut columns = Vec::with_capacity(meta.len());
+    let mut tipos: Vec<(String, String)> = Vec::with_capacity(meta.len());
+    let mut pk_order: Vec<(i64, String)> = Vec::new();
+    for r in &meta {
+        let nombre = r.text("column_name").to_string();
+        let ty = r.text("data_type").to_string();
+        columns.push(DataColumn { name: nombre.clone(), kind: sqlserver_kind(&ty) });
+        if r.int("is_pk", 0) != 0 {
+            pk_order.push((r.int("pk_order", 0), nombre.clone()));
+        }
+        tipos.push((nombre, ty));
+    }
+    pk_order.sort();
+    let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+
+    // Demasiado grande: no se compara, que sería parcial y peligroso.
+    let cuenta = consulta(
+        cfg,
+        &format!(
+            "SELECT COUNT_BIG(*) AS n FROM {}.{}",
+            quote_ident(&esquema),
+            quote_ident(&tabla)
+        ),
+    )
+    .await?;
+    let n = cuenta.first().map(|r| r.int("n", 0)).unwrap_or(0);
+    if n > DATA_ROW_CAP {
+        return Ok(DataTable::too_big(qualified, columns, pk));
+    }
+
+    let filas = consulta(cfg, &data_select(&esquema, &tabla, &tipos)).await?;
+    let rows: Vec<Vec<Option<String>>> = filas
+        .iter()
+        .map(|r| {
+            tipos
+                .iter()
+                .map(|(nombre, _)| r.opt_text(nombre).map(str::to_string))
+                .collect()
+        })
+        .collect();
+
+    Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
+}
+
 /// Dependencias de cada módulo: de qué tablas lee y a qué otros módulos invoca.
 ///
 /// `referenced_id` se resuelve con `OBJECT_NAME` en vez de usar
@@ -632,6 +784,22 @@ async fn fetch(cfg: &ConnectionConfig) -> DbResult<RawSchema> {
     tds::fetch(cfg).await
 }
 
+/// Lanza UNA consulta por el transporte que corresponda.
+///
+/// `fetch` lee el esquema entero de un tirón porque son ocho consultas fijas;
+/// esto es para las sueltas, que llevan el SQL armado al vuelo.
+async fn consulta(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
+    #[cfg(windows)]
+    if odbc::available() {
+        let cfg = cfg.clone();
+        let sql = sql.to_string();
+        return tokio::task::spawn_blocking(move || odbc::una(&cfg, &sql))
+            .await
+            .map_err(|e| -> super::DbError { format!("fallo en el hilo de ODBC: {e}").into() })?;
+    }
+    tds::una(cfg, sql).await
+}
+
 /// Nombre del transporte que se usaría, para decírselo a quien conecta.
 fn transport_label() -> &'static str {
     #[cfg(windows)]
@@ -657,6 +825,11 @@ mod tds {
             checks: rows(&mut c, CHECK_SQL).await?,
             triggers: rows(&mut c, TRIGGER_SQL).await?,
         })
+    }
+
+    pub(super) async fn una(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
+        let mut c = connect(cfg).await?;
+        rows(&mut c, sql).await
     }
 
     async fn rows(client: &mut SqlClient, sql: &str) -> DbResult<Vec<Row>> {
@@ -785,6 +958,11 @@ mod odbc {
         Ok(environment()?.connect_with_connection_string(&cs, ConnectionOptions::default())?)
     }
 
+    pub(super) fn una(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
+        let c = conectar(cfg)?;
+        rows(&c, sql)
+    }
+
     pub(super) fn fetch(cfg: &ConnectionConfig) -> DbResult<RawSchema> {
         let c = conectar(cfg)?;
         Ok(RawSchema {
@@ -884,6 +1062,69 @@ mod odbc {
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// Comparar filas de SQL Server se apoya entero en que el SELECT pida los
+    /// valores YA en texto. Contra un servidor de verdad no se puede probar
+    /// aqui, pero el SQL que se arma si, y es donde esta la decision.
+    #[test]
+    fn el_select_de_datos_pide_el_texto_al_motor() {
+        let cols = vec![
+            ("id".to_string(), "int".to_string()),
+            ("nombre".to_string(), "nvarchar".to_string()),
+            ("alta".to_string(), "datetime2".to_string()),
+            ("saldo".to_string(), "decimal".to_string()),
+            ("foto".to_string(), "varbinary".to_string()),
+            ("ratio".to_string(), "float".to_string()),
+            ("huso".to_string(), "datetimeoffset".to_string()),
+        ];
+        let sql = data_select("dbo", "cliente", &cols);
+        // Todas las columnas salen convertidas y con su nombre de siempre.
+        assert!(sql.contains("CONVERT(nvarchar(max), [id]) AS [id]"), "{sql}");
+        assert!(sql.contains("CONVERT(nvarchar(max), [nombre]) AS [nombre]"), "{sql}");
+        assert!(sql.contains("CONVERT(nvarchar(max), [saldo]) AS [saldo]"), "{sql}");
+        // ISO 8601 para las fechas: ordena bien y no depende del idioma del
+        // servidor, que es lo que haria que dos servidores no se pusieran de
+        // acuerdo sobre la misma fila.
+        assert!(sql.contains("CONVERT(nvarchar(max), [alta], 126) AS [alta]"), "{sql}");
+        assert!(sql.contains("CONVERT(nvarchar(max), [huso], 127) AS [huso]"), "{sql}");
+        // El binario como `0x…`, que es como se vuelve a escribir en el script.
+        assert!(sql.contains("CONVERT(nvarchar(max), [foto], 1) AS [foto]"), "{sql}");
+        // Y el float con digitos fijos, para que no discrepen por el ultimo.
+        assert!(sql.contains("CONVERT(nvarchar(max), [ratio], 2) AS [ratio]"), "{sql}");
+        assert!(sql.ends_with("FROM [dbo].[cliente]"), "{sql}");
+    }
+
+    #[test]
+    fn el_tipo_dice_como_se_entrecomilla_al_escribir_el_insert() {
+        assert!(matches!(sqlserver_kind("int"), ColumnKind::Numeric));
+        assert!(matches!(sqlserver_kind("DECIMAL"), ColumnKind::Numeric));
+        assert!(matches!(sqlserver_kind("money"), ColumnKind::Numeric));
+        assert!(matches!(sqlserver_kind("bit"), ColumnKind::Bool));
+        assert!(matches!(sqlserver_kind("varbinary"), ColumnKind::Blob));
+        assert!(matches!(sqlserver_kind("rowversion"), ColumnKind::Blob));
+        assert!(matches!(sqlserver_kind("nvarchar"), ColumnKind::Text));
+        assert!(matches!(sqlserver_kind("uniqueidentifier"), ColumnKind::Text));
+        // Uno que no conocemos se trata como texto, que es lo que no rompe: va
+        // entrecomillado y el motor lo convierte.
+        assert!(matches!(sqlserver_kind("geography"), ColumnKind::Text));
+    }
+
+    #[test]
+    fn los_nombres_raros_no_rompen_la_consulta() {
+        assert_eq!(quote_ident("cliente"), "[cliente]");
+        assert_eq!(quote_ident("con]corchete"), "[con]]corchete]");
+        assert_eq!(quote_literal("dbo"), "'dbo'");
+        // Si esto no se escapara, el texto cerraria la cadena y lo de detras
+        // se leeria como mas consulta.
+        assert_eq!(quote_literal("O'Brien"), "'O''Brien'");
+        assert_eq!(quote_literal("'; DROP TABLE x --"), "'''; DROP TABLE x --'");
+        // Y entero, dentro de la consulta de columnas.
+        let sql = DATA_COLS_SQL
+            .replace("{ESQUEMA}", &quote_literal("dbo"))
+            .replace("{TABLA}", &quote_literal("o'hara"));
+        assert!(sql.contains("t.name = 'o''hara'"), "{sql}");
+        assert!(!sql.contains("{ESQUEMA}") && !sql.contains("{TABLA}"), "sin rellenar: {sql}");
+    }
+
     use super::*;
     use crate::db::EngineKind;
 

@@ -160,6 +160,30 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Comparar datos de filas en SQL Server**, que hasta ahora solo sabia SQLite. Es la
+  misma pestania de siempre; lo que faltaba era el lector de filas.
+    - **La conversion a texto la hace el motor, no nosotros**, y es la decision de la
+      entrada. Por TCP, tiberius solo sabe decodificar los pocos tipos que salen en las
+      consultas del catalogo —enteros, `bit` y cadenas—, asi que un `decimal`, una fecha o
+      un `GUID` habrian llegado como NULL y el comparador habria visto diferencias donde
+      no las hay. Por ODBC, en cambio, TODO llega ya como texto. Pidiendo
+      `CONVERT(nvarchar(max), …)` los dos transportes devuelven exactamente lo mismo y el
+      codigo de aqui en adelante es uno solo.
+    - Y de paso el formato lo elegimos nosotros. Los estilos no son decorativos: **126 y
+      127 son ISO 8601**, que ordena bien y no depende del idioma del servidor; el **1**
+      escribe los binarios como `0xABCD`, que es como se vuelven a escribir en el script; y
+      el **2** da el float con digitos fijos, para que dos servidores no discrepen por el
+      ultimo decimal.
+    - El esquema y la tabla van **pegados al texto de la consulta, escapados**, y no como
+      parametros: tiberius los escribe `@P1` y ODBC los escribe `?`, y tener dos variantes
+      del mismo SQL romperia justo lo que se buscaba. La comilla se duplica, que es como se
+      escapa en SQL Server, y hay una prueba con `'; DROP TABLE x --` para que siga siendo
+      verdad.
+    - El tope de filas es el mismo del nucleo: por encima, la tabla se marca y no se
+      compara, porque comparar media tabla es peor que no compararla.
+    - **PostgreSQL y MySQL siguen sin leer filas.** Leen esquemas; esto les falta. Se dice
+      en el mensaje en vez de prometerlo.
+
 - **Comparar el modelo contra una base de datos real.** Es el caso de uso central de SSDT
   y la razon de que Schemir tenga a la vez comparador y disenador: el modelo es lo que
   QUIERES y la base es lo que HAY, asi que el script sale en la direccion de dejar la base
@@ -773,6 +797,11 @@ _Última actualización: noviembre 2026._
   copia, con el detalle columna por columna. **PostgreSQL y MySQL / MariaDB siguen sin
   verificar**: el código compila y la parte que no necesita servidor está cubierta por tests,
   pero sus consultas a los catálogos no se han ejecutado nunca contra un servidor real.
+- **El lector de FILAS de SQL Server no se ha ejecutado nunca contra un servidor real.**
+  Lo que decide si funciona es el SELECT que arma —que pide cada valor ya convertido a
+  texto— y eso sí está cubierto por pruebas, igual que el escapado de nombres. Pero que el
+  servidor devuelva lo que se espera para cada tipo, y que las filas lleguen enteras por
+  los dos transportes, está sin ver. El de SQLite sí está comprobado contra una base real.
 - **El guardia de pérdida de datos** se comprobó contra una base real en SQLite y en SQL
   Server: el script aborta de verdad y no se aplica nada. En PostgreSQL y en MySQL / MariaDB
   está cubierto solo por tests del SQL generado, no por una ejecución real.

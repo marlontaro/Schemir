@@ -91,7 +91,11 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> Result<String, String> {
     }
 }
 
-/// Lee los datos de UNA tabla para comparar filas. v1: solo SQLite.
+/// Lee los datos de UNA tabla para comparar filas.
+///
+/// De momento SQLite y SQL Server. PostgreSQL y MySQL leen esquemas pero no
+/// filas: falta escribirles esto mismo, y como ninguno de los dos se ha
+/// ejecutado todavia contra un servidor real, se dice en vez de prometerlo.
 pub async fn read_table_data(cfg: &ConnectionConfig, table: &str) -> Result<DataTable, String> {
     match cfg.engine {
         EngineKind::Sqlite => {
@@ -101,7 +105,10 @@ pub async fn read_table_data(cfg: &ConnectionConfig, table: &str) -> Result<Data
                 .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
                 .map_err(|e| e.to_string())
         }
-        _ => Err("El comparador de datos admite SQLite por ahora.".to_string()),
+        EngineKind::SqlServer => sqlserver::read_table_data(cfg, table)
+            .await
+            .map_err(|e| e.to_string()),
+        _ => Err("El comparador de datos admite SQLite y SQL Server por ahora.".to_string()),
     }
 }
 
