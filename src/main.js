@@ -49,6 +49,12 @@ const I18N = {
     "dz.mLayout": "Organizar autom\u00e1ticamente",
     "dz.mLayoutHint": "Coloca las tablas en capas, los padres arriba",
     "dz.mDetail": "Nivel de detalle",
+    "dz.mZoom": "Zoom",
+    "dz.mZoomIn": "Acercar",
+    "dz.mZoomOut": "Alejar",
+    "dz.mZoom100": "Tama\u00f1o real",
+    "dz.mZoomFit": "Ajustar el modelo",
+    "dz.mZoomFitHint": "Lo m\u00e1s grande que quepa entero",
     "dz.mDetAll": "Todo",
     "dz.mDetAllHint": "Todas las columnas, con su tipo",
     "dz.mDetKeys": "Solo las claves",
@@ -460,6 +466,12 @@ const I18N = {
     "dz.mLayout": "Arrange automatically",
     "dz.mLayoutHint": "Puts the tables in layers, parents on top",
     "dz.mDetail": "Detail level",
+    "dz.mZoom": "Zoom",
+    "dz.mZoomIn": "Zoom in",
+    "dz.mZoomOut": "Zoom out",
+    "dz.mZoom100": "Actual size",
+    "dz.mZoomFit": "Fit the model",
+    "dz.mZoomFitHint": "As big as it can be and still fit",
     "dz.mDetAll": "Everything",
     "dz.mDetAllHint": "Every column, with its type",
     "dz.mDetKeys": "Keys only",
@@ -2473,6 +2485,139 @@ function saveDesign() {
   try { localStorage.setItem("schemir.design", JSON.stringify(design)); } catch {}
 }
 
+// ── El zoom del lienzo ──────────────────────────────────────────────────────
+// Las tarjetas y las lineas viven dentro de un envoltorio y lo que se escala es
+// EL ENVOLTORIO, no cada cosa. Es lo que hace que las lineas no haya que
+// recalcularlas: `cardBox` mide con `offsetLeft`/`offsetWidth`, que son medidas
+// de maquetacion y a las que una transformacion CSS no toca. El SVG se dibuja
+// en las mismas coordenadas de siempre y la escala se lo lleva todo junto.
+//
+// Son DOS capas y no una. La de dentro lleva la transformacion y mide en
+// coordenadas del modelo; la de fuera no lleva ninguna y mide ya en pixeles de
+// pantalla. Hace falta porque el navegador NO encoge la zona por la que se
+// desplaza el lienzo al escalar lo de dentro: con una sola capa, un modelo al
+// 60 % se veia entero y aun asi dejaba quinientos pixeles de desplazamiento
+// hacia un hueco vacio. La de fuera, que ya viene medida en lo que de verdad
+// ocupa, es la que el lienzo mira para saber cuanto hay que desplazar.
+//
+// Lo que si hay que dividir por la escala es el RATON: el navegador da las
+// pulsaciones en pixeles de pantalla, y con el lienzo al 50 % mover el raton
+// cien pixeles tiene que mover la tabla doscientos en el modelo.
+/// El hueco de sobra que el envoltorio deja pasada la ultima tabla, para poder
+// soltar una nueva mas alla. Lo usan a la vez quien dimensiona el envoltorio y
+// quien calcula el ajuste: si cada uno pusiera el suyo, «ajustar» dejaria
+// fuera justo ese margen y el modelo no acabaria de caber.
+const DZ_LIENZO_AIRE = 120;
+const DZ_ZOOM_MIN = 0.25;
+const DZ_ZOOM_MAX = 2;
+let dzZoom = 1;
+try {
+  const g = Number(localStorage.getItem("schemir.zoom"));
+  if (g >= DZ_ZOOM_MIN && g <= DZ_ZOOM_MAX) dzZoom = g;
+} catch {}
+
+/** El punto del raton en coordenadas del MODELO.
+ *
+ *  El rectangulo del envoltorio ya viene escalado Y desplazado, asi que restar
+ *  su esquina y dividir por la escala es todo lo que hace falta: no hay que
+ *  sumar el `scrollLeft` aparte, que era de donde salian la mitad de los
+ *  errores de un pixel. */
+function dzPunto(ev) {
+  const z = document.getElementById("dz-scale");
+  if (!z) return { x: ev.clientX, y: ev.clientY };
+  const r = z.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) / dzZoom, y: (ev.clientY - r.top) / dzZoom };
+}
+
+function dzZoomAcota(k) {
+  return Math.max(DZ_ZOOM_MIN, Math.min(DZ_ZOOM_MAX, k));
+}
+
+/** El tamano del contenido SIN escalar, que es en el que piensa el modelo. */
+function dzLienzoTam() {
+  const z = document.getElementById("dz-scale");
+  let w = 0;
+  let h = 0;
+  if (z) {
+    for (const c of z.querySelectorAll(".dz-table")) {
+      w = Math.max(w, c.offsetLeft + c.offsetWidth);
+      h = Math.max(h, c.offsetTop + c.offsetHeight);
+    }
+  }
+  return { w, h };
+}
+
+/** Pone la escala y el tamano del envoltorio.
+ *
+ *  El envoltorio necesita alto y ancho PROPIOS porque sus hijos van en posicion
+ *  absoluta: sin medidas se quedaria en cero y el lienzo no tendria por donde
+ *  desplazarse. El margen de sobra es para poder soltar una tabla mas alla de
+ *  la ultima que hay. */
+function dzAplicaZoom() {
+  const fuera = document.getElementById("dz-zoom");
+  const dentro = document.getElementById("dz-scale");
+  if (!fuera || !dentro) return;
+  const { w, h } = dzLienzoTam();
+  const ancho = w + DZ_LIENZO_AIRE;
+  const alto = h + DZ_LIENZO_AIRE;
+  // Dentro, coordenadas del modelo.
+  dentro.style.width = ancho + "px";
+  dentro.style.height = alto + "px";
+  // Sin transformacion cuando esta al 100 %: una capa escalada se rasteriza
+  // aparte, y no hay por que pagarlo para no escalar nada.
+  dentro.style.transform = dzZoom === 1 ? "" : `scale(${dzZoom})`;
+  // Fuera, lo que ocupa en pantalla: de aqui saca el lienzo cuanto desplazar.
+  fuera.style.width = Math.ceil(ancho * dzZoom) + "px";
+  fuera.style.height = Math.ceil(alto * dzZoom) + "px";
+}
+
+function dzSetZoom(k) {
+  dzZoom = dzZoomAcota(Math.round(k * 100) / 100);
+  try { localStorage.setItem("schemir.zoom", String(dzZoom)); } catch {}
+  dzAplicaZoom();
+  renderStatus();
+}
+
+/** Mete el modelo entero en la ventana. Nunca AGRANDA: un modelo de dos tablas
+ *  puesto al 300 % para «ajustarlo» no se lee mejor, se lee peor. */
+function dzZoomAjustar() {
+  const canvas = document.getElementById("design-canvas");
+  const { w, h } = dzLienzoTam();
+  if (!canvas || !w || !h) return;
+  // Contra el tamano del ENVOLTORIO, aire incluido, que es lo que de verdad
+  // ocupa: ajustar contra el contenido pelado deja fuera justo ese margen.
+  const ancho = w + DZ_LIENZO_AIRE;
+  const alto = h + DZ_LIENZO_AIRE;
+  // Hacia ABAJO y no al redondeo mas cercano: redondear hacia arriba por medio
+  // punto porcentual basta para que el modelo deje de caber, que es lo unico
+  // que este boton promete.
+  const k = Math.min(canvas.clientWidth / ancho, canvas.clientHeight / alto, 1);
+  dzSetZoom(Math.floor(k * 100) / 100);
+  // Y arriba a la izquierda: si cabe entero, no hay nada que buscar fuera.
+  canvas.scrollTo({ left: 0, top: 0 });
+}
+
+/** Escala dejando quieto un punto de la pantalla (el raton, o el centro).
+ *
+ *  Sin esto, acercar desde la rueda aleja de donde estabas mirando: la esquina
+ *  de arriba a la izquierda se queda fija y lo que tenias delante se va. */
+function dzZoomHacia(px, py, k) {
+  const canvas = document.getElementById("design-canvas");
+  if (!canvas) return;
+  const antes = dzZoom;
+  const mx = (px + canvas.scrollLeft) / antes;
+  const my = (py + canvas.scrollTop) / antes;
+  dzSetZoom(k);
+  canvas.scrollLeft = mx * dzZoom - px;
+  canvas.scrollTop = my * dzZoom - py;
+}
+
+function dzZoomPaso(factor) {
+  const canvas = document.getElementById("design-canvas");
+  if (!canvas) return;
+  dzZoomHacia(canvas.clientWidth / 2, canvas.clientHeight / 2, dzZoom * factor);
+}
+
 // ── Cuanto se ve de cada tabla ──────────────────────────────────────────────
 // Los niveles de ERwin. Un diagrama de veinte tablas no se lee con todas las
 // columnas a la vista; de lejos lo que se quiere saber es quien es quien y que
@@ -3866,15 +4011,28 @@ function renderDesigner() {
   // empezar tu modelo» a quien ya tiene cuarenta es confundirle.
   vacio.textContent = t(dzArea() ? "dz.areaEmpty" : "dz.empty");
 
+  // Todo lo que se escala va dentro del envoltorio; el lienzo de fuera se
+  // queda con el desplazamiento, que no se escala.
+  const fuera = document.createElement("div");
+  fuera.className = "dz-zoom";
+  fuera.id = "dz-zoom";
+  const zona = document.createElement("div");
+  zona.className = "dz-scale";
+  zona.id = "dz-scale";
+  fuera.appendChild(zona);
+  canvas.appendChild(fuera);
+
   const svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("class", "dz-edges");
   svg.id = "dz-edges";
   // Las líneas no deben robar el ratón: al soltar una relación hay que saber
   // sobre qué TABLA se soltó, y para eso el punto tiene que ver la tarjeta.
   svg.setAttribute("pointer-events", "none");
-  canvas.appendChild(svg);
+  zona.appendChild(svg);
 
-  for (const tbl of aVista) canvas.appendChild(buildDesignCard(tbl));
+  for (const tbl of aVista) zona.appendChild(buildDesignCard(tbl));
+  // La escala va ANTES de las lineas: el SVG se dimensiona con el envoltorio.
+  dzAplicaZoom();
   drawDesignEdges();
   renderTree();
   renderPalette();
@@ -4898,11 +5056,12 @@ function startResize(e, card, tbl) {
   const w0 = card.offsetWidth;
   const h0 = card.offsetHeight;
   const move = (ev) => {
-    tbl.w = Math.max(240, Math.round(w0 + (ev.clientX - x0)));
+    // Entre la escala: al 50 % el raton anda el doble de lo que crece la caja.
+    tbl.w = Math.max(240, Math.round(w0 + (ev.clientX - x0) / dzZoom));
     card.style.width = tbl.w + "px";
     // El suelo deja ver la cabecera y un par de filas: por debajo de eso la
     // tarjeta no dice ni de qué tabla es.
-    tbl.h = Math.max(DZ_MIN_H, Math.round(h0 + (ev.clientY - y0)));
+    tbl.h = Math.max(DZ_MIN_H, Math.round(h0 + (ev.clientY - y0) / dzZoom));
     card.style.height = tbl.h + "px";
     drawDesignEdges();
   };
@@ -4956,8 +5115,8 @@ function makeDesignDraggable(card, handle, tbl) {
     const p0 = tblPos(tbl);
     const start = { x: e.clientX, y: e.clientY, left: p0.x, top: p0.y };
     const move = (ev) => {
-      const nx = Math.max(0, Math.round(start.left + (ev.clientX - start.x)));
-      const ny = Math.max(0, Math.round(start.top + (ev.clientY - start.y)));
+      const nx = Math.max(0, Math.round(start.left + (ev.clientX - start.x) / dzZoom));
+      const ny = Math.max(0, Math.round(start.top + (ev.clientY - start.y) / dzZoom));
       setTblPos(tbl, nx, ny);
       card.style.left = nx + "px";
       card.style.top = ny + "px";
@@ -4983,12 +5142,7 @@ function startLink(e, tbl, col) {
   e.preventDefault();
   e.stopPropagation();
   const canvas = document.getElementById("design-canvas");
-  const caja = canvas.getBoundingClientRect();
-  const punto = (ev) => ({
-    x: ev.clientX - caja.left + canvas.scrollLeft,
-    y: ev.clientY - caja.top + canvas.scrollTop,
-  });
-  const inicio = punto(e);
+  const inicio = dzPunto(e);
   // La herramienta se guarda al empezar: si cambia a mitad del arrastre, manda
   // la que estaba cuando se pulsó. Con la flecha, lo de siempre.
   const tipo = dzTool === "select" || dzTool === "table" ? "noident" : dzTool;
@@ -4996,7 +5150,7 @@ function startLink(e, tbl, col) {
   canvas.classList.add("dz-linking");
 
   const move = (ev) => {
-    dzLink.to = punto(ev);
+    dzLink.to = dzPunto(ev);
     if (Math.abs(dzLink.to.x - inicio.x) + Math.abs(dzLink.to.y - inicio.y) > 6) dzLink.movido = true;
     drawDesignEdges();
   };
@@ -5574,10 +5728,13 @@ function ponerFrase(svg, frase, extremo, siguiente) {
 function drawDesignEdges() {
   const svg = document.getElementById("dz-edges");
   const canvas = document.getElementById("design-canvas");
-  if (!svg || !canvas) return;
+  const zona = document.getElementById("dz-scale");
+  if (!svg || !canvas || !zona) return;
   svg.textContent = "";
-  svg.setAttribute("width", canvas.scrollWidth);
-  svg.setAttribute("height", canvas.scrollHeight);
+  // El envoltorio y no el lienzo: `scrollWidth` del lienzo ya viene ESCALADO, y
+  // el SVG se dibuja en coordenadas del modelo.
+  svg.setAttribute("width", zona.offsetWidth);
+  svg.setAttribute("height", zona.offsetHeight);
 
   // Pata de gallo en el lado "muchos" y barra en el lado "uno": la notación de
   // ERwin. `markerUnits="userSpaceOnUse"` para que el grosor de la línea no
@@ -5591,8 +5748,8 @@ function drawDesignEdges() {
   svg.appendChild(defs);
 
   for (const r of design.relations) {
-    const a = canvas.querySelector(`.dz-table[data-id="${r.fromTable}"]`);
-    const b = canvas.querySelector(`.dz-table[data-id="${r.toTable}"]`);
+    const a = zona.querySelector(`.dz-table[data-id="${r.fromTable}"]`);
+    const b = zona.querySelector(`.dz-table[data-id="${r.toTable}"]`);
     if (!a || !b) continue;
     const puntos = orthoPath(cardBox(a), cardBox(b));
     const line = document.createElementNS(SVGNS, "polyline");
@@ -6342,19 +6499,23 @@ function renderStatus() {
   const nR = dzVisibleRels().length;
   const fuera = dzOutRels().length;
   // El nombre del area delante: es el «estas aqui» de la pantalla.
+  // El zoom solo se nombra cuando no esta al 100 %: una barra que repite
+  // «100 %» en todos los modelos deja de leerse, y entonces tampoco se lee el
+  // dia que pone 50 % y uno se pregunta por que ve las letras pequenas.
+  const lupa = dzZoom === 1 ? "" : " \u00b7 " + Math.round(dzZoom * 100) + "%";
   const cabeza = ar ? ar.name + " \u00b7 " : "";
   const sale = fuera ? " \u00b7 " + plural(fuera, "dz.areaOut1", "dz.areaOut") : "";
   if (dzLogical()) {
     el.textContent =
       cabeza + t("dz.viewLogicalHint") + " \u00b7 " +
       `${plural(nT, "dz.stTable1", "dz.stTables")} \u00b7 ` +
-      plural(nR, "dz.stRel1", "dz.stRels") + sale + cola;
+      plural(nR, "dz.stRel1", "dz.stRels") + sale + cola + lupa;
     return;
   }
   el.textContent =
     cabeza +
     `${plural(nT, "dz.stTable1", "dz.stTables")} \u00b7 ` +
-    `${plural(nR, "dz.stRel1", "dz.stRels")}${sale}${cola} \u00b7 ${t("dz.relHint")}`;
+    `${plural(nR, "dz.stRel1", "dz.stRels")}${sale}${cola}${lupa} \u00b7 ${t("dz.relHint")}`;
 }
 
 
@@ -6713,14 +6874,13 @@ document.getElementById("design-area").addEventListener("change", (e) => setArea
 // donde la quieres.
 document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
   if (dzTool !== "table" || e.target.closest(".dz-table")) return;
-  const canvas = e.currentTarget;
-  const caja = canvas.getBoundingClientRect();
+  const p = dzPunto(e);
   const nueva = {
     id: "t" + design.seq++,
     name: "tabla_" + (design.tables.length + 1),
     schema: dz?.default_schema || "",
-    x: Math.round(e.clientX - caja.left + canvas.scrollLeft),
-    y: Math.round(e.clientY - caja.top + canvas.scrollTop),
+    x: Math.max(0, Math.round(p.x)),
+    y: Math.max(0, Math.round(p.y)),
     columns: [newPkColumn()],
   };
   design.tables.push(nueva);
@@ -6730,6 +6890,28 @@ document.getElementById("design-canvas").addEventListener("mousedown", (e) => {
   saveDesign();
   renderDesigner();
   dzSetTool("select");
+});
+
+// Ctrl + rueda, que es como se hace el zoom en todas partes. Sin Ctrl la rueda
+// desplaza el lienzo, que es lo que uno espera al mirar un modelo largo.
+document.getElementById("design-canvas").addEventListener("wheel", (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect();
+  dzZoomHacia(e.clientX - r.left, e.clientY - r.top, dzZoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+}, { passive: false });
+
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const d = document.getElementById("designer");
+  if (!d || d.hidden) return;
+  if (document.querySelector(".dz-modal-back")) return;
+  const foco = document.activeElement;
+  if (foco && (foco.tagName === "INPUT" || foco.tagName === "TEXTAREA" || foco.isContentEditable)) return;
+  // `+` llega como "+" o como "=" segun el teclado, y del numerico como "Add".
+  if (e.key === "+" || e.key === "=" || e.key === "Add") { e.preventDefault(); dzZoomPaso(1.25); }
+  else if (e.key === "-" || e.key === "_" || e.key === "Subtract") { e.preventDefault(); dzZoomPaso(0.8); }
+  else if (e.key === "0") { e.preventDefault(); dzSetZoom(1); }
 });
 
 // Escape desarma la herramienta. Un modal se queda con su propio Escape, y
@@ -7347,8 +7529,10 @@ function dzAutoLayout() {
   for (const tbl of tablas) {
     const card = lienzo.querySelector('.dz-table[data-id="' + tbl.id + '"]');
     if (!card) continue;
-    const r = card.getBoundingClientRect();
-    g.setNode(tbl.id, { width: Math.ceil(r.width), height: Math.ceil(r.height) });
+    // `offsetWidth` y no `getBoundingClientRect`: el segundo devuelve pixeles
+    // de PANTALLA, que la escala encoge, y dagre colocaria con el tamano del
+    // zoom en vez de con el del modelo.
+    g.setNode(tbl.id, { width: card.offsetWidth, height: card.offsetHeight });
     puestas.add(tbl.id);
   }
   if (puestas.size < 2) return;
@@ -7412,6 +7596,13 @@ dzMenuBar(document.getElementById("dz-menubar"), [
     null,
     { label: t("dz.mLayout"), hint: t("dz.mLayoutHint"), off: dzVisible().length < 2, run: dzAutoLayout },
     null,
+    { label: t("dz.mZoom"), hint: Math.round(dzZoom * 100) + "%", sub: () => [
+      { label: t("dz.mZoomIn"), hint: "Ctrl +", off: dzZoom >= DZ_ZOOM_MAX, run: () => dzZoomPaso(1.25) },
+      { label: t("dz.mZoomOut"), hint: "Ctrl \u2212", off: dzZoom <= DZ_ZOOM_MIN, run: () => dzZoomPaso(0.8) },
+      null,
+      { label: t("dz.mZoom100"), hint: "Ctrl 0", on: dzZoom === 1, run: () => dzSetZoom(1) },
+      { label: t("dz.mZoomFit"), hint: t("dz.mZoomFitHint"), off: dzVisible().length < 1, run: dzZoomAjustar },
+    ] },
     { label: t("dz.mDetail"), sub: () => [
       { label: t("dz.mDetAll"), hint: t("dz.mDetAllHint"), on: dzDetalle === "todo", run: () => dzSetDetalle("todo") },
       { label: t("dz.mDetKeys"), hint: t("dz.mDetKeysHint"), on: dzDetalle === "claves", run: () => dzSetDetalle("claves") },

@@ -631,6 +631,12 @@ body.dz-full #design-output {
 }
 /* La agarradera para cambiar el ancho. Mide 5px y no se ve: lo que se ve es el
    borde del panel, que se enciende al pasar por encima. */
+/* La capa que se escala. `transform-origin` arriba a la izquierda para que las
+   coordenadas del modelo y las de la pantalla solo se diferencien en un factor,
+   sin un desplazamiento que habria que arrastrar por todas las cuentas. */
+.dz-zoom { position: relative; }
+.dz-scale { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+
 /* ── Cuanto se ve de cada tabla ────────────────────────────────────────────
    Se esconde con CSS y no quitando filas: las agarraderas de las relaciones
    cuelgan de la fila, y una tarjeta que pierde sus columnas pierde por donde

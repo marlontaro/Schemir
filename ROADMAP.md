@@ -160,6 +160,33 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Zoom del lienzo.** Ctrl y la rueda, Ctrl+`+` / Ctrl+`-` / Ctrl+`0`, y en el menu Ver
+  acercar, alejar, tamano real y **ajustar el modelo**. De 25 % a 200 %, y el porcentaje
+  sale en la barra de estado SOLO cuando no esta al 100 %.
+    - **Se escala el envoltorio, no cada cosa.** Por eso las lineas no hay que
+      recalcularlas: `cardBox` mide con `offsetLeft`/`offsetWidth`, que son medidas de
+      maquetacion y a las que una transformacion CSS no toca. El SVG se dibuja en las
+      coordenadas de siempre y la escala se lo lleva todo junto.
+    - **Son dos capas y no una.** La de dentro lleva la transformacion y mide en
+      coordenadas del modelo; la de fuera no lleva ninguna y mide ya en pixeles de
+      pantalla. Hizo falta porque el navegador **no encoge la zona por la que se desplaza
+      el lienzo** al escalar lo de dentro: con una sola capa, un modelo al 60 % se veia
+      entero y aun asi dejaba quinientos pixeles de desplazamiento hacia un hueco vacio.
+    - **Lo que si hay que dividir por la escala es el raton**, y son cuatro sitios: mover
+      una tarjeta, redimensionarla, tirar una relacion y hacer nacer una tabla donde se
+      pulsa. Los tres primeros van por diferencias de pixeles; el cuarto por un punto, y
+      ese sale ahora de `dzPunto`, que resta la esquina del envoltorio y divide. Probado a
+      50 %, 100 % y 200 %: cien pixeles de raton mueven doscientos al 50 % y cincuenta al
+      200 %, y la tabla nace donde se pulsa en las tres.
+    - De paso se arreglo **el auto-layout, que media con `getBoundingClientRect`**
+      —pixeles de pantalla, que la escala encoge—: con el lienzo al 50 % colocaba con
+      tarjetas de la mitad de ancho. Ahora mide con `offsetWidth` y da el mismo resultado
+      a cualquier escala.
+    - La rueda **deja quieto el punto que hay debajo del raton**. Sin eso, acercar aleja de
+      lo que estabas mirando: la esquina se queda fija y lo que tenias delante se va.
+    - «Ajustar» **nunca agranda** —un modelo de dos tablas al 300 % se lee peor, no mejor—
+      y redondea **hacia abajo**: medio punto porcentual de mas basta para que deje de
+      caber, que es lo unico que ese boton promete.
 - **Buscar en el modelo (Ctrl+F).** Una caja encima del arbol que lo filtra: tablas,
   columnas, relaciones, dominios, areas y problemas. Pulsar un resultado lo selecciona, y
   de llevar el lienzo hasta el ya se encargaba `dzSelect`, asi que **buscar y llegar son
