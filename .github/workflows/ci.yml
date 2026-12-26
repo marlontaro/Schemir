@@ -1,13 +1,24 @@
 name: CI
 
+# En CUALQUIER rama, no solo en `main`. Esperar al pull request deja el trabajo
+# de una rama larga sin comprobar hasta el final, que es justo cuando ya cuesta
+# arreglarlo; y los tres sistemas no se pueden probar desde una sola máquina.
 on:
   push:
-    branches: [main]
+    # `'**'` es toda rama y NINGÚN tag: un tag ya lanza el empaquetado de
+    # `release.yml`, y compilar lo mismo dos veces no dice nada nuevo.
+    branches: ['**']
+  # Y los pull request, que es lo único que cubre una rama de otra copia del
+  # repositorio: un `push` ahí no llega aquí.
   pull_request:
 
 # Cancela ejecuciones viejas de la misma rama si llega un push nuevo.
+#
+# La clave es la RAMA y no la referencia, para que el `push` y el `pull_request`
+# de la misma rama caigan en el mismo grupo: si no, una rama con pull request
+# abierto compilaría dos veces lo mismo en paralelo.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,3 +60,15 @@ jobs:
           workspaces: src-tauri
       - name: Build + tests de la app (incluye lectura real de SQLite)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+  i18n:
+    name: Traducciones
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Sin Rust ni Node: es un script de Python sobre dos archivos de texto.
+      # Tarda segundos y encuentra lo que ni el compilador ni los tests ven,
+      # porque una clave que falta no rompe nada: la interfaz enseña el
+      # identificador crudo en el idioma que nadie estaba mirando.
+      - name: Claves emparejadas y ninguna sin definir
+        run: python3 scripts/comprobar-i18n.py

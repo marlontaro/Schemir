@@ -886,6 +886,22 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **CI en cada push, y en cualquier rama.** Las dos entradas que había aquí —«CI» e
+  «instaladores para Windows y Linux»— estaban desactualizadas: los dos flujos ya existían y
+  `release.yml` ya empaqueta el `.msi`, el `.AppImage`, el `.deb` y el `.dmg` en los tres
+  sistemas al crear un tag. Lo que de verdad faltaba era que CI **corriera**: estaba atado a
+  `main` y a los pull request, así que todo el trabajo de una rama larga se quedaba sin
+  comprobar hasta el final, que es justo cuando ya cuesta arreglarlo. Ahora corre en toda rama
+  y en ningún tag —un tag ya lanza el empaquetado, y compilar lo mismo dos veces no dice nada
+  nuevo—, con el grupo de concurrencia atado a la **rama** y no a la referencia para que una
+  rama con pull request abierto no compile dos veces lo mismo en paralelo. Y se añadió un
+  tercer trabajo: la **comprobación de traducciones** que se venía haciendo a mano en cada
+  commit (`scripts/comprobar-i18n.py`). Es la que más falta hacía en una máquina, porque una
+  clave que falta no rompe nada que el compilador o los tests noten —la interfaz enseña el
+  identificador crudo, `field.trustCert` en vez de un texto— y solo se descubre mirando la
+  pantalla en el idioma que nadie mira. No se añadió `cargo fmt --check` ni `clippy`: no se
+  pueden comprobar desde la máquina de desarrollo de ahora mismo, y un CI que falla el primer
+  día por cosas de formato no lo mira nadie, que es peor que no tenerlo.
 - **Validación del certificado del servidor.** Hasta ahora se confiaba en cualquiera que
   presentara el servidor, en los tres motores. El cifrado protege de quien **escucha**, pero no
   de quien **contesta** en lugar del servidor, y validar es lo único que distingue las dos
@@ -1080,9 +1096,7 @@ autogenera — pero nada más —.
 
 ## 📦 Pulido y distribución
 
-- **Instaladores** para Windows (`.msi`) y Linux (`.AppImage`) — el `.dmg` de macOS ya está.
 - **Capturas** en el README y una versión en inglés.
-- **CI** (GitHub Actions) para compilar y correr los tests en cada push.
 
 ---
 
