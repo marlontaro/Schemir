@@ -886,6 +886,42 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Moverse por un modelo de ochenta y cuatro tablas.** Probando el importador con un
+  esquema real salieron tres cosas que con cuatro tablas no se ven. La primera, que el
+  lienzo mide 15124×5991 y la ventana enseña 1115×665: **se ve el 0,8 % del modelo**, y
+  para recorrerlo solo estaban las barras y la rueda. Ahora el botón izquierdo arrastra el
+  lienzo, con la mano en el cursor para que no haya que descubrirlo probando; el marco de
+  selección pasó a Mayús, porque moverse es lo que se hace casi todo el rato y lo que se
+  hace casi todo el rato no puede pedir una tecla. Las flechas mueven la vista, con Mayús
+  a zancadas.
+
+  Y un **mapa del modelo** en una esquina —el «overview» de ERwin—: el modelo entero
+  encogido con el recuadro de lo que estás viendo, donde pulsas o arrastras y la vista va
+  ahí. Sin texto, porque a 1:79 no se leería y lo único que se busca es la forma. Sale
+  solo cuando el modelo pasa de vez y media la ventana, que es cuando ves menos de dos
+  tercios y empiezas a no saber dónde estás; no se mide por `scrollWidth`, porque el
+  lienzo lleva siempre margen de sobra para soltar una tabla más allá de la última y
+  entonces no se escondería nunca. El recuadro se mueve desde el propio arrastre, en el
+  mismo fotograma que la mano, no esperando al evento `scroll`.
+
+- **«200 problemas» cuando no había ni un error.** La barra de estado contaba errores y
+  avisos juntos, y en el esquema de prueba salía «200 problemas½ cuando los 197 eran el
+  mismo aviso —foránea sin índice— y no había un solo error. Eso tiraba la regla del
+  proyecto justo donde más importa: un **error** es lo que el motor va a rechazar, un
+  **aviso** es un consejo de modelado. Ahora se cuentan por separado, y el árbol parte
+  Problemas en Errores y Avisos cuando hay de los dos —con un solo nivel sigue plano, que
+  envolverlo no separa nada—. Los 197 eran ciertos: PostgreSQL no crea índice para una
+  foránea, y ese esquema no declara ni un `@@index`.
+
+- **El resumen del importador, de cuarenta líneas a cuatro.** Veintitantas eran el mismo
+  aviso cambiando el nombre de la columna, y una lista así no se lee: se cierra, y
+  entonces tampoco se leen las dos que sí importaban. Los avisos pasan por `avisa(clave,
+  donde, extra)` y se juntan por causa Y contenido —«solo dice Int» y «solo dice String»
+  son cosas distintas—, se cuentan, se nombran los cuatro primeros y el resto va como «y
+  N más». Y se dejó de avisar de lo que no se había inventado: `Int` → `integer` no
+  pierde nada, así que solo se avisa cuando se inventó **un número**, como el 255 de
+  `varchar(255)`. Eso solo quitó 130 columnas de ruido.
+
 - **Traer un esquema de Prisma.** El diseñador ya exportaba a Prisma; ahora también lo lee.
   Lo difícil no era leer el archivo —la gramática de Prisma es pequeña y el modelo de
   destino ya estaba definido por `esquemaAModelo`— sino que **Prisma guarda menos que el
