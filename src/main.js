@@ -462,6 +462,8 @@ const I18N = {
     "conn.recentTitle": "Conexiones recientes (sin contraseña)",
     "btn.compare": "Comparar objetos",
     "btn.comparing": "Comparando…",
+    "btn.comparingS": "Comparando… {s} s",
+    "compare.working": "Leyendo el catálogo de las dos bases. En esquemas grandes puede tardar medio minuto.",
     "btn.copy": "Copiar",
     "btn.copied": "¡Copiado!",
     "btn.saveSql": "Guardar .sql",
@@ -1037,6 +1039,8 @@ const I18N = {
     "conn.recentTitle": "Recent connections (no password)",
     "btn.compare": "Compare objects",
     "btn.comparing": "Comparing…",
+    "btn.comparingS": "Comparing… {s} s",
+    "compare.working": "Reading the catalogue of both databases. On large schemas this can take half a minute.",
     "btn.copy": "Copy",
     "btn.copied": "Copied!",
     "btn.saveSql": "Save .sql",
@@ -1795,7 +1799,20 @@ compareBtn.addEventListener("click", async () => {
   }
   comparing = true;
   compareBtn.disabled = true;
-  compareBtn.textContent = t("btn.comparing");
+  // Un botón gris que no se mueve durante medio minuto se lee como «se ha
+  // colgado». Lo que lo desmiente no es el giro de la ruedecilla —eso es una
+  // animación, y una animación también gira sola si el programa murió— sino
+  // un número que avanza: si los segundos suben, el reloj del navegador sigue
+  // atendiendo a esta página.
+  const espera = document.getElementById("compare-wait");
+  if (espera) espera.hidden = false;
+  const t0 = Date.now();
+  const pintaEspera = () => {
+    const seg = Math.floor((Date.now() - t0) / 1000);
+    compareBtn.innerHTML = '<span class="spin"></span>' + esc(t("btn.comparingS").replace("{s}", String(seg)));
+  };
+  pintaEspera();
+  const reloj = setInterval(pintaEspera, 1000);
   try {
     const result = await invoke("compare_databases", { left: readConfig("a"), right: readConfig("b"), options: compareOptions });
     rememberConn(readConfig("a"));
@@ -1819,6 +1836,8 @@ compareBtn.addEventListener("click", async () => {
     errorBanner.textContent = errText(e);
     errorBanner.hidden = false;
   } finally {
+    clearInterval(reloj);
+    if (espera) espera.hidden = true;
     comparing = false;
     compareBtn.textContent = t("btn.compare");
     refreshCompareState();
@@ -1837,7 +1856,24 @@ function goToStep(step) {
   document.getElementById("step-comparison").hidden = step !== "comparison";
   document.querySelectorAll(".step").forEach((s) => s.classList.toggle("active", s.dataset.step === step));
   window.scrollTo(0, 0);
+  mideBarras();
 }
+
+// Las dos barras de arriba se quedan pegadas al desplazar, y para eso la de
+// abajo necesita saber cuánto ocupa la de encima. Se mide en vez de escribir
+// un número a mano: la cabecera cambia de alto con el idioma y con el ancho
+// de la ventana, y un `top` fijo dejaría una rendija por la que se ven pasar
+// las filas, o taparía la primera.
+function mideBarras() {
+  const raiz = document.documentElement.style;
+  const tb = document.querySelector(".topbar");
+  const ct = document.querySelector(".cmp-top");
+  const alto = tb ? tb.offsetHeight : 0;
+  raiz.setProperty("--topbar-h", alto + "px");
+  if (ct && ct.offsetHeight) raiz.setProperty("--cmp-top-h", alto + ct.offsetHeight + "px");
+}
+window.addEventListener("resize", mideBarras);
+document.addEventListener("DOMContentLoaded", mideBarras);
 
 document.querySelectorAll(".stepper .step").forEach((s) => {
   s.addEventListener("click", () => {
@@ -10894,23 +10930,21 @@ async function modeloAbrir() {
 // Render de resultados
 // ===========================================================================
 function renderResults() {
-  renderSummary();
   renderFilters();
   renderRows();
 }
 
-function renderSummary() {
+// Las cuatro tarjetas grandes decían exactamente lo mismo que estos cuatro
+// chips, ciento treinta píxeles más arriba: los mismos cuatro nombres y los
+// mismos cuatro números. Con el número dentro del chip se dice una vez, y
+// además se puede pulsar, que es justo lo que uno quiere hacer al leerlo:
+// «ciento cuarenta y dos diferentes» y clic para quedarse solo con esas.
+function renderFilters() {
   const counts = { only_in_left: 0, only_in_right: 0, different: 0, equal: 0 };
   for (const o of lastObjects) counts[o.status]++;
-  document.getElementById("summary").innerHTML = Object.entries(STATUS)
-    .map(([k, m]) => `<div class="stat ${m.stat}"><div class="stat-n">${counts[k]}</div><div class="stat-l"><span class="dot"></span>${esc(t("status." + k))}</div></div>`)
-    .join("");
-}
-
-function renderFilters() {
   const el = document.getElementById("filters");
   el.innerHTML = Object.entries(STATUS)
-    .map(([k]) => `<button type="button" class="chip ${activeFilters.has(k) ? "" : "off"}" data-k="${k}"><span class="dot"></span>${esc(t("status." + k))}</button>`)
+    .map(([k]) => `<button type="button" class="chip ${activeFilters.has(k) ? "" : "off"}" data-k="${k}"><span class="dot"></span><b class="chip-n">${counts[k]}</b>${esc(t("status." + k))}</button>`)
     .join("");
   el.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {

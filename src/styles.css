@@ -262,6 +262,24 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .compare-bar { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 26px 0 8px; }
 .compare-bar .btn.primary { font-size: 15px; padding: 13px 34px; border-radius: 11px; }
 .compare-hint { margin: 0; color: var(--muted); font-size: 12px; }
+.compare-wait { display: flex; flex-direction: column; align-items: center; gap: 9px; width: 100%; max-width: 430px; }
+.compare-wait[hidden] { display: none; }
+.cw-track { width: 100%; height: 4px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.cw-fill { width: 34%; height: 100%; border-radius: 3px; background: var(--accent); animation: cw 1.4s ease-in-out infinite; }
+@keyframes cw { from { transform: translateX(-110%); } to { transform: translateX(320%); } }
+.cw-text { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.spin {
+  width: 13px; height: 13px; border-radius: 50%; display: inline-block; vertical-align: -2px;
+  border: 2px solid currentColor; border-top-color: transparent; margin-right: 9px;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* A quien le molesta el movimiento se le para la rueda y la barra; los
+   segundos del botón siguen subiendo, que es lo que de verdad informa. */
+@media (prefers-reduced-motion: reduce) {
+  .spin, .cw-fill { animation: none; }
+  .cw-fill { width: 100%; opacity: 0.45; }
+}
 
 /* ---------- Opciones de comparación ---------- */
 .options { margin-top: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -297,6 +315,20 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .stat.left .dot { background: var(--a); } .stat.right .dot { background: var(--b); }
 .stat.diff .dot { background: var(--diff); } .stat.equal .dot { background: var(--equal); }
 
+/* ---------- Barra de la comparación ---------- */
+.cmp-top {
+  position: sticky; top: var(--topbar-h, 63px); z-index: 6;
+  display: flex; align-items: center; gap: 16px;
+  margin: -10px -8px 0; padding: 6px 8px 0;
+  background: var(--topbar-bg); backdrop-filter: blur(14px);
+}
+.cmp-top .btn.ghost { flex: 0 0 auto; }
+.cmp-top .tabs { margin-bottom: 0; flex: 1 1 auto; }
+/* El nombre de las dos bases se encoge antes que las pestañas: saber en qué
+   pestaña se está importa más que leer entero un nombre de base que ya se
+   eligió en la pantalla anterior. */
+.cmp-top .phase-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- Tabs ---------- */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .tab { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 10px 16px; font-size: 13.5px; font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 0.15s ease; }
@@ -304,12 +336,21 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+/* Solo la de las diferencias: en las otras pestañas no hay lista larga por la
+   que bajar, así que pegarla no ganaría nada y sí quitaría sitio. */
+#tab-diff > .toolbar {
+  position: sticky; top: var(--cmp-top-h, 110px); z-index: 5;
+  margin: 0 -8px 10px; padding: 10px 8px;
+  background: var(--topbar-bg); backdrop-filter: blur(14px);
+}
 .filters { display: flex; gap: 7px; flex-wrap: wrap; }
 .chip {
   border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-  border-radius: 20px; padding: 6px 13px; font-size: 12px; cursor: pointer; font-weight: 600;
+  border-radius: 20px; padding: 6px 14px; font-size: 12px; cursor: pointer; font-weight: 600;
   display: inline-flex; align-items: center; gap: 7px; transition: all 0.15s ease;
 }
+/* Cifras tabulares: al cambiar de filtro los números no se mueven de sitio. */
+.chip-n { font-size: 14px; font-weight: 750; color: var(--text); font-variant-numeric: tabular-nums; }
 .chip:hover { border-color: var(--muted-2); }
 .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
 .chip.off { opacity: 0.38; }
@@ -341,7 +382,8 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .spacer { flex: 1; }
 .row-check, .row-check-spacer { flex: 0 0 auto; width: 16px; }
 .row-check { height: 16px; cursor: pointer; accent-color: var(--accent); }
-.sel-bar { display: flex; align-items: center; gap: 14px; margin: 2px 2px 12px; }
+.sel-bar { display: flex; align-items: center; gap: 9px; }
+.sel-bar[hidden] { display: none; }
 .sel-master { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; }
 .sel-master input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
 .sel-count { font-size: 12px; color: var(--muted); }
@@ -386,6 +428,10 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
    Se mira la FASE, no `#results`: `#results` tambien existe mientras se elige
    la base, y entonces el que manda en la pantalla es el formulario. */
 body:has(#step-comparison:not([hidden])) .content { max-width: none; }
+/* Ya comparando, «1 Conexión — 2 Comparación» no dice nada que no se sepa, y
+   para volver está el botón «← Conexión» justo debajo. En la pantalla de
+   conexión se queda, que ahí sí orienta sobre lo que falta. */
+body:has(#step-comparison:not([hidden])) .stepper { display: none; }
 /* Y el formulario conserva su ancho pase lo que pase: aunque alguna vez se
    vean las dos fases a la vez, un campo de texto de dos metros no se lee. */
 #step-connection { max-width: 1140px; margin: 0 auto; }

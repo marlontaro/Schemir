@@ -225,41 +225,52 @@
 
           <div class="compare-bar">
             <button id="compare-btn" class="btn primary" disabled data-i18n="btn.compare">Comparar objetos</button>
+            <!-- Barra indeterminada a propósito: el backend hace la comparación
+                 de una tacada y no sabemos por dónde va, así que un porcentaje
+                 sería inventado. Lo que hace falta enseñar es que sigue viva, y
+                 de eso se encargan los segundos que suben en el botón. -->
+            <div id="compare-wait" class="compare-wait" hidden>
+              <div class="cw-track"><div class="cw-fill"></div></div>
+              <p class="cw-text" data-i18n="compare.working">Leyendo el catálogo de las dos bases. En esquemas grandes puede tardar medio minuto.</p>
+            </div>
             <p id="compare-hint" class="compare-hint" data-i18n="compare.hint">Prueba las conexiones de A y B para habilitar la comparación.</p>
           </div>
         </section>
 
         <!-- ═══ Paso 2 · Comparación ═══ -->
         <section id="step-comparison" class="phase" hidden>
-          <div class="phase-head">
-            <button type="button" id="back-btn" class="btn ghost" data-i18n="btn.back">← Conexión</button>
-            <span class="phase-title" id="phase-dbs"></span>
-          </div>
-
           <div id="results" class="results">
-            <div class="summary" id="summary"></div>
-
-            <div class="tabs">
-              <button type="button" class="tab active" data-tab="diff" data-i18n="tab.diff">Diferencias</button>
-              <button type="button" class="tab" data-tab="script" data-i18n="tab.script">Script de sincronización</button>
-              <button type="button" class="tab" data-tab="data" data-i18n="tab.data">Datos de filas</button>
-              <button type="button" class="tab" data-tab="diagram" data-i18n="tab.diagram">Diagrama</button>
+            <!-- Una sola barra arriba: por dónde se vuelve, qué pestaña se mira y
+                 contra qué se compara. Antes eran tres bandas —la de fase, las
+                 cuatro tarjetas y las pestañas— y entre ellas se comían dos
+                 tercios del alto antes de la primera línea de la lista. -->
+            <div class="cmp-top">
+              <button type="button" id="back-btn" class="btn ghost" data-i18n="btn.back">← Conexión</button>
+              <div class="tabs">
+                <button type="button" class="tab active" data-tab="diff" data-i18n="tab.diff">Diferencias</button>
+                <button type="button" class="tab" data-tab="script" data-i18n="tab.script">Script de sincronización</button>
+                <button type="button" class="tab" data-tab="data" data-i18n="tab.data">Datos de filas</button>
+                <button type="button" class="tab" data-tab="diagram" data-i18n="tab.diagram">Diagrama</button>
+              </div>
+              <span class="phase-title" id="phase-dbs"></span>
             </div>
 
             <div id="tab-diff" class="tab-panel">
               <div class="toolbar">
                 <div class="filters" id="filters"></div>
                 <div class="diff-actions">
+                  <!-- «Sincronizar todo» tenía banda propia, setenta píxeles para
+                       una casilla y un contador. Cabe de sobra en esta fila. -->
+                  <div class="sel-bar" id="sel-bar" hidden>
+                    <label class="sel-master">
+                      <input type="checkbox" id="sel-all-cb" checked />
+                      <span data-i18n="sel.syncAll">Sincronizar todo</span>
+                    </label>
+                    <span class="sel-count" id="sel-count"></span>
+                  </div>
                   <input id="search" class="search" type="search" data-i18n-ph="search.ph" placeholder="Buscar objeto…" />
                   <button type="button" id="export-report" class="btn ghost" data-i18n="btn.report" data-i18n-title="report.hint">Exportar informe</button>
                 </div>
-              </div>
-              <div class="sel-bar" id="sel-bar" hidden>
-                <label class="sel-master">
-                  <input type="checkbox" id="sel-all-cb" checked />
-                  <span data-i18n="sel.syncAll">Sincronizar todo</span>
-                </label>
-                <span class="sel-count" id="sel-count"></span>
               </div>
               <div class="rows" id="rows"></div>
               <p id="empty" class="empty" hidden data-i18n="empty.filter">No hay objetos que coincidan con el filtro.</p>
