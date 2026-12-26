@@ -160,6 +160,29 @@ _Última actualización: noviembre 2026._
       valor viene de arriba. En una tabla de cruce eso no se puede decidir mirando si la
       columna es clave, porque ahi la foranea TAMBIEN es parte de la primaria; hay que
       mirar las relaciones.
+- **Y el orden por columna (`DESC`)**, que era lo ultimo que faltaba del indice. Un indice
+  por `(a DESC)` se leia como `(a)`: recorre al reves, sirve para otras consultas y el
+  script creaba el que no era.
+    - El sentido va en `descending`, **paralela a `columns`**, y ahi estaba la trampa: una
+      lista paralela se puede descuadrar, y ademas un motor puede devolver `[false, false]`
+      donde otro devuelve `[]` — que significan lo mismo. Comparandolas a pelo, el mismo
+      indice habria salido distinto segun quien lo leyera.
+    - Por eso **nunca se miran las dos listas por separado**. `key_columns()` las empareja
+      tratando lo que falte como ascendente, y `key_signature()` escribe la clave como
+      texto. Comparar, emparejar y generar el script pasan los tres por ahi, asi que no hay
+      ningun sitio desde el que se pueda hacer mal. Hay una prueba que fija que `[]`,
+      `[false, false]` y una lista mas corta dan todas el mismo resultado.
+    - Las columnas del `INCLUDE` **no llevan sentido**: no son parte de la clave y no se
+      ordenan. Apuntarles uno habria descuadrado la lista.
+    - En SQLite hubo que cambiar `PRAGMA index_info` por `index_xinfo`, que es el unico que
+      trae el sentido. A cambio lista tambien las columnas que SQLite pega por dentro (el
+      rowid), que vienen con `key = 0` y se filtran. Probado contra una base de verdad.
+    - Los tres —`INCLUDE`, `WHERE` y sentido— caen bajo la misma salvaguarda al comparar un
+      MODELO, y **los tres a la vez**: la forma empareja y `same_index` decide, asi que si
+      miraran cosas distintas un indice podria emparejarse y acto seguido declararse
+      diferente por algo que el emparejamiento ya habia perdonado. Escribiendo las pruebas
+      salio justo ese descuido en la comparacion, que miraba el sentido cuando no debia.
+
 - **Los indices se leen enteros: `INCLUDE` y `WHERE`.** Esto empezo como una funcion que
   faltaba y resulto ser un FALLO.
     - En SQL Server, `key_ordinal` vale **0** en las columnas `INCLUDE`, y la consulta
@@ -188,8 +211,8 @@ _Última actualización: noviembre 2026._
       base peor de como estaba por algo que el modelo ni siquiera opina. **El dia que el
       disenador aprenda a decirlo, hay que quitar esa salvaguarda**, o seguira callando
       diferencias de verdad.
-    - Lo que sigue faltando: el **orden por columna** (`DESC`). Un indice por `(a DESC)` se
-      sigue leyendo como `(a)`. Es el mismo tipo de fallo y queda pendiente.
+    - El **orden por columna** (`DESC`) faltaba tambien, y se arreglo justo despues: ver la
+      entrada de arriba.
 
 - **Exportar el diagrama como imagen (SVG)**, que es lo que hace falta para meter el
   modelo en un documento, un ticket o un correo. Esta en Base de datos ▸ Exportar diagrama.
@@ -846,8 +869,8 @@ _Última actualización: noviembre 2026._
   copia, con el detalle columna por columna. **PostgreSQL y MySQL / MariaDB siguen sin
   verificar**: el código compila y la parte que no necesita servidor está cubierta por tests,
   pero sus consultas a los catálogos no se han ejecutado nunca contra un servidor real.
-- **El `INCLUDE` y los índices filtrados tampoco se han probado contra SQL Server ni
-  PostgreSQL reales.** El reparto entre clave e incluidas está cubierto por pruebas a
+- **El `INCLUDE`, los índices filtrados y el sentido `DESC` tampoco se han probado contra
+  SQL Server, PostgreSQL ni MySQL reales.** El reparto entre clave e incluidas está cubierto por pruebas a
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
   es que el servidor devuelva esas columnas como se espera. El índice parcial de SQLite sí
   está comprobado contra una base de verdad.

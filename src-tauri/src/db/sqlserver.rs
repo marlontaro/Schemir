@@ -647,6 +647,7 @@ const INDEX_SQL: &str = "\
 SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name,
        i.is_unique AS is_unique, c.name AS col_name,
        ic.is_included_column AS is_included, i.filter_definition AS filter_def,
+       ic.is_descending_key AS is_desc,
        CAST(COALESCE(kc.is_system_named, 0) AS bit) AS is_system_named
 FROM sys.indexes i
 JOIN sys.tables  t ON t.object_id = i.object_id
@@ -690,14 +691,18 @@ fn parse_indexes(rows: &[Row]) -> Vec<Index> {
                     include: Vec::new(),
                     // Viene NULL en los indices sin filtro.
                     filter: row.opt_text("filter_def").map(str::to_string),
+                    descending: Vec::new(),
                 },
             );
         }
         if let Some(ix) = map.get_mut(&key) {
             if row.bool("is_included", false) {
+                // Una columna INCLUDE no se ordena: no es parte de la clave,
+                // asi que no tiene sentido.
                 ix.include.push(col.to_string());
             } else {
                 ix.columns.push(col.to_string());
+                ix.descending.push(row.bool("is_desc", false));
             }
         }
     }
@@ -1103,6 +1108,38 @@ mod tests {
         assert_eq!(ixs[0].columns, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(ixs[0].include, vec!["c".to_string(), "d".to_string()]);
         assert_eq!(ixs[0].filter, None);
+    }
+
+    #[test]
+    fn el_sentido_solo_lo_llevan_las_columnas_de_la_clave() {
+        let fila = |col: &str, incluida: bool, desc: bool| {
+            let mut r = Row::new();
+            r.put("schema_name", Value::Text("dbo".into()));
+            r.put("table_name", Value::Text("C".into()));
+            r.put("index_name", Value::Text("ix1".into()));
+            r.put("is_unique", Value::Bool(false));
+            r.put("col_name", Value::Text(col.into()));
+            r.put("is_included", Value::Bool(incluida));
+            r.put("is_desc", Value::Bool(desc));
+            r.put("filter_def", Value::Null);
+            r
+        };
+        let ixs = parse_indexes(&[
+            fila("a", false, false),
+            fila("b", false, true),
+            fila("c", true, false),
+        ]);
+        assert_eq!(ixs[0].columns, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(ixs[0].include, vec!["c".to_string()]);
+        // Dos sentidos y no tres: la incluida no se ordena, y si se le
+        // apuntara uno la lista quedaria descuadrada con `columns`.
+        assert_eq!(ixs[0].descending, vec![false, true]);
+        assert_eq!(ixs[0].key_signature(), "a,b DESC");
+    }
+
+    #[test]
+    fn la_consulta_pide_el_sentido() {
+        assert!(INDEX_SQL.contains("ic.is_descending_key AS is_desc"), "{INDEX_SQL}");
     }
 
     #[test]

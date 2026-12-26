@@ -161,6 +161,39 @@ pub struct Index {
     /// filas que pasan el filtro.
     #[serde(default)]
     pub filter: Option<String>,
+    /// El sentido de cada columna de `columns`: `true` si es `DESC`.
+    ///
+    /// Paralela a `columns`, y **puede ser más corta o estar vacía**: lo que
+    /// falta se lee como ascendente. Por eso nunca se compara ni se recorre
+    /// directamente, sino con `key_columns`, que empareja las dos listas. Si
+    /// se mirase a pelo, un motor que devuelve `[false, false]` y otro que
+    /// devuelve `[]` dirían que el mismo índice es distinto.
+    #[serde(default)]
+    pub descending: Vec<bool>,
+}
+
+impl Index {
+    /// La clave como pares `(columna, descendente)`.
+    ///
+    /// Es la única forma de leerla: `columns` y `descending` son dos listas
+    /// que podrían descuadrarse, y esto las empareja siempre igual, tratando
+    /// lo que falte en `descending` como ascendente.
+    pub fn key_columns(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.as_str(), self.descending.get(i).copied().unwrap_or(false)))
+    }
+
+    /// La clave escrita como texto, para compararla y para emparejar índices.
+    /// Sale igual con `descending` vacía que con todo `false`, que es lo que
+    /// significan las dos cosas.
+    pub fn key_signature(&self) -> String {
+        self.key_columns()
+            .map(|(c, d)| if d { format!("{c} DESC") } else { c.to_string() })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 /// Una restricción CHECK sobre una tabla.

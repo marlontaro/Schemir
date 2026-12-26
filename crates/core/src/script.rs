@@ -669,7 +669,13 @@ fn split_qualified(qn: &str) -> (&str, &str) {
 fn create_index(d: Dialect, idx: &Index) -> String {
     let (schema, table) = split_qualified(&idx.table);
     let uniq = if idx.is_unique { "UNIQUE " } else { "" };
-    let cols = idx.columns.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", ");
+    // Por `key_columns` y no por `columns`: es lo que empareja cada columna
+    // con su sentido sin que las dos listas puedan descuadrarse.
+    let cols = idx
+        .key_columns()
+        .map(|(c, desc)| if desc { format!("{} DESC", d.quote(c)) } else { d.quote(c) })
+        .collect::<Vec<_>>()
+        .join(", ");
 
     // El INCLUDE solo lo entienden SQL Server y PostgreSQL. En los otros se
     // calla en vez de inventarselo: escribirlo como columnas de la clave daria
@@ -784,7 +790,14 @@ fn index_key(i: &Index) -> String {
     format!("{}.{}", i.table, i.name)
 }
 fn same_index(a: &Index, b: &Index, o: &CompareOptions) -> bool {
-    a.columns == b.columns
+    let misma_clave = if o.ignore_index_extras {
+        // Comparando un MODELO, el sentido tampoco se mira: el disenador no
+        // sabe decirlo, y recrear el indice sin el lo dejaria peor.
+        a.columns == b.columns
+    } else {
+        a.key_signature() == b.key_signature()
+    };
+    misma_clave
         && a.is_unique == b.is_unique
         && (o.ignore_index_extras || (a.include == b.include && a.filter == b.filter))
 }
@@ -1282,6 +1295,62 @@ mod tests {
     }
 
     #[test]
+    fn el_desc_se_escribe_en_la_columna_que_toca() {
+        use crate::model::Index;
+        let ix = Index {
+            name: "ix1".into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: vec!["a".into(), "b".into(), "c".into()],
+            is_unique: false,
+            include: vec![],
+            filter: None,
+            // Solo la de en medio baja.
+            descending: vec![false, true, false],
+        };
+        let a = Schema { indexes: vec![ix], ..Default::default() };
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let s = generate_sync_script(&a, &Schema::default(), d);
+            assert!(s.contains("DESC"), "{d:?}: {s}");
+            // Y solo una: las otras dos no llevan sentido escrito.
+            assert_eq!(s.matches(" DESC").count(), 1, "{d:?}: {s}");
+        }
+        let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(s.contains("([a], [b] DESC, [c])"), "{s}");
+    }
+
+    /// Cambiar el sentido es cambiar el indice, y hay que recrearlo.
+    #[test]
+    fn cambiar_el_sentido_recrea_el_indice() {
+        use crate::model::Index;
+        let base = Index {
+            name: "ix1".into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: vec!["a".into()],
+            is_unique: false,
+            include: vec![],
+            filter: None,
+            descending: vec![],
+        };
+        let baja = Index { descending: vec![true], ..base.clone() };
+        let a = Schema { indexes: vec![baja], ..Default::default() };
+        let b = Schema { indexes: vec![base.clone()], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(s.contains("DROP INDEX") && s.contains("[a] DESC"), "{s}");
+
+        // Pero no al comparar un MODELO, que no sabe decirlo.
+        let o = CompareOptions { ignore_index_extras: true, ..Default::default() };
+        let m = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &o);
+        assert!(!m.contains("DROP INDEX"), "{m}");
+
+        // Y `[]` frente a `[false]` no es un cambio.
+        let igual = Schema { indexes: vec![Index { descending: vec![false], ..base }], ..Default::default() };
+        let s2 = generate_sync_script(&igual, &b, Dialect::SqlServer);
+        assert!(!s2.contains("DROP INDEX"), "{s2}");
+    }
+
+    #[test]
     fn el_include_y_el_filtro_se_escriben_donde_existen() {
         use crate::model::Index;
         let ix = Index {
@@ -1292,6 +1361,7 @@ mod tests {
             is_unique: false,
             include: vec!["c".into(), "d".into()],
             filter: Some("[activo] = 1".into()),
+            descending: vec![],
         };
         let a = Schema { indexes: vec![ix.clone()], ..Default::default() };
 
@@ -1326,6 +1396,7 @@ mod tests {
             is_unique: false,
             include: vec![],
             filter: None,
+            descending: vec![],
         };
         let con = Index { include: vec!["c".into()], ..base.clone() };
         let a = Schema { indexes: vec![con], ..Default::default() };
@@ -1346,7 +1417,7 @@ mod tests {
     fn script_crea_indice_faltante() {
         use crate::model::Index;
         let a = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, include: vec![], filter: None }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
@@ -1378,7 +1449,7 @@ mod tests {
     fn script_dropea_indice_sobrante() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::Postgres);
@@ -1401,7 +1472,7 @@ mod tests {
         // del diff para que la interfaz pueda casarlas y permitir la selección.
         let a = Schema {
             tables: vec![table("Clientes", vec![col("Id", "int", false)])],
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, include: vec![], filter: None }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let units = generate_sync_units(&a, &Schema::default(), Dialect::SqlServer);
@@ -1671,7 +1742,7 @@ mod tests {
     fn mysql_dropea_indice_indicando_la_tabla() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::MySql);
@@ -1908,6 +1979,7 @@ mod tests {
             is_unique: true,
             include: vec![],
             filter: None,
+            descending: vec![],
         };
         let a = Schema { indexes: vec![uq("UQ__Producto__AAAA1111")], ..Default::default() };
         let b = Schema { indexes: vec![uq("UQ__Producto__BBBB2222")], ..Default::default() };
@@ -1928,6 +2000,7 @@ mod tests {
             is_unique: false,
             include: vec![],
             filter: None,
+            descending: vec![],
         };
         let a = Schema { indexes: vec![ix("IX_Nuevo")], ..Default::default() };
         let b = Schema { indexes: vec![ix("IX_Viejo")], ..Default::default() };

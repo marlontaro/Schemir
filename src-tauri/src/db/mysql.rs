@@ -444,19 +444,22 @@ async fn read_foreign_keys(conn: &mut Conn) -> DbResult<Vec<ForeignKey>> {
 /// no parezca igual que otro cuando no lo es.
 const INDEX_SQL: &str = "\
 SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE,
-       COALESCE(COLUMN_NAME, CONCAT('(expresión ', SEQ_IN_INDEX, ')'))
+       COALESCE(COLUMN_NAME, CONCAT('(expresión ', SEQ_IN_INDEX, ')')),
+       -- 'D' es descendente, 'A' ascendente y NULL «sin ordenar» (HASH, por
+       -- ejemplo), que aqui vale lo mismo que ascendente.
+       (COLLATION = 'D')
 FROM information_schema.STATISTICS
 WHERE INDEX_NAME <> 'PRIMARY'
   AND TABLE_SCHEMA NOT IN (SYSTEM_SCHEMAS)
 ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX";
 
-type IndexRow = (String, String, String, i64, String);
+type IndexRow = (String, String, String, i64, String, Option<bool>);
 
 async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
     let rows: Vec<IndexRow> = conn.query(expand(INDEX_SQL)).await?;
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, Index> = BTreeMap::new();
-    for (schema, table, iname, non_unique, col) in rows {
+    for (schema, table, iname, non_unique, col, desc) in rows {
         let key = format!("{schema}.{table}.{iname}");
         if !map.contains_key(&key) {
             order.push(key.clone());
@@ -471,11 +474,13 @@ async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
                     // MySQL no tiene ni INCLUDE ni indices parciales.
                     include: Vec::new(),
                     filter: None,
+                    descending: Vec::new(),
                 },
             );
         }
         if let Some(ix) = map.get_mut(&key) {
             ix.columns.push(col);
+            ix.descending.push(desc.unwrap_or(false));
         }
     }
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())

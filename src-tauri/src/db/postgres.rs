@@ -282,7 +282,10 @@ SELECT ns.nspname AS schema_name, t.relname AS table_name, i.relname AS index_na
        -- romper la lectura entera, y se cae a `indnatts`, que en esas
        -- versiones es lo correcto porque INCLUDE todavia no existia.
        (k.ord > COALESCE((to_jsonb(ix) ->> 'indnkeyatts')::int, ix.indnatts)) AS is_included,
-       pg_get_expr(ix.indpred, ix.indrelid) AS filter_def
+       pg_get_expr(ix.indpred, ix.indrelid) AS filter_def,
+       -- El bit 0 de `indoption` es DESC. El vector va indexado desde 0 y
+       -- `WITH ORDINALITY` cuenta desde 1, de ahi el -1.
+       ((ix.indoption[k.ord - 1] & 1) = 1) AS is_desc
 FROM pg_index ix
 JOIN pg_class i ON i.oid = ix.indexrelid
 JOIN pg_class t ON t.oid = ix.indrelid
@@ -314,14 +317,17 @@ async fn read_indexes(client: &Client) -> DbResult<Vec<Index>> {
                     is_unique: row.get("is_unique"),
                     include: Vec::new(),
                     filter: row.get("filter_def"),
+                    descending: Vec::new(),
                 },
             );
         }
         if let Some(ix) = map.get_mut(&key) {
             if row.get::<_, Option<bool>>("is_included").unwrap_or(false) {
+                // Una columna INCLUDE no se ordena.
                 ix.include.push(row.get("col_name"));
             } else {
                 ix.columns.push(row.get("col_name"));
+                ix.descending.push(row.get::<_, Option<bool>>("is_desc").unwrap_or(false));
             }
         }
     }

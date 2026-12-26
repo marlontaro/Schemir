@@ -460,15 +460,33 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
             if origin == "pk" {
                 continue; // el índice de la PK se compara como clave primaria
             }
-            let info_sql = format!("PRAGMA index_info(\"{}\")", iname.replace('"', "\"\""));
+            // `index_xinfo` y no `index_info` porque es el unico que trae el
+            // sentido de cada columna. A cambio lista tambien las que SQLite
+            // le pega por dentro al indice (el rowid, la clave primaria), que
+            // vienen con `key = 0` y no son parte de la clave que escribio
+            // nadie: de ahi el filtro.
+            let info_sql = format!("PRAGMA index_xinfo(\"{}\")", iname.replace('"', "\"\""));
             let mut s2 = conn.prepare(&info_sql)?;
-            // Columnas: seqno, cid, name
-            let cols: Vec<String> = s2
-                .query_map([], |r| r.get::<_, Option<String>>("name"))?
-                .collect::<Result<Vec<Option<String>>, _>>()?
-                .into_iter()
-                .flatten()
-                .collect();
+            // Columnas: seqno, cid, name, desc, coll, key
+            let filas: Vec<(Option<String>, i64, i64)> = s2
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>("name")?,
+                        r.get::<_, i64>("desc")?,
+                        r.get::<_, i64>("key")?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            let mut cols: Vec<String> = Vec::new();
+            let mut sentidos: Vec<bool> = Vec::new();
+            for (nombre, desc, key) in filas {
+                if key == 0 {
+                    continue;
+                }
+                let Some(n) = nombre else { continue };
+                cols.push(n);
+                sentidos.push(desc != 0);
+            }
             // El DDL solo se pide si el indice es parcial; para los demas no
             // hay nada que sacar de el.
             let filter = if parcial != 0 {
@@ -492,6 +510,7 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
                 // SQLite no tiene INCLUDE.
                 include: Vec::new(),
                 filter,
+                descending: sentidos,
             });
         }
     }
@@ -646,6 +665,38 @@ mod tests {
         assert_eq!(parse_index_filter("CREATE INDEX i ON t (nota) -- WHERE no\n"), None);
         // Ni uno pegado a otra palabra.
         assert_eq!(parse_index_filter("CREATE INDEX i ON t (wherever)"), None);
+    }
+
+    #[test]
+    fn lee_el_sentido_de_cada_columna_de_una_base_de_verdad() {
+        let dir = std::env::temp_dir().join(format!("schemir_ixd_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("d.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE evento (id INTEGER PRIMARY KEY, fecha TEXT, sala TEXT);
+                 CREATE INDEX ix_mixto ON evento (sala, fecha DESC);
+                 CREATE INDEX ix_sube ON evento (fecha);",
+            )
+            .unwrap();
+        }
+        let sch = read_schema(&path.to_string_lossy()).unwrap();
+
+        let m = sch.indexes.iter().find(|i| i.name == "ix_mixto").expect("falta ix_mixto");
+        assert_eq!(m.columns, vec!["sala".to_string(), "fecha".to_string()]);
+        assert_eq!(m.descending, vec![false, true], "solo la segunda baja: {m:?}");
+        assert_eq!(m.key_signature(), "sala,fecha DESC");
+
+        // Y el que no lleva sentido no inventa ninguno.
+        let a = sch.indexes.iter().find(|i| i.name == "ix_sube").expect("falta ix_sube");
+        assert_eq!(a.key_signature(), "fecha");
+
+        // `index_xinfo` lista ademas las columnas que SQLite pega por dentro
+        // (el rowid); si el filtro por `key` fallara, apareceria aqui.
+        assert_eq!(a.columns.len(), 1, "se colo una columna interna: {a:?}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

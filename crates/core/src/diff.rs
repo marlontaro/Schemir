@@ -100,10 +100,11 @@ pub struct CompareOptions {
     /// compararlo. Para comparar un MODELO contra una base; entre dos bases no
     /// hace falta, porque las dos vienen del mismo lector.
     pub normalize_defaults: bool,
-    /// No mirar el `INCLUDE` ni el `WHERE` de un índice al compararlo.
+    /// No mirar el `INCLUDE`, el `WHERE` ni el sentido (`DESC`) de un índice
+    /// al compararlo.
     ///
     /// Para comparar un MODELO contra una base. El diseñador todavía no sabe
-    /// decir ninguna de las dos cosas, así que sin esto un índice con
+    /// decir ninguna de las tres cosas, así que sin esto un índice con
     /// `INCLUDE` saldría como diferencia y el script lo recrearía SIN él:
     /// dejaría la base peor de como estaba por algo que el modelo ni siquiera
     /// opina. Entre dos bases va apagada, porque ahí las dos lo saben decir.
@@ -513,14 +514,19 @@ pub(crate) fn index_name_key(i: &Index) -> String {
 /// otra manera. El `\u{1}` no puede aparecer en un identificador real, así que
 /// separa los campos sin riesgo de que dos formas distintas coincidan.
 pub(crate) fn index_shape(i: &Index, o: &CompareOptions) -> String {
-    // El INCLUDE y el filtro entran en la forma. Si no, dos indices que se
-    // llaman igual por obra del motor y solo se diferencian en eso se
-    // emparejarian como si fueran el mismo.
+    // El INCLUDE, el filtro y el sentido entran en la forma. Si no, dos
+    // indices que se llaman igual por obra del motor y solo se diferencian en
+    // eso se emparejarian como si fueran el mismo.
+    //
+    // Con `ignore_index_extras` se quitan los tres, y los tres a la vez: la
+    // forma empareja y `same_index` decide si hay diferencia, asi que si
+    // miraran cosas distintas un indice podria emparejarse y acto seguido
+    // declararse diferente por algo que el emparejamiento ya habia perdonado.
     format!(
         "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
         i.table,
         i.is_unique,
-        i.columns.join(","),
+        if o.ignore_index_extras { i.columns.join(",") } else { i.key_signature() },
         if o.ignore_index_extras { String::new() } else { i.include.join(",") },
         if o.ignore_index_extras { "" } else { i.filter.as_deref().unwrap_or("") }
     )
@@ -540,8 +546,21 @@ fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>, o: &
             (Some(l), Some(r)) => {
                 let name = index_name_key(l);
                 let mut details = vec![];
-                if l.columns != r.columns {
-                    details.push(FieldDiff { field: "columnas".into(), left: Some(l.columns.join(", ")), right: Some(r.columns.join(", ")) });
+                // Por la firma y no por `columns`: asi el sentido de cada
+                // columna cuenta, y una lista de sentidos vacia vale igual
+                // que una toda ascendente. Comparando un MODELO se mira solo
+                // el nombre, igual que hacen `index_shape` y `same_index`: los
+                // tres tienen que mirar LO MISMO, o un indice se emparejaria
+                // por un criterio y se declararia diferente por otro.
+                let clave = |i: &Index| {
+                    if o.ignore_index_extras { i.columns.join(",") } else { i.key_signature() }
+                };
+                if clave(l) != clave(r) {
+                    details.push(FieldDiff {
+                        field: "columnas".into(),
+                        left: Some(clave(l).replace(',', ", ")),
+                        right: Some(clave(r).replace(',', ", ")),
+                    });
                 }
                 if !o.ignore_index_extras && l.include != r.include {
                     details.push(FieldDiff { field: "incluidas".into(), left: Some(l.include.join(", ")), right: Some(r.include.join(", ")) });
@@ -730,11 +749,68 @@ mod tests {
             is_unique: false,
             include: incl.iter().map(|c| c.to_string()).collect(),
             filter: filtro.map(str::to_string),
+            descending: vec![],
         }
     }
 
     /// Un indice por (a) INCLUDE (c) y otro por (a) no son el mismo indice:
     /// ocupan distinto y sirven para consultas distintas.
+    #[test]
+    /// La trampa de tener dos listas paralelas: un motor puede devolver
+    /// `[false, false]` y otro `[]`, y las dos cosas significan lo mismo. Si
+    /// se compararan a pelo, el mismo indice saldria distinto cada vez.
+    #[test]
+    fn la_lista_de_sentidos_vacia_vale_igual_que_toda_ascendente() {
+        let vacia = Index { descending: vec![], ..idx("ix1", &["a", "b"], &[], None) };
+        let explicita = Index { descending: vec![false, false], ..idx("ix1", &["a", "b"], &[], None) };
+        assert_eq!(vacia.key_signature(), explicita.key_signature());
+        let o = CompareOptions::default();
+        assert_eq!(index_shape(&vacia, &o), index_shape(&explicita, &o));
+
+        let r = compare_schemas(
+            &Schema { indexes: vec![vacia], ..Default::default() },
+            &Schema { indexes: vec![explicita], ..Default::default() },
+        );
+        let ix = r.objects.iter().find(|x| x.object_type == "Índice").unwrap();
+        assert_eq!(ix.status, DiffStatus::Equal, "{:?}", ix.details);
+
+        // Y una mas corta que `columns` se completa con ascendentes, no falla.
+        let corta = Index { descending: vec![true], ..idx("ix1", &["a", "b"], &[], None) };
+        assert_eq!(corta.key_signature(), "a DESC,b");
+    }
+
+    /// Un indice por (a DESC) y otro por (a) no son el mismo indice: recorren
+    /// al reves, y eso cambia para que consultas sirven.
+    #[test]
+    fn el_sentido_de_la_columna_cuenta_como_diferencia() {
+        let baja = Index { descending: vec![true], ..idx("ix1", &["a"], &[], None) };
+        let sube = idx("ix1", &["a"], &[], None);
+        let r = compare_schemas(
+            &Schema { indexes: vec![baja.clone()], ..Default::default() },
+            &Schema { indexes: vec![sube.clone()], ..Default::default() },
+        );
+        let ix = r.objects.iter().find(|x| x.object_type == "Índice").unwrap();
+        assert_eq!(ix.status, DiffStatus::Different, "{:?}", ix);
+        let d = ix.details.iter().find(|d| d.field == "columnas").expect("sin detalle");
+        assert_eq!(d.left.as_deref(), Some("a DESC"));
+        assert_eq!(d.right.as_deref(), Some("a"));
+
+        // La forma tambien lo distingue, para que no se emparejen a ciegas.
+        let o = CompareOptions::default();
+        assert_ne!(index_shape(&baja, &o), index_shape(&sube, &o));
+
+        // Comparando un MODELO se calla: el disenador no sabe decir DESC.
+        let m = CompareOptions { ignore_index_extras: true, ..Default::default() };
+        assert_eq!(index_shape(&baja, &m), index_shape(&sube, &m));
+        let r2 = compare_schemas_opts(
+            &Schema { indexes: vec![baja], ..Default::default() },
+            &Schema { indexes: vec![sube], ..Default::default() },
+            &m,
+        );
+        let ix2 = r2.objects.iter().find(|x| x.object_type == "Índice").unwrap();
+        assert_eq!(ix2.status, DiffStatus::Equal, "{:?}", ix2.details);
+    }
+
     #[test]
     fn el_include_y_el_filtro_cuentan_como_diferencia() {
         let izq = Schema { indexes: vec![idx("ix1", &["a"], &["c"], None)], ..Default::default() };
@@ -891,7 +967,7 @@ mod tests {
     fn indice_solo_en_izquierda() {
         use crate::model::Index;
         let left = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, include: vec![], filter: None }],
+            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let r = compare_schemas(&left, &Schema::default());
@@ -998,6 +1074,7 @@ mod tests {
             is_unique: true,
             include: vec![],
             filter: None,
+            descending: vec![],
         }
     }
 
