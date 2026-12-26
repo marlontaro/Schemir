@@ -886,6 +886,24 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Permisos.** Se leen en los tres motores que tienen usuarios y se comparan, pero la opción
+  nace **apagada**: quien compara dos bases para igualarlas casi nunca quiere igualar también
+  quién puede entrar en ellas, y los usuarios de desarrollo y los de producción no son los
+  mismos ni deben serlo. Los `GRANT` que falten se escriben; los `REVOKE` salen **comentados**,
+  y no por falta de ganas: quitarle a alguien un permiso es la única operación de todo el
+  script cuyo error deja a una **persona** fuera de la base, y un permiso de más en el destino
+  puede estar ahí porque alguien lo puso a mano por un motivo que el origen no sabe. Se
+  escribe para que se vea, y se deja comentado para que lo descomente quien sí lo sabe.
+- **Secuencias y tipos definidos por el usuario.** Leer los tipos no servía de nada hasta que
+  el generador supo ordenar por dependencias: una columna de un tipo que todavía no existe no
+  se puede crear. Ahora salen los primeros del script, y los sobrantes se sueltan los últimos,
+  al revés y por el mismo motivo. Una secuencia tiene **estado**, así que cambiarla es un
+  `ALTER` y no un `DROP` + `CREATE`: recrearla la devolvería a su arranque y cualquier tabla
+  que tire de ella empezaría a repetir números. Reiniciarla se deja **comentado**. No se lee
+  por dónde va —es su estado, no lo que la secuencia es— ni cuenta el `cache`, que es una
+  decisión de rendimiento del servidor. MySQL y SQLite no los tienen y ahí la lista queda
+  vacía: fingir una secuencia con una tabla de un contador daría algo que se parece y no se
+  comporta igual bajo concurrencia, que es justo para lo que sirve.
 - **El guardia distingue ensanchar de estrechar.** Pasar de `varchar(400)` a `varchar(800)`
   no puede truncar nada —lo que cabía en 400 cabe en 800— y antes detenía el script igual
   que un estrechamiento. Lo malo no era el aviso de más: era que para seguir había que apagar
@@ -1029,7 +1047,6 @@ El hueco que queda de aquellos dos es el del modelo común: de cada columna guar
 tipo, nulabilidad, valor por defecto, posición, si es parte de la clave primaria y cómo se
 autogenera — pero nada más —.
 
-- **Más objetos:** secuencias, tipos definidos por usuario, permisos.
 
 ## 🚀 Funcionalidad grande
 

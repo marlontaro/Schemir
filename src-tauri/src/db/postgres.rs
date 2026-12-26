@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
+    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::{Client, Config};
@@ -300,6 +300,48 @@ async fn read_user_types(client: &Client) -> DbResult<Vec<UserType>> {
         .collect())
 }
 
+/// Los permisos de las tablas, vistas y secuencias del esquema.
+///
+/// De `information_schema.role_table_grants` y no de `table_privileges`: la
+/// primera trae tambien el permiso cuyo dueño no es quien consulta, que es
+/// justo el caso que interesa cuando se compara una base ajena.
+///
+/// Los del propio dueño del objeto quedan fuera: PostgreSQL se los da solos al
+/// crearlo, no los puso nadie, y listarlos pondria siete lineas por tabla que
+/// en el destino van a estar igual de todos modos.
+const GRANT_SQL: &str = "\
+SELECT g.grantee AS grantee, g.privilege_type AS privilege,
+       g.table_schema || '.' || g.table_name AS object_name,
+       'table' AS object_type,
+       (g.is_grantable = 'YES') AS with_grant
+FROM information_schema.role_table_grants g
+JOIN pg_class c ON c.relname = g.table_name
+JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = g.table_schema
+WHERE g.table_schema NOT IN ('pg_catalog','information_schema')
+  AND g.grantee <> 'PUBLIC'
+  AND g.grantee <> pg_get_userbyid(c.relowner)
+ORDER BY g.grantee, g.table_schema, g.table_name, g.privilege_type";
+
+async fn read_grants(client: &Client) -> DbResult<Vec<Grant>> {
+    let rows = match client.query(GRANT_SQL, &[]).await {
+        Ok(r) => r,
+        // Sin permiso para leer el catalogo de permisos, la lista queda vacia.
+        // Plantarse aqui dejaria sin comparar una base entera por algo que el
+        // usuario ni siquiera pidio mirar.
+        Err(_) => return Ok(Vec::new()),
+    };
+    Ok(rows
+        .iter()
+        .map(|r| Grant {
+            grantee: r.get("grantee"),
+            privilege: r.get("privilege"),
+            object: r.get("object_name"),
+            object_type: r.get("object_type"),
+            with_grant: r.get("with_grant"),
+        })
+        .collect())
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
     let tables = read_tables(&client).await?;
@@ -310,6 +352,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let triggers = read_triggers(&client).await?;
     let sequences = read_sequences(&client).await?;
     let user_types = read_user_types(&client).await?;
+    let grants = read_grants(&client).await?;
     Ok(Schema {
         engine_label: format!("PostgreSQL · {}", cfg.database),
         tables,
@@ -322,6 +365,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         triggers,
         sequences,
         user_types,
+        grants,
     })
 }
 

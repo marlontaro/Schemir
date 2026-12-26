@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, Schema, Sequence, Table, Trigger, UserType};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Grant, Identity, Index, Routine, Schema, Sequence, Table, Trigger, UserType};
 use crate::Dialect;
 
 /// Estado de un objeto al comparar los dos esquemas.
@@ -153,6 +153,14 @@ pub struct CompareOptions {
     /// cuelgan de ninguna tabla.
     #[serde(default = "si")]
     pub objects: bool,
+    /// Comparar permisos.
+    ///
+    /// Aparte de `objects` y no dentro, porque quien compara dos bases para
+    /// igualarlas casi nunca quiere igualar también quién puede entrar en
+    /// ellas: los usuarios de desarrollo y los de producción no son los mismos
+    /// y no deben serlo.
+    #[serde(default)]
+    pub grants: bool,
 }
 
 impl Default for CompareOptions {
@@ -177,6 +185,11 @@ impl Default for CompareOptions {
             primary_keys: true,
             triggers: true,
             objects: true,
+            // Apagado por omisión, al revés que los demás. Quien compara dos
+            // bases para igualarlas casi nunca quiere igualar también quién
+            // puede entrar en ellas, y encenderlo de serie llenaría el informe
+            // de diferencias de usuarios que no deben coincidir.
+            grants: false,
         }
     }
 }
@@ -220,6 +233,9 @@ pub fn compare_schemas_opts(left: &Schema, right: &Schema, o: &CompareOptions) -
     if o.objects {
         diff_sequences(&left.sequences, &right.sequences, &mut objects);
         diff_user_types(&left.user_types, &right.user_types, o, &mut objects);
+    }
+    if o.grants {
+        diff_grants(&left.grants, &right.grants, &mut objects);
     }
 
     // Orden estable y predecible: primero por tipo, luego por nombre.
@@ -760,6 +776,44 @@ fn diff_user_types(left: &[UserType], right: &[UserType], o: &CompareOptions, ou
                 campo("valores", Some(l.values.join(", ")), Some(r.values.join(", ")));
                 let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Tipo".into(), name, status, details }
+            }
+            (None, None) => unreachable!(),
+        };
+        out.push(diff);
+    }
+}
+
+/// Compara permisos.
+///
+/// El nombre que se muestra junta a quién y qué: «ventas_app: SELECT» sobre un
+/// objeto. Sin el a quién, la lista diría tres veces «SELECT» y no se sabría de
+/// quién se habla.
+fn diff_grants(left: &[Grant], right: &[Grant], out: &mut Vec<ObjectDiff>) {
+    let lm: BTreeMap<String, &Grant> = left.iter().map(|g| (g.key(), g)).collect();
+    let rm: BTreeMap<String, &Grant> = right.iter().map(|g| (g.key(), g)).collect();
+    for clave in union_keys(&lm, &rm) {
+        let g = lm.get(&clave).or_else(|| rm.get(&clave)).copied().expect("la clave sale de uno de los dos");
+        let name = if g.object.is_empty() {
+            format!("{}: {}", g.grantee, g.privilege)
+        } else {
+            format!("{}: {} ON {}", g.grantee, g.privilege, g.object)
+        };
+        let diff = match (lm.get(&clave), rm.get(&clave)) {
+            (Some(_), None) => ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
+            (None, Some(_)) => ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), Some(r)) => {
+                let same = l.with_grant == r.with_grant;
+                let details = if same {
+                    vec![]
+                } else {
+                    vec![FieldDiff {
+                        field: "puede concederlo".into(),
+                        left: Some(l.with_grant.to_string()),
+                        right: Some(r.with_grant.to_string()),
+                    }]
+                };
+                let status = if same { DiffStatus::Equal } else { DiffStatus::Different };
+                ObjectDiff { object_type: "Permiso".into(), name, status, details }
             }
             (None, None) => unreachable!(),
         };

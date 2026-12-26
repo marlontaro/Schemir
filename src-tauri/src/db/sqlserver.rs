@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Index, Sequence, UserType, UserTypeKind,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
     Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
@@ -166,6 +166,44 @@ fn parse_user_types(rows: &[Row]) -> Vec<UserType> {
         .collect()
 }
 
+/// Los permisos, de `sys.database_permissions`.
+///
+/// Solo los CONCEDIDOS (`GRANT` y `GRANT_WITH_GRANT_OPTION`). Un `DENY` queda
+/// fuera a proposito: en SQL Server un DENY gana a cualquier GRANT, y
+/// traducirlo a la falta de un permiso diria algo distinto de lo que es. Hasta
+/// que se pueda expresar tal cual, es mas honesto no decir nada de el que
+/// decirlo mal.
+///
+/// Los de los roles del sistema tampoco: `public` lo tiene todo el mundo y
+/// `dbo` es el dueño.
+const GRANT_SQL: &str = "\
+SELECT pr.name AS grantee, p.permission_name AS privilege,
+       CASE WHEN p.class = 0 THEN ''
+            WHEN p.class = 3 THEN SCHEMA_NAME(p.major_id)
+            ELSE ISNULL(OBJECT_SCHEMA_NAME(p.major_id), '') + '.' + ISNULL(OBJECT_NAME(p.major_id), '')
+       END AS object_name,
+       CASE WHEN p.class = 3 THEN 'schema' WHEN p.class = 0 THEN '' ELSE 'table' END AS object_type,
+       CASE WHEN p.state = 'W' THEN 1 ELSE 0 END AS with_grant
+FROM sys.database_permissions p
+JOIN sys.database_principals pr ON pr.principal_id = p.grantee_principal_id
+WHERE p.state IN ('G','W')
+  AND pr.name NOT IN ('public','dbo')
+  AND pr.type NOT IN ('R')
+ORDER BY pr.name, object_name, p.permission_name";
+
+fn parse_grants(rows: &[Row]) -> Vec<Grant> {
+    rows.iter()
+        .map(|r| Grant {
+            grantee: r.text("grantee").to_string(),
+            privilege: r.text("privilege").to_string(),
+            // Un objeto que ya no existe deja el nombre en «.»: se limpia.
+            object: r.text("object_name").trim_matches('.').to_string(),
+            object_type: r.text("object_type").to_string(),
+            with_grant: r.int("with_grant", 0) != 0,
+        })
+        .collect()
+}
+
 /// Lee el esquema completo: tablas+columnas y objetos con cuerpo SQL.
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let raw = fetch(cfg).await?;
@@ -177,6 +215,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let triggers = parse_triggers(&raw.triggers);
     let sequences = parse_sequences(&raw.sequences);
     let user_types = parse_user_types(&raw.user_types);
+    let grants = parse_grants(&raw.grants);
     Ok(Schema {
         engine_label: format!("SQL Server · {}", cfg.database),
         tables,
@@ -189,6 +228,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         triggers,
         sequences,
         user_types,
+        grants,
     })
 }
 
@@ -892,6 +932,7 @@ struct RawSchema {
     triggers: Vec<Row>,
     sequences: Vec<Row>,
     user_types: Vec<Row>,
+    grants: Vec<Row>,
 }
 
 /// Lee todas las filas del esquema por el transporte que corresponda.
@@ -948,6 +989,7 @@ mod tds {
             triggers: rows(&mut c, TRIGGER_SQL).await?,
             sequences: rows(&mut c, SEQ_SQL).await?,
             user_types: rows(&mut c, UTYPE_SQL).await?,
+            grants: rows(&mut c, GRANT_SQL).await?,
         })
     }
 
@@ -1100,6 +1142,7 @@ mod odbc {
             triggers: rows(&c, TRIGGER_SQL)?,
             sequences: rows(&c, SEQ_SQL)?,
             user_types: rows(&c, UTYPE_SQL)?,
+            grants: rows(&c, GRANT_SQL)?,
         })
     }
 

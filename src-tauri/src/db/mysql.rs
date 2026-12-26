@@ -20,7 +20,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
 use schemir_core::{
     CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
-    Routine, RoutineKind, Schema, Table, Trigger, Computed, DATA_ROW_CAP,
+    Grant, Routine, RoutineKind, Schema, Table, Trigger, Computed, DATA_ROW_CAP,
 };
 
 use super::{ConnectionConfig, DbResult};
@@ -216,6 +216,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let indexes = read_indexes(&mut conn).await?;
     let checks = read_checks(&mut conn).await?;
     let triggers = read_triggers(&mut conn).await?;
+    let grants = read_grants(&mut conn).await?;
     conn.disconnect().await?;
     Ok(Schema {
         engine_label: format!("MySQL · {}", cfg.database),
@@ -231,6 +232,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         // fingir una secuencia con una tabla de un contador daría algo que se
         // parece y no se comporta igual bajo concurrencia, que es justo para lo
         // que sirve una secuencia.
+        grants,
         sequences: Vec::new(),
         user_types: Vec::new(),
     })
@@ -313,6 +315,45 @@ fn flush(out: &mut Vec<String>, buf: &mut String) {
 /// `COLUMN_TYPE` (y no `DATA_TYPE`) porque es el que trae el tipo completo:
 /// `varchar(50)`, `decimal(10,2)`, `int unsigned`…
 /// `EXTRA` hace falta para saber si el valor por defecto es una expresión.
+/// Los permisos de las tablas.
+///
+/// De `information_schema.TABLE_PRIVILEGES` y no de `SHOW GRANTS`: lo segundo
+/// hay que pedirlo usuario por usuario, exige saber antes quienes son, y
+/// devuelve texto que habria que volver a analizar. Aqui ya vienen en filas.
+///
+/// A cambio no salen los permisos de la BASE entera, solo los de cada tabla:
+/// `information_schema` no los da en forma de filas por tabla. Es lo que se
+/// puede leer sin pedirle al usuario permiso sobre la base `mysql`, y pedirselo
+/// seria pedirle mucho para comparar dos esquemas.
+const GRANT_SQL: &str = "\
+SELECT GRANTEE, PRIVILEGE_TYPE, CONCAT(TABLE_SCHEMA, '.', TABLE_NAME) AS OBJ, IS_GRANTABLE \
+FROM information_schema.TABLE_PRIVILEGES \
+WHERE TABLE_SCHEMA NOT IN (SYSTEM_SCHEMAS) \
+ORDER BY GRANTEE, OBJ, PRIVILEGE_TYPE";
+
+async fn read_grants(conn: &mut Conn) -> DbResult<Vec<Grant>> {
+    let filas: Vec<(String, String, String, String)> = match conn.query(expand(GRANT_SQL)).await {
+        Ok(f) => f,
+        // Sin permiso para leer el catalogo de permisos, la lista queda vacia:
+        // plantarse aqui dejaria sin comparar una base entera por algo que el
+        // usuario ni siquiera pidio mirar.
+        Err(_) => return Ok(Vec::new()),
+    };
+    Ok(filas
+        .into_iter()
+        .map(|(quien, priv_, obj, grantable)| Grant {
+            // Llega como `'app'@'%'`, que es como MySQL lo quiere escrito en el
+            // GRANT: se deja tal cual, porque entrecomillarlo otra vez lo
+            // romperia.
+            grantee: quien,
+            privilege: priv_,
+            object: obj,
+            object_type: "table".into(),
+            with_grant: grantable.eq_ignore_ascii_case("YES"),
+        })
+        .collect())
+}
+
 const TABLES_SQL: &str = "\
 SELECT c.TABLE_SCHEMA, c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE,
        c.IS_NULLABLE, c.COLUMN_DEFAULT, c.ORDINAL_POSITION,

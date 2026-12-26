@@ -11,7 +11,7 @@ use crate::diff::{
     check_shape, columns_equal, fk_sig, index_name_key, index_shape, normalize_def,
     pair_objects, pk_columns, CompareOptions, DiffStatus,
 };
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, UserType, UserTypeKind};
+use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Grant, Schema, Sequence, Table, Trigger, UserType, UserTypeKind};
 
 /// Dialecto SQL del destino (determina el entrecomillado y la sintaxis).
 ///
@@ -1270,6 +1270,69 @@ fn drop_user_type(d: Dialect, t: &UserType) -> String {
     }
 }
 
+// ───────────────────────────── Permisos ─────────────────────────────────────
+
+/// A quién, entrecomillado como lo quiere cada motor.
+///
+/// SQL Server y PostgreSQL usan sus comillas de identificador; MySQL quiere el
+/// usuario como `'nombre'@'host'` y aquí llega ya escrito así del catálogo, así
+/// que se deja tal cual: entrecomillarlo otra vez lo rompería.
+fn grantee(d: Dialect, quien: &str) -> String {
+    if d == Dialect::MySql || quien.contains('@') {
+        return quien.to_string();
+    }
+    d.quote(quien)
+}
+
+/// El `ON ...` del permiso. Vacío cuando es de la base entera.
+fn grant_target(d: Dialect, g: &Grant) -> String {
+    if g.object.trim().is_empty() {
+        return String::new();
+    }
+    let (schema, name) = split_qualified(&g.object);
+    let obj = if schema.is_empty() { d.quote(name) } else { d.qname(schema, name) };
+    match (d, g.object_type.to_lowercase().as_str()) {
+        // PostgreSQL exige decir de qué clase es el objeto; SQL Server no lo
+        // admite para una tabla y lo escribe a secas.
+        (Dialect::Postgres, "schema") => format!(" ON SCHEMA {obj}"),
+        (Dialect::Postgres, "sequence") => format!(" ON SEQUENCE {obj}"),
+        (Dialect::Postgres, "function" | "procedure") => format!(" ON FUNCTION {obj}"),
+        (Dialect::Postgres, _) => format!(" ON TABLE {obj}"),
+        (Dialect::SqlServer, "schema") => format!(" ON SCHEMA::{obj}"),
+        _ => format!(" ON {obj}"),
+    }
+}
+
+fn add_grant(d: Dialect, g: &Grant) -> String {
+    // `WITH GRANT OPTION` se escribe igual en los tres motores que la tienen.
+    // SQLite no tiene permisos: no hay usuarios, el permiso es el del archivo.
+    let con = if g.with_grant && d != Dialect::Sqlite { " WITH GRANT OPTION" } else { "" };
+    format!(
+        "GRANT {}{} TO {}{con};",
+        g.privilege.to_uppercase(),
+        grant_target(d, g),
+        grantee(d, &g.grantee)
+    )
+}
+
+/// El `REVOKE`, siempre COMENTADO.
+///
+/// Quitarle a alguien un permiso es la única operación de todo el script cuyo
+/// error deja a una persona fuera de la base. Un permiso de más en el destino
+/// puede estar ahí porque alguien lo puso a mano por un motivo que el origen no
+/// sabe —un turno de guardia, una migración a medias, un informe que alguien
+/// necesita hoy— y un generador que compara dos catálogos no tiene forma de
+/// saberlo. Se escribe, para que se vea, y se deja comentado para que lo
+/// descomente quien sí lo sabe.
+fn revoke_grant(d: Dialect, g: &Grant) -> String {
+    format!(
+        "-- REVOKE {}{} FROM {};",
+        g.privilege.to_uppercase(),
+        grant_target(d, g),
+        grantee(d, &g.grantee)
+    )
+}
+
 fn add_fk(d: Dialect, fk: &ForeignKey) -> String {
     if matches!(d, Dialect::Sqlite) {
         return format!("-- SQLite: la FK «{}» requiere recrear la tabla (no soporta ADD CONSTRAINT).", fk.name);
@@ -1695,6 +1758,32 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         }
     }
 
+    // ── Permisos ──
+    //
+    // Detrás de las tablas y las rutinas, porque un permiso sobre algo que el
+    // script acaba de crear no se puede conceder antes de crearlo. Y delante de
+    // los DROP, que los `REVOKE` van comentados y no estorban.
+    if o.grants {
+        let src: BTreeSet<String> = source.grants.iter().map(|g| g.key()).collect();
+        for g in &source.grants {
+            match target.grants.iter().find(|t| t.key() == g.key()) {
+                None => units.push(ScriptUnit::new("Permiso", g.key(), OnlyInLeft, "Permisos", add_grant(d, g))),
+                // El permiso está, pero sin poder concederlo a otros. Se vuelve
+                // a conceder con la opción: en los tres motores que la tienen,
+                // un GRANT repetido con WITH GRANT OPTION la añade.
+                Some(t) if t.with_grant != g.with_grant && g.with_grant => {
+                    units.push(ScriptUnit::new("Permiso", g.key(), Different, "Permisos", add_grant(d, g)));
+                }
+                _ => {}
+            }
+        }
+        for g in &target.grants {
+            if !src.contains(&g.key()) {
+                units.push(ScriptUnit::new("Permiso", g.key(), OnlyInRight, "Permisos", revoke_grant(d, g)));
+            }
+        }
+    }
+
     // ── Tipos y secuencias sobrantes, DETRÁS de todo ──
     //
     // Al revés que al crearlos, y por el mismo motivo: mientras quede una tabla
@@ -1763,6 +1852,116 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
 
 #[cfg(test)]
 mod tests {
+    fn permiso(quien: &str, que: &str, sobre: &str) -> Grant {
+        Grant {
+            grantee: quien.into(),
+            privilege: que.into(),
+            object: sobre.into(),
+            object_type: "table".into(),
+            with_grant: false,
+        }
+    }
+
+    fn con_permisos(g: Vec<Grant>) -> Schema {
+        Schema { grants: g, ..Default::default() }
+    }
+
+    fn opts_permisos() -> CompareOptions {
+        CompareOptions { grants: true, ..Default::default() }
+    }
+
+    #[test]
+    fn los_permisos_estan_apagados_por_omision() {
+        // Quien compara dos bases para igualarlas casi nunca quiere igualar
+        // tambien quien puede entrar en ellas.
+        let a = con_permisos(vec![permiso("ventas_app", "SELECT", "dbo.pedido")]);
+        let sql = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(!sql.contains("GRANT"), "{sql}");
+    }
+
+    #[test]
+    fn un_permiso_que_falta_se_concede() {
+        let a = con_permisos(vec![permiso("ventas_app", "SELECT", "dbo.pedido")]);
+        let sql = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
+        assert!(sql.contains("GRANT SELECT ON [dbo].[pedido] TO [ventas_app];"), "{sql}");
+    }
+
+    #[test]
+    fn un_permiso_de_mas_se_deja_comentado() {
+        // Quitarle a alguien un permiso es la unica operacion de todo el script
+        // cuyo error deja a una persona FUERA de la base. Puede estar ahi porque
+        // alguien lo puso a mano por un motivo que el origen no sabe.
+        let b = con_permisos(vec![permiso("ventas_app", "SELECT", "dbo.pedido")]);
+        let sql = generate_sync_script_opts(&Schema::default(), &b, Dialect::SqlServer, &opts_permisos());
+        assert!(sql.contains("-- REVOKE SELECT ON [dbo].[pedido] FROM [ventas_app];"), "{sql}");
+        // Comentado de verdad: ni una linea viva lo revoca.
+        assert!(!sql.lines().any(|l| l.trim_start().starts_with("REVOKE")), "{sql}");
+    }
+
+    #[test]
+    fn postgres_dice_de_que_clase_es_el_objeto_y_sql_server_no() {
+        // PostgreSQL exige el `ON TABLE`; SQL Server no lo admite para una tabla.
+        let a = con_permisos(vec![permiso("app", "SELECT", "public.pedido")]);
+        let pg = generate_sync_script_opts(&a, &Schema::default(), Dialect::Postgres, &opts_permisos());
+        assert!(pg.contains(r#"GRANT SELECT ON TABLE "public"."pedido" TO "app";"#), "{pg}");
+        let ss = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
+        assert!(!ss.contains("ON TABLE"), "{ss}");
+    }
+
+    #[test]
+    fn un_permiso_sobre_un_esquema_se_escribe_distinto_en_cada_motor() {
+        let mut g = permiso("app", "SELECT", "ventas");
+        g.object_type = "schema".into();
+        let a = con_permisos(vec![g]);
+        let ss = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
+        assert!(ss.contains("ON SCHEMA::[ventas]"), "{ss}");
+        let pg = generate_sync_script_opts(&a, &Schema::default(), Dialect::Postgres, &opts_permisos());
+        assert!(pg.contains(r#"ON SCHEMA "ventas""#), "{pg}");
+    }
+
+    #[test]
+    fn el_usuario_de_mysql_llega_ya_escrito_y_no_se_vuelve_a_entrecomillar() {
+        // MySQL lo quiere como `'app'@'%'` y asi viene del catalogo:
+        // entrecomillarlo otra vez lo romperia.
+        let a = con_permisos(vec![permiso("'app'@'%'", "SELECT", "ventas.pedido")]);
+        let my = generate_sync_script_opts(&a, &Schema::default(), Dialect::MySql, &opts_permisos());
+        assert!(my.contains("TO 'app'@'%';"), "{my}");
+        assert!(!my.contains("`'app'@'%'`"), "{my}");
+    }
+
+    #[test]
+    fn un_permiso_de_la_base_entera_no_lleva_on() {
+        let mut g = permiso("app", "CREATE TABLE", "");
+        g.object_type = String::new();
+        let a = con_permisos(vec![g]);
+        let ss = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
+        assert!(ss.contains("GRANT CREATE TABLE TO [app];"), "{ss}");
+    }
+
+    #[test]
+    fn poder_concederlo_a_otros_es_un_cambio() {
+        let mut con = permiso("app", "SELECT", "dbo.pedido");
+        con.with_grant = true;
+        let a = con_permisos(vec![con]);
+        let b = con_permisos(vec![permiso("app", "SELECT", "dbo.pedido")]);
+        let sql = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &opts_permisos());
+        assert!(sql.contains("WITH GRANT OPTION"), "{sql}");
+        // Y al reves NO se quita solo: quitar la opcion es quitarle algo a
+        // alguien, y eso no lo decide el generador.
+        let sql2 = generate_sync_script_opts(&b, &a, Dialect::SqlServer, &opts_permisos());
+        assert!(!sql2.contains("GRANT SELECT"), "{sql2}");
+    }
+
+    #[test]
+    fn los_permisos_salen_detras_de_las_tablas() {
+        // Un permiso sobre algo que el script acaba de crear no se puede
+        // conceder antes de crearlo.
+        let mut a = con_permisos(vec![permiso("app", "SELECT", "dbo.pedido")]);
+        a.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: vec![col("id", "int", false)], pk_name: None }];
+        let sql = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
+        assert!(sql.find("CREATE TABLE").unwrap() < sql.find("GRANT SELECT").unwrap(), "{sql}");
+    }
+
     fn seq(nombre: &str) -> Sequence {
         Sequence {
             schema: "dbo".into(),

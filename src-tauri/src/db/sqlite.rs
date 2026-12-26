@@ -62,6 +62,9 @@ pub fn read_schema(path: &str) -> DbResult<Schema> {
         // parece y no se comporta igual bajo concurrencia.
         sequences: Vec::new(),
         user_types: Vec::new(),
+        // SQLite no tiene usuarios: el permiso de una base SQLite es el permiso
+        // del archivo, y eso lo decide el sistema de archivos, no el motor.
+        grants: Vec::new(),
         tables,
     })
 }

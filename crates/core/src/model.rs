@@ -41,6 +41,44 @@ pub struct Schema {
     /// Tipos definidos por el usuario.
     #[serde(default)]
     pub user_types: Vec<UserType>,
+    /// Permisos concedidos sobre los objetos del esquema.
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+}
+
+/// Un permiso concedido a alguien sobre algo.
+///
+/// Se lee y se compara, y se generan los `GRANT` que le FALTAN al destino. Los
+/// `REVOKE` salen **comentados**, y no por falta de ganas: quitarle a alguien un
+/// permiso es la única operación de todo el script cuyo error deja a una persona
+/// fuera de la base, y eso no lo decide un generador mirando dos catálogos. Un
+/// permiso de más en el destino puede estar ahí porque alguien lo puso a mano
+/// por un motivo que el origen no sabe.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Grant {
+    /// A quién: el usuario, el rol o el grupo.
+    pub grantee: String,
+    /// Qué: SELECT, INSERT, EXECUTE… tal como lo nombra el motor.
+    pub privilege: String,
+    /// Sobre qué objeto, calificado. Vacío cuando el permiso es de la base
+    /// entera y no de un objeto (el `GRANT CREATE TABLE` de SQL Server).
+    #[serde(default)]
+    pub object: String,
+    /// Qué clase de objeto es, para saber si el `GRANT` lleva `ON TABLE`, `ON
+    /// SCHEMA` o nada.
+    #[serde(default)]
+    pub object_type: String,
+    /// Si además puede concedérselo a otros.
+    #[serde(default)]
+    pub with_grant: bool,
+}
+
+impl Grant {
+    /// La clave para emparejar: quién, qué y sobre qué. Los tres juntos, porque
+    /// el mismo permiso al mismo usuario sobre otra tabla es otro permiso.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.grantee, self.privilege, self.object)
+    }
 }
 
 /// Un generador de números independiente de cualquier tabla.

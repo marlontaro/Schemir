@@ -446,6 +446,9 @@ const I18N = {
     "opt.checks": "Restricciones CHECK",
     "opt.pks": "Claves primarias",
     "opt.triggers": "Disparadores",
+    "opt.objects": "Secuencias y tipos",
+    "opt.grants": "Permisos",
+    "opt.grantsHelp": "Apagado de serie: los usuarios de desarrollo y los de producción no son los mismos y no deben serlo. Los GRANT que falten se escriben; los REVOKE salen comentados, porque quitarle un permiso a alguien lo deja fuera de la base y eso no lo decide un generador.",
     "opt.safety": "Seguridad",
     "opt.blockDataLoss": "Bloquear ante posible pérdida de datos",
     "opt.blockDataLossHelp":
@@ -530,6 +533,7 @@ const I18N = {
     "type.unique": "Restricción UNIQUE",
     "type.sequence": "Secuencia",
     "type.user_type": "Tipo",
+    "type.grant": "Permiso",
     "err.noBackend": "Sin backend: abre la app con cargo run o npm run tauri dev (en un navegador normal no hay conexión a las bases).",
     "err.needDatabase": "Elige la base de datos: sin ella la conexión entra en la que el servidor tenga por defecto, que casi nunca es la que quieres comparar.",
     "status.pickDb": "Conectado al servidor · {n} bases disponibles: elige una en «Base de datos».",
@@ -976,6 +980,9 @@ const I18N = {
     "opt.checks": "CHECK constraints",
     "opt.pks": "Primary keys",
     "opt.triggers": "Triggers",
+    "opt.objects": "Sequences and types",
+    "opt.grants": "Permissions",
+    "opt.grantsHelp": "Off by default: development users and production users are not the same and should not be. Missing GRANTs are written; REVOKEs come out commented, because taking a permission away from someone locks them out of the database and that is not a generator’s call.",
     "opt.safety": "Safety",
     "opt.blockDataLoss": "Block on possible data loss",
     "opt.blockDataLossHelp":
@@ -1060,6 +1067,7 @@ const I18N = {
     "type.unique": "UNIQUE constraint",
     "type.sequence": "Sequence",
     "type.user_type": "Type",
+    "type.grant": "Permission",
     "err.noBackend": "No backend: open the app with cargo run or npm run tauri dev (a plain browser has no database connection).",
     "err.needDatabase": "Pick the database: without it the connection lands in whatever the server defaults to, which is almost never the one you meant to compare.",
     "status.pickDb": "Connected to the server · {n} databases available: pick one under “Database”.",
@@ -1175,6 +1183,7 @@ const ICON = {
   unique: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h9"/><circle cx="18" cy="18" r="3"/></svg>',
   sequence: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h3M5 12h3M5 17h3M12 7h7M12 12h7M12 17h7"/></svg>',
   user_type: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>',
+  grant: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5 6-5 1.3 0 2.5.3 3.5.8M16 15l2 2 4-4"/></svg>',
 };
 
 // El backend manda el tipo en español; lo mapeamos a una clave estable.
@@ -1194,6 +1203,7 @@ const TYPE_KEY = {
   "Restricción UNIQUE": "unique",
   "Secuencia": "sequence",
   "Tipo": "user_type",
+  "Permiso": "grant",
 };
 const typeKey = (ot) => TYPE_KEY[ot] || "table";
 const objIcon = (ot) => ICON[typeKey(ot)] || ICON.table;
@@ -1230,6 +1240,14 @@ const DEFAULT_OPTIONS = {
   // mirarlas. Se enciende a mano para un modelo de antes de que supiera.
   ignore_index_extras: false,
   tables: true, views: true, procedures: true, functions: true, indexes: true, foreign_keys: true, checks: true, primary_keys: true, triggers: true,
+  // Secuencias y tipos, encendidos como los demas: son objetos del esquema y
+  // quien compara dos esquemas los quiere ver.
+  objects: true,
+  // Los permisos NO. Quien compara dos bases para igualarlas casi nunca quiere
+  // igualar tambien quien puede entrar en ellas: los usuarios de desarrollo y
+  // los de produccion no son los mismos y no deben serlo. Encendido de serie
+  // llenaria el informe de diferencias que nadie va a arreglar.
+  grants: false,
 };
 let compareOptions = (() => {
   try {
