@@ -886,6 +886,47 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **En PostgreSQL un índice por expresión se leía como OTRO índice.** Salió al arreglar el de
+  MySQL, en la entrada de abajo, y era peor que lo de allí. Allí quedaba una marca que al
+  menos se veía; aquí la consulta filtraba por `k.attnum > 0`, una pieza por expresión lleva
+  `attnum = 0`, y la pieza **desaparecía sin decir nada**:
+
+  ```
+    indice   | ord | attnum |   pg_get_indexdef
+   ix_minus  |   1 |      0 | lower(nombre)
+   ix_mixto  |   1 |      3 | precio
+   ix_mixto  |   2 |      0 | lower(nombre)
+  ```
+
+  Así que `CREATE INDEX ix_mixto ON t (precio, lower(nombre))` se leía como un índice sobre
+  `(precio)` a secas —uno que existe y sirve para otra cosa— y uno solo por expresión se
+  leía **sin ninguna columna**. Para un comparador eso es más grave que no leerlo, porque
+  parece una respuesta: el que compare dos bases iguales no ve diferencia, y el que las
+  sincronice se lleva un índice que no es el que había.
+
+  Ahora la pieza se pide con `pg_get_indexdef` y el número de pieza, que da la expresión de
+  esa posición y existe desde la 7.4 —aquí no hay versión que mirar—. Para las columnas de
+  verdad se sigue usando `attname`, que viene sin comillas, que es como viajan los nombres;
+  `pg_get_indexdef` las entrecomillaría cuando hiciera falta y eso ya es otro formato.
+
+  Y el filtro pasó a `attnum >= 0`, no a quitarse: los negativos son columnas de sistema y
+  esos sí sobran.
+
+  De paso, **el generador ya no se calla fuera de MySQL**. La entrada de abajo dejó la regla
+  en «solo MySQL escribe expresiones», que valía mientras MySQL fuera el único motor del que
+  se leían. Ahora la escriben los tres que saben hacerlas —MySQL, PostgreSQL y SQLite— y solo
+  SQL Server se lleva el `-- (!)`, porque allí hay que crear una columna calculada e
+  indexarla. Que el texto venga en el dialecto de su motor se acepta por lo mismo que se
+  acepta en las vistas y en las rutinas, cuya definición también se copia tal cual.
+
+  Probado contra un PostgreSQL 17: se leen los cinco índices de la semilla, se tiran los
+  cuatro por expresión, se aplica el script que Schemir genera y vuelven **idénticos**,
+  incluido el que es único y el que indexa una expresión de dos columnas. Doce pasadas de
+  todo sin un fallo, y otras tres contra MariaDB. La misma prueba corre contra un 9.6 sin
+  tocar nada —`SCHEMIR_PG_*` apuntando allí—, pero eso necesita que entre antes la [#14](https://github.com/marlontaro/Schemir/pull/14),
+  porque `read_schema` todavía pide `attidentity`; la consulta de índices sí quedó
+  comprobada a mano en los dos servidores.
+
 - **El `CREATE FUNCTION` que Schemir rearmaba no se había podido aplicar nunca.** Eran los
   dos puntos de MySQL que quedaban sin ver con un servidor delante, y los dos tenían algo
   debajo.
@@ -1697,18 +1738,6 @@ _Última actualización: diciembre 2026._
   archivo—. Los dos fallos que salieron al aplicarlo en los otros dos están arreglados y
   fijados con pruebas de mesa, así que lo que falta aquí es cobertura, no una sospecha.
 
-- **En PostgreSQL un índice por expresión se lee como OTRO índice.** Salió al arreglar el de
-  MySQL, y es peor que lo que allí había: la consulta filtra por `k.attnum > 0`, y en
-  PostgreSQL una pieza por expresión lleva `attnum = 0`, así que se **descarta en silencio**.
-  Comprobado contra un 17: `CREATE INDEX ix_mixto ON t (precio, lower(nombre))` se lee como
-  un índice sobre `(precio)` a secas, y uno solo por expresión se lee **sin columnas**. No es
-  que falte información: es que se devuelve otra cosa, que es el error grave de un
-  comparador. El lado de ESCRIBIR ya está preparado —el modelo guarda la expresión entre
-  paréntesis y el generador la escribe sin comillas—; falta leerla, que en PostgreSQL es
-  `pg_get_indexdef(…, k.ord, true)` pieza a pieza. Ojo al volver: el generador hoy solo
-  escribe expresiones para MySQL, porque es el único motor del que se leen, y eso habrá que
-  cambiarlo a la vez.
-
 - Los dos puntos que quedaban en MySQL —el `CREATE` de rutinas rearmado y los índices por
   expresión— **ya están vistos con un servidor delante**, y los dos traían fallo: está en la
   entrada de arriba del todo.
@@ -1733,10 +1762,6 @@ _Última actualización: diciembre 2026._
   queda de lo anterior: la consulta usa `pg_attribute.attidentity`, que no existe antes
   del 10, así que contra un 9.x **la lectura de tablas falla entera** en vez de avisar de
   que esa columna no se puede leer. Falla fuerte y por lo que menos importa.
-
-- **Leer los índices por expresión de PostgreSQL**, que hoy se descartan en silencio y
-  dejan otro índice. Dicho arriba, con lo que hace falta y con el aviso de que el generador
-  hay que tocarlo a la vez.
 
 - **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
   arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos

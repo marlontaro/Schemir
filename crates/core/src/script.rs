@@ -1152,19 +1152,20 @@ fn create_index(d: Dialect, idx: &Index) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    // Un indice por expresion solo se escribe para MySQL, que es el unico motor
-    // del que hoy se LEEN expresiones: el texto viene en el dialecto de ese
-    // motor —con sus comillas invertidas dentro— y soltarlo en otro daria un
-    // script que no corre. Asi que no se traduce ni se inventa: se dice.
+    // Un indice por EXPRESION se escribe donde el motor destino sabe hacerlos:
+    // MySQL, PostgreSQL y SQLite. SQL Server no los tiene —alli hay que crear una
+    // columna calculada y luego indexarla—, asi que no se inventa: se DICE.
     //
-    // Quien algun dia lea expresiones de otro motor tiene que volver aqui; el
-    // modelo guarda la expresion pero no de donde salio.
-    if d != Dialect::MySql && idx.columns.iter().any(|c| Index::es_expresion(c)) {
+    // El texto de la expresion viene en el dialecto de SU motor. Eso se acepta
+    // por lo mismo que se acepta en las vistas y en las rutinas, cuya definicion
+    // tambien se copia tal cual: traducir SQL ajeno es peor que copiarlo, y el
+    // encabezado del script ya dice que hay que revisarlo. Comparando un motor
+    // consigo mismo —que es el caso corriente— sale exacto.
+    if d == Dialect::SqlServer && idx.columns.iter().any(|c| Index::es_expresion(c)) {
         let (schema, table) = split_qualified(&idx.table);
         return format!(
-            "-- (!) El indice {} de {} indexa una EXPRESION, no columnas, y viene\n\
-             --     escrita en el dialecto de su motor de origen. No se reproduce\n\
-             --     aqui: copiala a mano si este motor admite algo equivalente.\n\
+            "-- (!) El indice {} de {} indexa una EXPRESION, y este motor no sabe\n\
+             --     hacerlo: hay que crear una columna calculada e indexarla.\n\
              --     Era: {} ({})\n",
             idx.name,
             d.qname(schema, table),
@@ -2957,7 +2958,7 @@ mod tests {
     /// CREATE INDEX … (`(expresión 1)`): un identificador que no existe y que el
     /// motor rechaza. Se vio aplicando el script contra un servidor.
     #[test]
-    fn un_indice_por_expresion_no_se_entrecomilla_y_fuera_de_mysql_se_avisa() {
+    fn un_indice_por_expresion_se_escribe_donde_se_puede_y_donde_no_se_dice() {
         use crate::model::Index;
         let ix = Index {
             prefixes: Vec::new(),
@@ -2981,15 +2982,24 @@ mod tests {
                 "{my}");
         assert!(!my.contains("`(lower"), "se entrecomilló la expresión:\n{my}");
 
-        // Los demas: ni se traduce ni se inventa. Se dice, y NO se escribe el
-        // indice: un CREATE INDEX con comillas invertidas dentro no corre en
-        // ningun otro motor, y dejarlo seria dar por bueno un script que falla.
-        for d in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+        // PostgreSQL y SQLite tambien saben hacerlos, asi que se escriben: la
+        // expresion va tal cual, por lo mismo que la definicion de una vista o
+        // de una rutina se copia tal cual —traducir SQL ajeno es peor que
+        // copiarlo— y comparando un motor consigo mismo sale exacto.
+        for d in [Dialect::Postgres, Dialect::Sqlite] {
             let s = generate_sync_script(&a, &Schema::default(), d);
-            assert!(s.contains("-- (!)") && s.contains("EXPRESION"),
-                    "{d:?} no avisó de la expresión:\n{s}");
-            assert!(!s.contains("CREATE INDEX"), "{d:?} escribió el índice igualmente:\n{s}");
+            assert!(s.contains("CREATE INDEX"), "{d:?} no escribió el índice:\n{s}");
+            assert!(s.contains("(lower(`nombre`))"), "{d:?} tocó la expresión:\n{s}");
+            assert!(!s.contains("\"(lower"), "{d:?} entrecomilló la expresión:\n{s}");
         }
+
+        // SQL Server NO los tiene: allí hay que crear una columna calculada e
+        // indexarla, así que ni se traduce ni se inventa. Se dice, y no se
+        // escribe el índice: dejarlo sería dar por bueno un script que falla.
+        let ms = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
+        assert!(ms.contains("-- (!)") && ms.contains("EXPRESION"), "no avisó:\n{ms}");
+        assert!(ms.contains("columna calculada"), "no dice qué hacer en su lugar:\n{ms}");
+        assert!(!ms.contains("CREATE INDEX"), "escribió el índice igualmente:\n{ms}");
     }
 
     /// Y un indice normal sigue saliendo igual en los cuatro, que es la mitad

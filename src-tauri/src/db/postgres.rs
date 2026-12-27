@@ -624,7 +624,22 @@ async fn read_foreign_keys(client: &Client) -> DbResult<Vec<ForeignKey>> {
 
 const INDEX_SQL: &str = "\
 SELECT ns.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name,
-       ix.indisunique AS is_unique, a.attname AS col_name,
+       ix.indisunique AS is_unique,
+       -- Una pieza por EXPRESION lleva `attnum = 0`: no es ninguna columna de la
+       -- tabla, asi que no hay `attname` que leer. Antes se descartaba —el WHERE
+       -- pedia `attnum > 0`— y eso no dejaba el indice incompleto, dejaba OTRO
+       -- indice: `(precio, lower(nombre))` se leia como `(precio)` a secas, y uno
+       -- solo por expresion se leia SIN columnas. Para un comparador eso es peor
+       -- que no leerlo, porque parece una respuesta.
+       --
+       -- `pg_get_indexdef` con el numero de pieza da la expresion de esa pieza, y
+       -- existe desde la 7.4, asi que aqui no hay version que mirar. Va entre
+       -- parentesis, que es el convenio del modelo para decir «esto no es un
+       -- nombre»; para las columnas de verdad se sigue usando `attname`, que
+       -- viene SIN comillas, que es como viajan los nombres.
+       CASE WHEN k.attnum = 0
+            THEN '(' || pg_get_indexdef(ix.indexrelid, k.ord::int, true) || ')'
+            ELSE a.attname END AS col_name,
        -- `indkey` trae la clave y DETRAS las columnas del INCLUDE, asi que sin
        -- esto las incluidas se leian como si fueran parte de la clave.
        -- `indnkeyatts` dice cuantas son de clave, pero no existe antes de la
@@ -646,9 +661,11 @@ JOIN pg_class i ON i.oid = ix.indexrelid
 JOIN pg_class t ON t.oid = ix.indrelid
 JOIN pg_namespace ns ON ns.oid = t.relnamespace
 JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
-JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
 LEFT JOIN pg_constraint co ON co.conindid = ix.indexrelid AND co.contype = 'u'
-WHERE NOT ix.indisprimary AND k.attnum > 0
+-- `>= 0` y no `> 0`: el cero es una expresion y se queda; los negativos son
+-- columnas de sistema y esos si sobran.
+WHERE NOT ix.indisprimary AND k.attnum >= 0
   AND ns.nspname NOT IN ('pg_catalog','information_schema')
 ORDER BY ns.nspname, t.relname, i.relname, k.ord";
 
@@ -950,6 +967,99 @@ mod tests {
         let client = connect(cfg).await.expect("no se pudo conectar");
         client.batch_execute(&sql).await
             .unwrap_or_else(|e| panic!("no se pudo sembrar {ruta}: {e}"));
+    }
+
+    /// Los índices por EXPRESIÓN de PostgreSQL: leerlos y volver a crearlos.
+    ///
+    /// Aquí no se perdían por falta de soporte del motor —PostgreSQL los tiene
+    /// desde siempre— sino porque la consulta los filtraba: una pieza por
+    /// expresión lleva `attnum = 0` en `indkey` y el `WHERE` pedía `attnum > 0`.
+    /// Eso no dejaba el índice incompleto, dejaba **otro** índice:
+    /// `(precio, lower(nombre))` se leía como `(precio)` a secas, y uno solo por
+    /// expresión se leía SIN columnas. Para un comparador es peor que no leerlo,
+    /// porque un índice sobre `(precio)` existe y sirve para otra cosa.
+    ///
+    /// Corre contra el servidor que haya puesto en `SCHEMIR_PG_*`, sea el que
+    /// sea, y DICE su versión: `pg_get_indexdef` con el número de pieza existe
+    /// desde la 7.4, así que apuntando esas variables a un 9.6 se comprueba
+    /// también allí, con la misma prueba y sin un ayudante repetido.
+    #[tokio::test]
+    #[ignore]
+    async fn los_indices_por_expresion_se_leen_y_se_vuelven_a_crear() {
+        {
+            let Some(cfg) = cfg_del_entorno() else {
+                println!("sin SCHEMIR_PG_HOST: no se hace nada");
+                return;
+            };
+            let cual = {
+                let c = connect(&cfg).await.expect("no se pudo conectar");
+                let v: String = c.query_one("SELECT current_setting('server_version') AS v", &[]).await
+                    .expect("no se pudo preguntar la versión").get("v");
+                v
+            };
+            let cual = &cual;
+            // Base propia, por lo de siempre en PostgreSQL: `read_schema` lee
+            // TODOS los esquemas de la base, así que hacer y deshacer índices en
+            // la compartida le revienta la lectura a otra prueba.
+            let cfg = {
+                let admin = connect(&cfg).await.expect("no se pudo conectar");
+                admin.batch_execute("DROP DATABASE IF EXISTS schemir_expresion").await
+                    .expect("no se pudo tirar la base de la prueba");
+                admin.batch_execute("CREATE DATABASE schemir_expresion").await
+                    .expect("no se pudo crear la base de la prueba");
+                ConnectionConfig { database: "schemir_expresion".into(), ..cfg }
+            };
+            aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-expresion.sql")).await;
+
+            let antes = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+            let idx = |e: &schemir_core::Schema, n: &str| e.indexes.iter()
+                .find(|i| i.name == n)
+                .unwrap_or_else(|| panic!("falta el índice {n} en el {cual}: {:?}",
+                                          e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>()))
+                .clone();
+
+            // Solo expresión: antes venía sin ninguna columna.
+            let minus = idx(&antes, "ix_minus");
+            assert_eq!(minus.columns.len(), 1, "{cual}: {minus:?}");
+            assert!(schemir_core::Index::es_expresion(&minus.columns[0]),
+                    "{cual}: la expresión tiene que venir entre paréntesis: {:?}", minus.columns[0]);
+            assert!(minus.columns[0].contains("lower"), "{cual}: {:?}", minus.columns[0]);
+
+            // El mixto, que es donde el filtro dejaba OTRO índice.
+            let mixto = idx(&antes, "ix_mixto");
+            assert_eq!(mixto.columns.len(), 2, "{cual}: el mixto perdió una pieza: {mixto:?}");
+            assert_eq!(mixto.columns[0], "precio", "{cual}: la columna normal del mixto");
+            assert!(schemir_core::Index::es_expresion(&mixto.columns[1]), "{cual}: {mixto:?}");
+
+            // Y el único por expresión sigue siendo único: eso se lee por otro
+            // camino que la clave, y es fácil perderlo al tocar este.
+            assert!(idx(&antes, "ix_correo_unico").is_unique, "{cual}: dejó de ser único");
+            assert_eq!(idx(&antes, "ix_junto").columns.len(), 1, "{cual}: la expresión de varias columnas");
+            println!("{cual}: ix_minus={:?} ix_mixto={:?}", minus.columns, mixto.columns);
+
+            // Se tiran y se le pide a Schemir que los reponga.
+            apply_script(&cfg, "DROP INDEX expr.ix_minus; DROP INDEX expr.ix_mixto;
+                                DROP INDEX expr.ix_junto; DROP INDEX expr.ix_correo_unico;").await
+                .expect("no se pudieron tirar los índices");
+            let sin = read_schema(&cfg).await.expect("no se pudo releer");
+            assert_eq!(sin.indexes.len(), antes.indexes.len() - 4, "{cual}: el DROP no se los llevó");
+
+            let o = schemir_core::CompareOptions::default();
+            let script = schemir_core::generate_sync_script_opts(&antes, &sin, DIALECTO, &o);
+            println!("--- script ({cual}) ---\n{}\n--------------", script.trim());
+            apply_script(&cfg, &script).await
+                .unwrap_or_else(|e| panic!("{cual}: el motor RECHAZÓ el CREATE INDEX: {e}\n{script}"));
+
+            // Y que lo repuesto sea LO MISMO, no algo parecido.
+            let despues = read_schema(&cfg).await.expect("no se pudo releer");
+            for n in ["ix_minus", "ix_mixto", "ix_junto", "ix_correo_unico"] {
+                assert_eq!(idx(&despues, n).key_signature(), idx(&antes, n).key_signature(),
+                           "{cual}: el índice {n} volvió distinto");
+                assert_eq!(idx(&despues, n).is_unique, idx(&antes, n).is_unique,
+                           "{cual}: el índice {n} cambió de único a no único o al revés");
+            }
+            println!("{cual}: los cuatro índices por expresión volvieron iguales");
+        }
     }
 
     /// El script de DATOS, **aplicado**. La otra mitad de leer filas.
