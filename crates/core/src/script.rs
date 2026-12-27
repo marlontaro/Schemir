@@ -318,10 +318,20 @@ fn data_loss_guard(d: Dialect, schema: &str, name: &str, reasons: &[String]) -> 
         "-- El script se detiene si la tabla tiene filas (opción «bloquear ante posible pérdida de datos»)."
     );
     // Lo de arriba es cierto cuando el script lo aplica Schemir, que para al
-    // primer error y revierte. Ejecutandolo a mano NO basta con que el motor
-    // se queje: casi todos los clientes siguen con la sentencia siguiente, y
-    // la siguiente es justo la destructiva. Asi que se dice, cliente por
-    // cliente, en vez de dar por hecho que el aviso frena algo.
+    // primer error. Ejecutandolo a mano NO basta con que el motor se queje:
+    // casi todos los clientes siguen con la sentencia siguiente, y la
+    // siguiente es justo la destructiva. Asi que se dice, cliente por cliente,
+    // en vez de dar por hecho que el aviso frena algo.
+    //
+    // «Para» y «deshace» no son lo mismo, y aqui se separan porque probandolo
+    // contra servidores de verdad resultaron ser distintos segun el motor.
+    // PostgreSQL recibe el script entero en un solo mensaje, y eso va en una
+    // transaccion implicita: al fallar el guardia no queda NADA, ni siquiera
+    // lo que ya se habia aplicado antes. MySQL y MariaDB hacen COMMIT
+    // implicito en cada DDL, asi que lo anterior se queda puesto y no hay
+    // vuelta atras ninguna. Prometer «revierte» a secas era falso en dos de
+    // los cuatro motores, y en el comparador la diferencia importa: un script
+    // que toca diez tablas y se para en la cuarta deja tres cambiadas.
     //
     // La alternativa era que el SQL cortara solo. No la hay buena: en SQL
     // Server, `THROW` termina el lote pero no los que vienen tras el `GO`, y
@@ -335,7 +345,7 @@ fn data_loss_guard(d: Dialect, schema: &str, name: &str, reasons: &[String]) -> 
             "-- (!) Ejecutandolo a mano: el cliente `sqlite3` sigue tras un error salvo que le pongas `.bail on`.",
         ),
         Dialect::MySql => Some(
-            "-- (!) Ejecutandolo a mano: el cliente `mysql` para al primer error, pero no con `--force`.",
+            "-- (!) Ejecutandolo a mano: el cliente `mysql` para al primer error, pero no con `--force`.\n-- (!) MySQL / MariaDB hacen COMMIT implicito en cada DDL: lo que el script haya aplicado ANTES de este punto NO se deshace, ni ejecutandolo desde Schemir. Comprobado contra 8.4 y 11.8.",
         ),
         // PostgreSQL es el unico que no necesita nota: `RAISE EXCEPTION` aborta
         // la transaccion y psql no tiene nada que seguir ejecutando.
@@ -3145,6 +3155,24 @@ mod tests {
     /// Schemir, que para al primer error y revierte; ejecutandolo a mano casi
     /// ningun cliente lo hace solo. Prometerlo sin mas era la peor version:
     /// lees que estas protegido y la sentencia destructiva corre igual.
+    /// Parar y deshacer no son lo mismo, y en MySQL solo pasa lo primero.
+    ///
+    /// Sale de probarlo contra 8.4 y 11.8: el guardia frena el script —la
+    /// columna con datos se salva— pero lo que el script ya habia aplicado
+    /// antes se queda puesto, porque cada DDL hace COMMIT implicito. En
+    /// PostgreSQL no pasa: el script entero va en una transaccion implicita y
+    /// al fallar no queda nada, asi que ahi no hay nada que avisar.
+    #[test]
+    fn mysql_avisa_de_que_lo_anterior_no_se_deshace() {
+        let g = data_loss_guard(Dialect::MySql, "dbo", "T", &["quita una columna".into()]);
+        assert!(g.contains("NO se deshace"), "falta el aviso:\n{g}");
+        assert!(g.contains("COMMIT implicito"), "no dice por que:\n{g}");
+
+        // PostgreSQL si revierte, asi que decirlo alli seria mentir al reves.
+        let p = data_loss_guard(Dialect::Postgres, "public", "t", &["quita una columna".into()]);
+        assert!(!p.contains("NO se deshace"), "PostgreSQL no necesita ese aviso:\n{p}");
+    }
+
     #[test]
     fn el_guardia_dice_lo_que_hace_falta_para_que_pare_de_verdad() {
         let a = Schema::default();
