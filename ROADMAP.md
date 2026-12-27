@@ -940,9 +940,24 @@ _Última actualización: diciembre 2026._
   según por dónde se hubiera entrado**. En un comparador ese es el peor fallo posible,
   porque la respuesta equivocada tiene exactamente la misma pinta que la buena. Hay una
   prueba nueva dedicada solo a eso: leer la misma base por los dos caminos y exigir que
-  traigan lo mismo. En esta máquina se salta con su motivo escrito —la instancia tiene
-  TCP/IP deshabilitado y rechaza el 1433, que es justamente por lo que ODBC es el camino
-  por defecto— así que **está sin ver todavía** y figura como pendiente.
+  traigan lo mismo.
+
+  **Y se ha visto en verde.** La instancia de la máquina de desarrollo tiene TCP/IP
+  deshabilitado y rechaza el 1433 —que es justamente por lo que ODBC es el camino por
+  defecto—, así que la prueba se saltaba sola con su motivo escrito. Se levantó un SQL
+  Server 2022 en contenedor para tener los dos caminos a la vez, mapeado al **14333 y no al
+  1433 a propósito**: con el puerto por defecto `connection_string` manda el nombre del
+  servidor a secas para que el controlador elija transporte como SSMS, y en esta máquina eso
+  habría entrado por memoria compartida **a la instancia local de verdad** en vez de al
+  contenedor. La prueba pasa, y reintroduciendo el fallo a mano se pone roja diciendo dónde:
+  «se separan en el carácter 92 — ODBC `a?adido`, TCP `añadido`». Que es lo que se le pide a
+  una prueba: que falle cuando toca y que diga por qué.
+
+  Lo que queda fuera: contra el contenedor los dos lectores van por TCP, porque un
+  contenedor de Linux no tiene memoria compartida ni canalizaciones que ofrecerle a un
+  cliente de Windows. No importa para lo que esta prueba vigila —la conversión que se perdía
+  la hace la biblioteca cliente, no el cable—, pero conviene decirlo en vez de dejar creer
+  que se compararon los dos protocolos.
 
   **Por qué el usuario vio 84 s y no 2 s: estaba usando un compilado de desarrollo.** En el
   proyecto solo existía `target/debug`, y el README manda arrancar con `npm run tauri dev`,
@@ -1403,12 +1418,13 @@ _Última actualización: diciembre 2026._
 
 ## ⚠️ Pendiente de verificar
 
-- **Que los dos transportes de SQL Server leen lo mismo, visto de verdad.** La prueba
-  existe y lo exige, pero en la máquina de desarrollo se salta: la instancia tiene TCP/IP
-  deshabilitado y rechaza el 1433 mientras SSMS entra sin problema. Hace falta un SQL
-  Server que admita los dos caminos a la vez —uno en contenedor sirve— para verla en verde.
-  Hasta entonces, lo que está comprobado es que ODBC trae lo mismo que dice el servidor con
-  `DATALENGTH`, no que ODBC y TCP coincidan entre ellos.
+- **Que la prueba de MySQL contra servidor de verdad puede correr sin preparar nada a
+  mano.** `lee_de_un_servidor_de_verdad_lo_que_dice_que_lee` espera una base `tienda`
+  sembrada aparte, y contra un contenedor recién levantado no se salta: **falla**, con
+  «Unknown database». Las de SQL Server se siembran solas —`prepara_escenario` rehace la
+  base en cada carrera—, y esta tendría que hacer lo mismo. Mientras no lo haga, pedir
+  `--ignored` con un MySQL delante da rojo por algo que no es un fallo de Schemir, que es
+  la peor clase de rojo: el que enseña a no mirar.
 
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
