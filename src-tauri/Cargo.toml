@@ -2,7 +2,7 @@
 name = "schemir"
 version = "0.2.0"
 edition = "2021"
-description = "Schemir — comparador de objetos de base de datos"
+description = "Schemir — cross-platform database schema and data comparator"
 authors = ["SOEN"]
 
 # src-tauri es su propio workspace para que el `cargo test` del núcleo (en la
