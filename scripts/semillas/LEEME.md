@@ -33,13 +33,48 @@ propósito. No es un adorno: son los dos caracteres que un generador de literale
 puede escribir mal, y el de la contrabarra en MySQL **no da error**, solo deja
 otro dato encima del bueno.
 
-## Levantar los tres motores
+`postgres-viejo.sql` va a los **dos** PostgreSQL, y esa es toda la gracia. No usa
+nada posterior a la 9.x —ni identidad (10), ni columnas generadas (12), ni
+procedimientos (11)—, así que corre igual en un 9.6 y en un 17, y la prueba exige
+que los dos den **columna por columna lo mismo**. Sin eso, comparar una base
+vieja con una nueva diría que son distintas por la versión del servidor y no por
+el esquema, que es la peor respuesta posible porque parece una respuesta.
+
+Ahí apareció que no era una consulta la que moría en un 9.6, sino tres:
+`attidentity`, `attgenerated` y `prokind` son columnas del catálogo que llegan en
+la 10, la 12 y la 11. Una columna que no existe no devuelve vacío, tumba la
+consulta entera: contra un 9.6 no faltaban las identidades, faltaban las tablas.
+
+La secuencia `folio` de esa semilla tiene **todos** los valores cambiados —inicio,
+salto, mínimo, máximo, caché y ciclo—. Antes de la 10 no existe la vista
+`pg_sequences` y hay que consultar la secuencia como si fuera una tabla; una
+secuencia con los valores de serie no distinguiría un lector que los trae de uno
+que los inventa.
+
+## Levantar los motores
 
 ```
-docker run -d --name schemir-pg    -p 5433:5432 -e POSTGRES_PASSWORD=<clave> postgres:17
-docker run -d --name schemir-mysql -p 3307:3306 -e MYSQL_ROOT_PASSWORD=<clave> mysql:8.4
-docker run -d --name schemir-maria -p 3308:3306 -e MARIADB_ROOT_PASSWORD=<clave> mariadb:11.8
+docker run -d --name schemir-pg    -p 5433:5432  -e POSTGRES_PASSWORD=<clave> postgres:17
+docker run -d --name schemir-mysql -p 3307:3306  -e MYSQL_ROOT_PASSWORD=<clave> mysql:8.4
+docker run -d --name schemir-maria -p 3308:3306  -e MARIADB_ROOT_PASSWORD=<clave> mariadb:11.8
+docker run -d --name schemir-pg96  -p 54396:5432 -e POSTGRES_PASSWORD=<clave> \
+  -e POSTGRES_HOST_AUTH_METHOD=md5 postgres:9.6
 ```
+
+El 9.6 va en un puerto raro **a propósito**. Los vecinos del 5432 son los primeros
+que ocupa un PostgreSQL instalado en la máquina, y si uno de ellos responde no
+hay nada que avise: las pruebas se conectan, fallan al autenticar, y parece cosa
+de la contraseña. Peor aún, podrían conectarse **y funcionar**, sembrando el
+escenario en un servidor de verdad. Antes de levantarlo conviene mirar quién
+escucha ahí:
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 5432,5433,5434
+```
+
+`POSTGRES_HOST_AUTH_METHOD=md5` tampoco es adorno: la imagen del 9.6 deja `trust`
+para las conexiones locales, así que una prueba hecha desde dentro del contenedor
+pasa aunque la contraseña esté mal, y no comprueba lo que parece comprobar.
 
 ## Sembrar
 
@@ -51,6 +86,9 @@ y entonces la prueba culparía a Schemir de algo que pasó al sembrar.
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql.sql
 docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres.sql
+
+docker exec -i schemir-pg96  psql -U postgres -v ON_ERROR_STOP=1 < postgres-viejo.sql
+docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres-viejo.sql
 
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
@@ -78,6 +116,14 @@ a la vez, y con una base compartida una tiraba el escenario mientras la otra lo
 estaba usando. Se veía como un rojo que cambiaba de prueba en cada pasada, que es
 la peor forma de verlo, porque parece cosa del motor y es cosa de las pruebas.
 
+**La base, no el esquema**, y en PostgreSQL esto cuesta verlo: `read_schema` lee
+TODOS los esquemas de la base, así que darle a cada prueba su esquema no la aísla
+de nada. Sembrar en un esquema mientras otra prueba leía el catálogo de la misma
+base daba `could not open relation with OID …` —un objeto que se desvanece entre
+que la consulta lo lista y `pg_get_functiondef` lo abre—, y el rojo caía en **la
+otra** prueba, que no había hecho nada. Medido: 18 pasadas rojas de 25 con la base
+compartida, 0 de 25 con una base por prueba.
+
 Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
 ## Correr las pruebas
@@ -94,6 +140,21 @@ SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \
 SCHEMIR_PG_PASS=<clave> SCHEMIR_PG_DB=postgres \
   cargo test lee_las_filas -- --ignored
 ```
+
+El servidor viejo lleva sus propias variables, con `_VIEJO` en medio, porque son
+**dos** PostgreSQL a la vez y la prueba que los compara necesita los dos puestos:
+
+```
+SCHEMIR_PG_VIEJO_HOST=127.0.0.1 SCHEMIR_PG_VIEJO_PORT=54396 \
+SCHEMIR_PG_VIEJO_USER=postgres SCHEMIR_PG_VIEJO_PASS=<clave> \
+SCHEMIR_PG_VIEJO_DB=postgres \
+SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \
+SCHEMIR_PG_PASS=<clave> SCHEMIR_PG_DB=postgres \
+  cargo test anterior_a_la_10 -- --ignored
+```
+
+Si `SCHEMIR_PG_VIEJO_*` apunta por error a un servidor moderno, la prueba **se
+para y lo dice** en vez de pasar sin probar nada de lo que dice probar.
 
 En MySQL `prueba_a` y `prueba_b` son dos bases; en PostgreSQL son dos esquemas
 de la misma base, que es como cada motor entiende «esquema».
