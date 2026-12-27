@@ -227,6 +227,35 @@ input {
 input::placeholder { color: var(--muted-2); }
 input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.16); }
 .hint { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+
+/* La casilla y su icono, en la misma linea. */
+.check-info { display: flex; align-items: center; }
+
+/* ---------- Icono de informacion con su globo ---------- */
+/* El globo se pinta desde el propio boton (`::after`) y no como un elemento
+   aparte, para que no haya nada que posicionar ni que cerrar: aparece al pasar
+   el raton y tambien al llegar con el tabulador. */
+.info {
+  width: 16px; height: 16px; flex: 0 0 16px; margin-left: 7px; padding: 0;
+  border: 1px solid var(--muted-2); border-radius: 50%; background: transparent;
+  color: var(--muted); font-size: 11px; font-weight: 700; font-style: italic;
+  line-height: 1; cursor: help; position: relative;
+}
+.info:hover, .info:focus-visible { border-color: var(--accent); color: var(--accent); }
+.info::after {
+  content: attr(data-texto);
+  position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
+  width: 320px; max-width: 70vw; z-index: 30;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; font-size: 12px; font-weight: 400; font-style: normal;
+  line-height: 1.5; text-align: left; white-space: normal;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  opacity: 0; visibility: hidden; transition: opacity 0.12s ease;
+}
+.info:hover::after, .info:focus-visible::after { opacity: 1; visibility: visible; }
+/* Cerca del borde derecho el globo se saldria de la ventana. */
+.conn-card:last-child .info::after { left: auto; right: -8px; transform: none; }
 .hint code, .fields code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
 
 .card-foot { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-soft); }
@@ -354,6 +383,14 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .chip:hover { border-color: var(--muted-2); }
 .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
 .chip.off { opacity: 0.38; }
+/* De solo lectura: informa, no filtra, y por eso no reacciona al raton. */
+.chip.ro { cursor: default; }
+.chip.ro:hover { border-color: var(--border); }
+.data-chips { margin-left: auto; }
+.chip.d-left .dot { background: var(--a); }
+.chip.d-right .dot { background: var(--b); }
+.chip.d-diff .dot { background: var(--diff); }
+.chip.d-equal .dot { background: var(--equal); }
 .chip[data-k="only_in_left"] .dot { background: var(--a); }
 .chip[data-k="only_in_right"] .dot { background: var(--b); }
 .chip[data-k="different"] .dot { background: var(--diff); }

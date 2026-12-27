@@ -449,6 +449,7 @@ const I18N = {
     "field.trustCert": "Confiar en cualquier certificado del servidor",
     "field.caFile": "Certificado de CA (PEM)",
     "ph.caFile": "C:\\certs\\ca-empresa.pem",
+    "aria.whatIsThis": "¿Qué significa esto?",
     "hint.tls": "Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.",
     "hint.sqlserver": "Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.",
     "field.sqliteFile": "Archivo SQLite",
@@ -463,7 +464,7 @@ const I18N = {
     "btn.compare": "Comparar objetos",
     "btn.comparing": "Comparando…",
     "btn.comparingS": "Comparando… {s} s",
-    "compare.working": "Leyendo el catálogo de las dos bases. En esquemas grandes puede tardar medio minuto.",
+    "compare.working": "Leyendo el catálogo de las dos bases. En esquemas grandes puede tardar varios minutos.",
     "btn.copy": "Copiar",
     "btn.copied": "¡Copiado!",
     "btn.saveSql": "Guardar .sql",
@@ -506,6 +507,8 @@ const I18N = {
     "data.table": "Tabla",
     "btn.compareData": "Comparar datos",
     "data.comparing": "Comparando…",
+    "data.comparingS": "Comparando… {s} s",
+    "data.working": "Leyendo las filas de las dos tablas…",
     "data.leftRows": "Filas solo en el origen",
     "data.rightRows": "Filas solo en el destino",
     "data.diffRows": "Filas distintas",
@@ -1026,6 +1029,7 @@ const I18N = {
     "field.trustCert": "Trust any server certificate",
     "field.caFile": "CA certificate (PEM)",
     "ph.caFile": "C:\\certs\\company-ca.pem",
+    "aria.whatIsThis": "What does this mean?",
     "hint.tls": "Unticked, Schemir checks that the certificate is signed by a trusted authority and that the name is the server you called. Tick it only for a server with a self-signed certificate —normal on a freshly installed SQL Server— knowing what it means: it will still encrypt, but it no longer checks who it is talking to. For a company CA of your own, the file below is better.",
     "hint.sqlserver": "With the default port, Schemir connects the way SSMS does (shared memory or named pipes when the server is local). Set another port only to force TCP.",
     "field.sqliteFile": "SQLite file",
@@ -1040,7 +1044,7 @@ const I18N = {
     "btn.compare": "Compare objects",
     "btn.comparing": "Comparing…",
     "btn.comparingS": "Comparing… {s} s",
-    "compare.working": "Reading the catalogue of both databases. On large schemas this can take half a minute.",
+    "compare.working": "Reading the catalogue of both databases. On large schemas this can take several minutes.",
     "btn.copy": "Copy",
     "btn.copied": "Copied!",
     "btn.saveSql": "Save .sql",
@@ -1083,6 +1087,8 @@ const I18N = {
     "data.table": "Table",
     "btn.compareData": "Compare data",
     "data.comparing": "Comparing…",
+    "data.comparingS": "Comparing… {s} s",
+    "data.working": "Reading the rows of both tables…",
     "data.leftRows": "Rows only in the source",
     "data.rightRows": "Rows only in the target",
     "data.diffRows": "Rows different",
@@ -1193,6 +1199,10 @@ function applyI18n() {
   document.querySelectorAll("[data-i18n-html]").forEach((el) => (el.innerHTML = t(el.dataset.i18nHtml)));
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => (el.placeholder = t(el.dataset.i18nPh)));
   document.querySelectorAll("[data-i18n-title]").forEach((el) => (el.title = t(el.dataset.i18nTitle)));
+  // El globo del icono de informacion lleva su texto en un atributo, pero sale
+  // del mismo diccionario que todo lo demas y por eso sigue cambiando de idioma.
+  document.querySelectorAll("[data-tip]").forEach((el) => el.setAttribute("data-texto", t(el.dataset.tip)));
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nAria)));
   const chip = document.getElementById("chip-ver");
   if (chip) chip.textContent = "v0.2 · " + t("app.tagline");
   document.querySelectorAll(".lang-toggle button").forEach((b) => b.classList.toggle("active", b.dataset.lang === lang));
@@ -2618,8 +2628,10 @@ function renderDataResult(cmp) {
     ["diff", cmp.different, "data.diffRows"],
     ["equal", cmp.equal, "data.equalRows"],
   ];
+  // Fichas, no tarjetas. Y de solo lectura: las de «Diferencias» filtran al
+  // pulsarlas, estas no, asi que no deben parecer pulsables.
   summary.innerHTML = tiles
-    .map(([st, n, k]) => `<div class="stat ${st}"><div class="stat-n">${n}</div><div class="stat-l"><span class="dot"></span>${esc(t(k))}</div></div>`)
+    .map(([st, n, k]) => `<span class="chip ro d-${st}"><span class="dot"></span><b class="chip-n">${n.toLocaleString(lang === "en" ? "en" : "es")}</b>${esc(t(k))}</span>`)
     .join("");
   renderDataGrid(cmp);
   lastDataDml = cmp.dml || "";
@@ -2688,14 +2700,28 @@ document.getElementById("compare-data").addEventListener("click", async (e) => {
   status.textContent = "";
   if (!table) return;
   btn.disabled = true;
-  btn.textContent = t("data.comparing");
+  // Lo mismo que en el boton de comparar esquemas, y por lo mismo: una tabla
+  // de varios miles de filas tarda, y un boton gris quieto se lee como «se ha
+  // colgado». Lo que lo desmiente no es una ruedecilla girando —eso gira igual
+  // si el programa murio— sino un numero que sube.
+  const t0 = Date.now();
+  const pinta = () => {
+    const seg = Math.floor((Date.now() - t0) / 1000);
+    btn.innerHTML = '<span class="spin"></span>' + esc(t("data.comparingS").replace("{s}", String(seg)));
+  };
+  pinta();
+  const reloj = setInterval(pinta, 1000);
+  status.className = "conn-status";
+  status.textContent = t("data.working");
   try {
     const cmp = await invoke("compare_data", { left: readConfig("a"), right: readConfig("b"), table });
     renderDataResult(cmp);
+    status.textContent = "";
   } catch (err) {
     status.className = "conn-status fail";
     status.textContent = "✗ " + errText(err);
   } finally {
+    clearInterval(reloj);
     btn.disabled = false;
     btn.textContent = t("btn.compareData");
   }

@@ -105,8 +105,14 @@
                 <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
-                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
-                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <div class="check-info tls-row"><label class="check"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label><!--
+                  El texto largo pasa a un icono. Explica una decision de
+                  seguridad y por eso no se recorta ni se quita: se guarda donde
+                  se pide. Es un `button`, no un `span` con `:hover`, para que
+                  tambien se abra con el teclado y lo anuncie un lector de
+                  pantalla; un consejo que solo existe para el raton no existe
+                  para quien no lo usa.
+                  --><button type="button" class="info" data-tip="hint.tls" data-i18n-aria="aria.whatIsThis" aria-label="¿Qué significa esto?">i</button></div>
                 <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
                 <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
                 <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
@@ -159,8 +165,14 @@
                 <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
-                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
-                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <div class="check-info tls-row"><label class="check"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label><!--
+                  El texto largo pasa a un icono. Explica una decision de
+                  seguridad y por eso no se recorta ni se quita: se guarda donde
+                  se pide. Es un `button`, no un `span` con `:hover`, para que
+                  tambien se abra con el teclado y lo anuncie un lector de
+                  pantalla; un consejo que solo existe para el raton no existe
+                  para quien no lo usa.
+                  --><button type="button" class="info" data-tip="hint.tls" data-i18n-aria="aria.whatIsThis" aria-label="¿Qué significa esto?">i</button></div>
                 <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
                 <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
                 <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
@@ -296,9 +308,14 @@
                   <select id="data-table" class="recent-select"></select>
                   <button type="button" id="compare-data" class="btn ghost" data-i18n="btn.compareData">Comparar datos</button>
                   <span id="data-status" class="conn-status"></span>
+                  <!-- Los contadores van AQUI, en la misma barra, y no en cuatro
+                       tarjetas debajo: en una tabla de 7350 filas lo que se
+                       quiere ver son las filas, y las tarjetas se llevaban
+                       110 px de alto para decir cuatro numeros. Es el mismo
+                       arreglo que ya se hizo en «Diferencias». -->
+                  <div class="filters data-chips" id="data-summary"></div>
                 </div>
               </div>
-              <div class="summary" id="data-summary"></div>
               <div id="data-grid-wrap" hidden>
                 <div class="dgrid-scroll"><table id="data-grid" class="dgrid"></table></div>
                 <p id="data-grid-note" class="grid-note"></p>
