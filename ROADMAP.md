@@ -935,6 +935,52 @@ _Última actualización: diciembre 2026._
   en la de los índices aunque la culpa fuera de la de las rutinas—. Cada una tiene ya su
   base. Pasó en MySQL con las del guardia, pasó en PostgreSQL con los esquemas, y ha vuelto a
   pasar aquí.
+- **No era una consulta la que moría en un PostgreSQL viejo: eran tres.** Lo apuntado era
+  detectar la versión antes de leer la identidad, porque `pg_attribute.attidentity` no existe
+  antes de la 10. Al levantar un 9.6 de verdad y probar las consultas una a una resultó que
+  faltaban **tres** columnas del catálogo, no una: `attidentity` (llega en la 10),
+  `attgenerated` (12) y `pg_proc.prokind` (11). Y una columna que no existe no devuelve
+  vacío: es un error de sintaxis que tumba la consulta entera. Contra un 9.6 Schemir no se
+  quedaba sin identidades, se quedaba sin **tablas**, sin funciones y sin procedimientos.
+
+  Ahora la versión se pregunta **una vez** por lectura —`current_setting('server_version_num')`,
+  que existe desde la 8.2, así que la pregunta no necesita a su vez saber la versión— y las
+  consultas se arman con lo que esa versión puede dar. Antes de la 11 las funciones se
+  filtran con `proisagg` y `proiswindow`, que son las dos banderas que `prokind` vino a
+  sustituir.
+
+  Devolver vacío en esos casos no esconde nada, y conviene decirlo porque parece lo
+  contrario: antes de la 10 una columna de identidad **no existe**. Lo que en un 9.6 hace de
+  autoincremento es un `serial`, y el lector ya lo traducía a identidad, así que un `serial`
+  de un 9.6 y uno de un 17 dan el mismo modelo. Eso es lo que la prueba comprueba al final:
+  la **misma** semilla, leída de los dos servidores, da columna por columna lo mismo. Sin eso,
+  comparar una base vieja con una nueva diría que son distintas por la versión del servidor y
+  no por el esquema, que es la peor respuesta posible porque parece una respuesta.
+
+  De paso, las secuencias. Antes se leían con un `match` que se tragaba **cualquier** error y
+  devolvía la lista vacía —no solo el de la versión: también un permiso que falta o una
+  conexión que se cae—. Ahora el único caso que se calla es el que de verdad lo merece, y en
+  un servidor anterior a la 10 las secuencias **sí se leen**, consultándolas como lo que
+  entonces eran, tablas de una fila. Van en dos viajes y no en uno por secuencia: un `UNION
+  ALL` las junta todas.
+
+  Y una cosa que la prueba nueva destapó de rebote: en PostgreSQL **la unidad que aísla una
+  prueba de otra es la base, no el esquema**. Parece lo contrario, porque el escenario de las
+  dos pruebas de DDL es un esquema; pero `read_schema` lee TODOS los esquemas de la base, así
+  que sembrar en el propio mientras otra prueba lee el catálogo de la misma base da `could
+  not open relation with OID …` —un objeto que se desvanece entre que la consulta lo lista y
+  `pg_get_functiondef` lo abre—. Y el rojo cae en **la otra** prueba, que no hizo nada, que es
+  la peor forma de verlo. Medido antes y después: **18 pasadas rojas de 25** con la base
+  compartida, **0 de 25** con una base por prueba, y 0 de 25 también sin la prueba nueva, que
+  es lo que señaló de quién era la culpa. De paso, las dos pruebas de DDL pasan a tener cada
+  una su esquema y a buscar sus tablas DENTRO de él: compartían el nombre `guardia` y se lo
+  rehacían la una a la otra.
+
+  Lo que queda sin arreglar es lo de fondo, y está apuntado: al programa le pasaría lo mismo
+  leyendo una base viva que alguien esté cambiando.
+
+  Probado contra PostgreSQL 9.6.24 y 17 a la vez. Veinticinco pasadas seguidas de todas las
+  pruebas contra los tres servidores, sin un solo fallo.
 
 - **El script de datos apuntaba a la tabla de ORIGEN, y en MySQL guardaba un tabulador
   donde había una contrabarra.** La tarea era la que quedaba apuntada aquí mismo como
@@ -1688,9 +1734,18 @@ _Última actualización: diciembre 2026._
   cura de un problema medido, es una hipótesis sin medir, y los buffers columnares siguen
   teniendo el mismo pero de antes: exigen un tamaño máximo por columna, y un
   `nvarchar(max)` con el cuerpo de un procedimiento se truncaría.
-- **Leer la identidad en PostgreSQL exige la versión 10 o posterior**, porque la consulta usa
-  `pg_attribute.attidentity`. Contra un servidor 9.x la lectura de tablas fallaría entera;
-  no hay por ahora detección de versión.
+- **Leer el esquema de una base VIVA puede fallar si alguien la cambia a la vez.** Apareció
+  al forzar pasadas en paralelo: si un objeto desaparece entre que la consulta lo lista y
+  `pg_get_functiondef` o `pg_get_viewdef` lo abre, PostgreSQL responde `could not open
+  relation with OID 20544` y la lectura entera se cae, con un mensaje que no le dice nada a
+  quien lo lee. En las pruebas se arregló aislando cada una en su base, que es lo que
+  correspondía allí; en el programa sigue tal cual. El comparador además lee en VARIAS
+  consultas, así que las tablas pueden venir de un instante y los índices de otro: hoy nadie
+  garantiza que lo leído sea una foto de un solo momento. Lo que hay que mirar es si leerlo
+  todo dentro de una transacción `REPEATABLE READ` lo arregla de verdad —en PostgreSQL el
+  catálogo tiene sus propias reglas de visibilidad, así que **no está dicho que baste**— y
+  qué pasa con los otros tres motores.
+
 - El script de datos **ya se aplica** contra PostgreSQL y MySQL, y en SQL Server y SQLite
   sigue sin verse. Son los dos motores donde no hay contenedor a mano: el de SQL Server pide
   el servidor local del usuario, y SQLite ni siquiera tiene servidor —su escenario sería un
@@ -1728,11 +1783,6 @@ _Última actualización: diciembre 2026._
 > se siembran solas para poder repetirlas. Queda dicho aquí y no borrado, porque fue lo
 > primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
 > ninguna prueba de mesa veía.
-
-- **Detectar la versión de PostgreSQL antes de leer la identidad.** Es lo más concreto que
-  queda de lo anterior: la consulta usa `pg_attribute.attidentity`, que no existe antes
-  del 10, así que contra un 9.x **la lectura de tablas falla entera** en vez de avisar de
-  que esa columna no se puede leer. Falla fuerte y por lo que menos importa.
 
 - **Leer los índices por expresión de PostgreSQL**, que hoy se descartan en silencio y
   dejan otro índice. Dicho arriba, con lo que hace falta y con el aviso de que el generador
