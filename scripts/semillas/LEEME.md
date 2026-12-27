@@ -33,7 +33,19 @@ Y la prueba no se conforma con que el motor acepte el texto: **las llama**. Un
 encabezado que pierda el `OUT` de un parámetro se aplica igual de bien y deja
 otra rutina.
 
-Los índices por expresión van en su propia semilla y **solo corren en MySQL**.
+`postgres-expresion.sql` es lo mismo en PostgreSQL, y allí el fallo era peor:
+no faltaba soporte del motor —PostgreSQL los tiene desde siempre— sino que la
+consulta los filtraba por `attnum > 0`, y una pieza por expresión lleva
+`attnum = 0`. La pieza desaparecía sin decir nada, así que
+`(precio, lower(nombre))` se leía como `(precio)` a secas: otro índice, no uno
+incompleto. Corre igual en un 9.6 y en un 17.
+
+Esa semilla se aplica sobre una base **propia** que crea la prueba, no sobre la
+compartida: en PostgreSQL `read_schema` lee todos los esquemas de la base, así
+que hacer y deshacer índices mientras otra prueba lee el catálogo de la misma
+base da «could not open relation with OID …». Ver «La base, no el esquema».
+
+Los índices por expresión de MySQL van en su propia semilla y **solo corren allí**.
 En MariaDB no existen —allí se hace una columna virtual y se indexa esa—, así que
 `information_schema.STATISTICS` ni siquiera tiene la columna `EXPRESSION`. La
 prueba se lo pregunta al catálogo y, si no está, **se salta diciéndolo**, que no
