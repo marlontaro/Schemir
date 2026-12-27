@@ -1134,7 +1134,11 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     let cols = idx
         .key_columns()
         .map(|(c, desc, pre)| {
-            let mut s = d.quote(c);
+            // Una pieza por EXPRESION va tal cual, sin comillas: ya viene entre
+            // parentesis y entrecomillarla daria un identificador que no existe,
+            // que es justo lo que salia antes —`CREATE INDEX … (`(expresión 1)`)`,
+            // rechazado por el motor—.
+            let mut s = if Index::es_expresion(c) { c.to_string() } else { d.quote(c) };
             // El prefijo solo lo escribe MySQL, que es el unico que lo tiene.
             // En los otros va la columna entera —no saben hacer otra cosa— y
             // el aviso sale aparte: lo que no se puede expresar se DICE.
@@ -1148,6 +1152,26 @@ fn create_index(d: Dialect, idx: &Index) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    // Un indice por expresion solo se escribe para MySQL, que es el unico motor
+    // del que hoy se LEEN expresiones: el texto viene en el dialecto de ese
+    // motor —con sus comillas invertidas dentro— y soltarlo en otro daria un
+    // script que no corre. Asi que no se traduce ni se inventa: se dice.
+    //
+    // Quien algun dia lea expresiones de otro motor tiene que volver aqui; el
+    // modelo guarda la expresion pero no de donde salio.
+    if d != Dialect::MySql && idx.columns.iter().any(|c| Index::es_expresion(c)) {
+        let (schema, table) = split_qualified(&idx.table);
+        return format!(
+            "-- (!) El indice {} de {} indexa una EXPRESION, no columnas, y viene\n\
+             --     escrita en el dialecto de su motor de origen. No se reproduce\n\
+             --     aqui: copiala a mano si este motor admite algo equivalente.\n\
+             --     Era: {} ({})\n",
+            idx.name,
+            d.qname(schema, table),
+            idx.name,
+            cols
+        );
+    }
     // Un indice sobre los veinte primeros caracteres de una columna larga no es
     // el mismo indice que sobre la columna entera, asi que recrearlo ancho en
     // otro motor cambia lo que se pidio. Se hace, porque es lo unico que ese
@@ -2924,6 +2948,76 @@ mod tests {
         let igual = Schema { indexes: vec![Index { descending: vec![false], ..base }], ..Default::default() };
         let s2 = generate_sync_script(&igual, &b, Dialect::SqlServer);
         assert!(!s2.contains("DROP INDEX"), "{s2}");
+    }
+
+    /// Una pieza por EXPRESION va tal cual, y fuera de MySQL se DICE.
+    ///
+    /// Antes el lector de MySQL dejaba la marca `(expresión 1)` en el sitio del
+    /// nombre, el generador la entrecomillaba, y salia
+    /// CREATE INDEX … (`(expresión 1)`): un identificador que no existe y que el
+    /// motor rechaza. Se vio aplicando el script contra un servidor.
+    #[test]
+    fn un_indice_por_expresion_no_se_entrecomilla_y_fuera_de_mysql_se_avisa() {
+        use crate::model::Index;
+        let ix = Index {
+            prefixes: Vec::new(),
+            name: "ix_minus".into(),
+            system_named: false,
+            table: "tienda.cliente".into(),
+            // Como la lee MySQL: la columna normal primero y la expresion
+            // despues, ya entre parentesis.
+            columns: vec!["precio".into(), "(lower(`nombre`))".into()],
+            is_unique: false,
+            is_constraint: false,
+            include: vec![],
+            filter: None,
+            descending: vec![],
+        };
+        let a = Schema { indexes: vec![ix], ..Default::default() };
+
+        // MySQL: la expresion tal cual, la columna entrecomillada.
+        let my = generate_sync_script(&a, &Schema::default(), Dialect::MySql);
+        assert!(my.contains("CREATE INDEX `ix_minus` ON `tienda`.`cliente` (`precio`, (lower(`nombre`)));"),
+                "{my}");
+        assert!(!my.contains("`(lower"), "se entrecomilló la expresión:\n{my}");
+
+        // Los demas: ni se traduce ni se inventa. Se dice, y NO se escribe el
+        // indice: un CREATE INDEX con comillas invertidas dentro no corre en
+        // ningun otro motor, y dejarlo seria dar por bueno un script que falla.
+        for d in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+            let s = generate_sync_script(&a, &Schema::default(), d);
+            assert!(s.contains("-- (!)") && s.contains("EXPRESION"),
+                    "{d:?} no avisó de la expresión:\n{s}");
+            assert!(!s.contains("CREATE INDEX"), "{d:?} escribió el índice igualmente:\n{s}");
+        }
+    }
+
+    /// Y un indice normal sigue saliendo igual en los cuatro, que es la mitad
+    /// que una prueba de lo nuevo se deja olvidada.
+    #[test]
+    fn un_indice_normal_no_cambio_por_lo_de_las_expresiones() {
+        use crate::model::Index;
+        let ix = Index {
+            prefixes: Vec::new(),
+            name: "ix1".into(),
+            system_named: false,
+            table: "dbo.C".into(),
+            columns: vec!["a".into(), "b".into()],
+            is_unique: false,
+            is_constraint: false,
+            include: vec![],
+            filter: None,
+            descending: vec![],
+        };
+        let a = Schema { indexes: vec![ix], ..Default::default() };
+        for (d, esperado) in [
+            (Dialect::MySql, "CREATE INDEX `ix1` ON `dbo`.`C` (`a`, `b`);"),
+            (Dialect::Postgres, "CREATE INDEX \"ix1\" ON \"dbo\".\"C\" (\"a\", \"b\");"),
+            (Dialect::SqlServer, "CREATE INDEX [ix1] ON [dbo].[C] ([a], [b]);"),
+        ] {
+            let s = generate_sync_script(&a, &Schema::default(), d);
+            assert!(s.contains(esperado), "{d:?}:\n{s}");
+        }
     }
 
     #[test]

@@ -886,6 +886,55 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **El `CREATE FUNCTION` que Schemir rearmaba no se había podido aplicar nunca.** Eran los
+  dos puntos de MySQL que quedaban sin ver con un servidor delante, y los dos tenían algo
+  debajo.
+
+  **Las rutinas.** No se leen con `SHOW CREATE PROCEDURE` sino rearmando el encabezado desde
+  `information_schema.ROUTINES` y `PARAMETERS` —dos consultas para todas en vez de una por
+  rutina—, así que el `CREATE` que sale no es el que dio el motor: es uno que Schemir
+  compone. Al aplicarlo por primera vez, `ERROR 1064`: los parámetros de las **funciones**
+  salían con `IN` delante. El código daba por hecho que `PARAMETER_MODE` venía vacío para
+  ellas, y no: tanto MySQL 8.4 como MariaDB 11.8 publican `IN` igual que para un
+  procedimiento. Lo que manda es la clase de rutina, no lo que diga la columna. El texto
+  generado se leía perfectamente bien, que es por lo que la prueba que lo miraba no veía
+  nada.
+
+  Ahora la prueba no se conforma con que el motor acepte el texto: tira las tres rutinas, le
+  pide a Schemir el script que las repone, lo aplica y luego **las llama**. Que el `CREATE`
+  entre no basta —un encabezado que pierda el `OUT` de un parámetro se aplica igual de
+  bien—, así que se comprueba que `fn_con_igv(100, 0.18)` sigue dando `118.00` y que el
+  procedimiento sigue devolviendo por `OUT` e `INOUT`.
+
+  **Los índices por expresión.** Se leían con una marca de relleno, `(expresión 1)`, en el
+  sitio del nombre de columna. Como marca se veía —el índice no parecía igual que otro—,
+  pero el modelo se quedaba con un nombre de columna **inventado**, y lo que salía del
+  generador era ``CREATE INDEX … (`(expresión 1)`)``: un identificador entrecomillado que no
+  existe y que el motor rechaza. O sea que estos índices no se podían reproducir y nada lo
+  decía. Ahora va la expresión de verdad, que MySQL publica en `EXPRESSION`, y se escribe
+  entre paréntesis y **sin comillas**, que es como la distingue el propio SQL.
+
+  Esa columna MariaDB no la tiene, y no es que vaya con retraso: allí los índices por
+  expresión no existen —se hace una columna virtual y se indexa esa—. Así que se le pregunta
+  al catálogo si la publica, en vez de deducirlo de `VERSION()`: ir por la versión obliga a
+  saber de antemano qué motores y qué números la tienen, y eso envejece mal. Pedirla a secas
+  habría roto la lectura entera contra MariaDB, igual que `attidentity` contra un 9.6.
+
+  Y fuera de MySQL no se traduce ni se inventa: **se dice**. El texto de la expresión viene
+  en el dialecto de su motor, con sus comillas invertidas dentro, así que soltarlo en otro
+  daría un script que no corre. Sale un `-- (!)` diciendo qué índice es y qué expresión
+  tenía, que es la regla de siempre de este programa.
+
+  Probado contra MySQL 8.4 y MariaDB 11.8. Doce pasadas seguidas de todas las pruebas, sin
+  un fallo; en MariaDB la de expresiones **se salta diciéndolo**, que no es lo mismo que
+  pasar sin mirar.
+
+  Y la tercera vez que la misma lección cuesta dinero: las dos pruebas nuevas compartían la
+  base `rutinas` y las dos semillas empiezan por `DROP DATABASE`, así que una le tiraba el
+  escenario a la otra —10 pasadas rojas de 10 en cuanto se corrieron juntas, y el rojo caía
+  en la de los índices aunque la culpa fuera de la de las rutinas—. Cada una tiene ya su
+  base. Pasó en MySQL con las del guardia, pasó en PostgreSQL con los esquemas, y ha vuelto a
+  pasar aquí.
 - **No era una consulta la que moría en un PostgreSQL viejo: eran tres.** Lo apuntado era
   detectar la versión antes de leer la identidad, porque `pg_attribute.attidentity` no existe
   antes de la 10. Al levantar un 9.6 de verdad y probar las consultas una a una resultó que
@@ -1703,10 +1752,21 @@ _Última actualización: diciembre 2026._
   archivo—. Los dos fallos que salieron al aplicarlo en los otros dos están arreglados y
   fijados con pruebas de mesa, así que lo que falta aquí es cobertura, no una sospecha.
 
-- En MySQL / MariaDB quedan **dos** puntos por mirar con un servidor delante: el `CREATE`
-  de procedimientos y funciones, que se rearma a partir de `ROUTINES` + `PARAMETERS` y no
-  de `SHOW CREATE`; y los índices por expresión, que se leen con una marca en lugar de la
-  expresión porque `information_schema.STATISTICS` deja la columna en NULL.
+- **En PostgreSQL un índice por expresión se lee como OTRO índice.** Salió al arreglar el de
+  MySQL, y es peor que lo que allí había: la consulta filtra por `k.attnum > 0`, y en
+  PostgreSQL una pieza por expresión lleva `attnum = 0`, así que se **descarta en silencio**.
+  Comprobado contra un 17: `CREATE INDEX ix_mixto ON t (precio, lower(nombre))` se lee como
+  un índice sobre `(precio)` a secas, y uno solo por expresión se lee **sin columnas**. No es
+  que falte información: es que se devuelve otra cosa, que es el error grave de un
+  comparador. El lado de ESCRIBIR ya está preparado —el modelo guarda la expresión entre
+  paréntesis y el generador la escribe sin comillas—; falta leerla, que en PostgreSQL es
+  `pg_get_indexdef(…, k.ord, true)` pieza a pieza. Ojo al volver: el generador hoy solo
+  escribe expresiones para MySQL, porque es el único motor del que se leen, y eso habrá que
+  cambiarlo a la vez.
+
+- Los dos puntos que quedaban en MySQL —el `CREATE` de rutinas rearmado y los índices por
+  expresión— **ya están vistos con un servidor delante**, y los dos traían fallo: está en la
+  entrada de arriba del todo.
 
   Eran tres. El que sobraba decía que el `ALTER … MODIFY COLUMN … AUTO_INCREMENT` no se
   había visto correr, y contradecía a la entrada de seis líneas más arriba, que dice que sí
@@ -1724,9 +1784,9 @@ _Última actualización: diciembre 2026._
 > primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
 > ninguna prueba de mesa veía.
 
-- **Escribir el escenario de los dos puntos de MySQL que siguen sin ver** —el `CREATE` de
-  rutinas y los índices por expresión, dichos arriba—. Ya no hace falta buscar servidor:
-  es cosa de ampliar `scripts/semillas/mysql-tienda.sql`, que es justo para lo que se hizo.
+- **Leer los índices por expresión de PostgreSQL**, que hoy se descartan en silencio y
+  dejan otro índice. Dicho arriba, con lo que hace falta y con el aviso de que el generador
+  hay que tocarlo a la vez.
 
 - **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
   arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos

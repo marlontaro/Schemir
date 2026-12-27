@@ -558,18 +558,16 @@ type ParamRow = (String, String, i64, Option<String>, Option<String>, String);
 /// `information_schema` en vez de una por rutina.
 async fn read_routines(conn: &mut Conn) -> DbResult<(Vec<Routine>, Vec<Routine>)> {
     let params: Vec<ParamRow> = conn.query(expand(PARAMS_SQL)).await?;
-    let mut by_routine: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // El modo se guarda APARTE del resto del parámetro, y no pegado al texto,
+    // porque si lleva modo o no lo decide la RUTINA y aquí todavía no se sabe de
+    // qué clase es cada una.
+    let mut by_routine: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (schema, name, _ord, mode, pname, dtd) in params {
-        let mode = match mode.as_deref() {
-            // Las funciones no llevan modo; los procedimientos sí (IN/OUT/INOUT).
-            Some(m) if !m.is_empty() => format!("{m} "),
-            _ => String::new(),
-        };
         let pname = pname.unwrap_or_default();
         by_routine
             .entry(format!("{schema}.{name}"))
             .or_default()
-            .push(format!("{mode}{} {dtd}", q(&pname)));
+            .push((mode.unwrap_or_default(), format!("{} {dtd}", q(&pname))));
     }
 
     let rows: Vec<RoutineRow> = conn.query(expand(ROUTINES_SQL)).await?;
@@ -577,7 +575,26 @@ async fn read_routines(conn: &mut Conn) -> DbResult<(Vec<Routine>, Vec<Routine>)
     let mut functions = Vec::new();
     for (schema, name, rtype, returns, deterministic, data_access, security, body) in rows {
         let is_function = rtype.eq_ignore_ascii_case("FUNCTION");
-        let args = by_routine.get(&format!("{schema}.{name}")).cloned().unwrap_or_default().join(", ");
+        // Una FUNCIÓN no lleva modo en sus parámetros, y el catálogo lo da
+        // igual: tanto MySQL 8.4 como MariaDB 11.8 publican `IN` en
+        // `PARAMETER_MODE` también para ellas. Aquí se creía que venía vacío, y
+        // por eso el `CREATE FUNCTION` rearmado salía con un `IN` delante de cada
+        // parámetro y el motor lo rechazaba con un error de sintaxis: el script de
+        // funciones no se había podido aplicar NUNCA. Se vio aplicándolo contra
+        // un servidor; leyendo el texto generado parece correcto.
+        //
+        // Lo que manda es la clase de rutina, no lo que diga la columna.
+        let args = by_routine
+            .get(&format!("{schema}.{name}"))
+            .map(|ps| {
+                ps.iter()
+                    .map(|(modo, resto)| {
+                        if is_function || modo.is_empty() { resto.clone() } else { format!("{modo} {resto}") }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
         let kw = if is_function { "FUNCTION" } else { "PROCEDURE" };
 
         let mut def = format!("CREATE {kw} {}({args})", qname(&schema, &name));
@@ -670,9 +687,30 @@ async fn read_foreign_keys(conn: &mut Conn) -> DbResult<Vec<ForeignKey>> {
 /// `COLUMN_NAME` viene en NULL en los índices por expresión (MySQL 8.0.13+).
 /// Se deja una marca visible en vez de saltarse la columna, para que el índice
 /// no parezca igual que otro cuando no lo es.
-const INDEX_SQL: &str = "\
-SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE,
-       COALESCE(COLUMN_NAME, CONCAT('(expresión ', SEQ_IN_INDEX, ')')),
+/// `COLUMN_NAME` viene en NULL en los índices por expresión (MySQL 8.0.13+), y
+/// la expresión va en `EXPRESSION`, que se pide SOLO si el servidor la tiene.
+///
+/// MariaDB no tiene esa columna, y no es que vaya con retraso: allí los índices
+/// por expresión no existen —se hace una columna virtual y se indexa esa—, así
+/// que `COLUMN_NAME` nunca viene en NULL. Pedir `EXPRESSION` a secas rompería la
+/// lectura entera contra MariaDB, igual que `attidentity` contra un PostgreSQL
+/// 9.6: una columna que no existe no devuelve vacío, tumba la consulta.
+///
+/// Antes iba la marca `(expresión 1)` en lugar del nombre. Como marca se veía,
+/// pero el modelo se quedaba con un nombre de columna inventado, y del generador
+/// salía CREATE INDEX … (`(expresión 1)`): un identificador entrecomillado que no
+/// existe y que el motor rechaza. Ahora va la expresión de verdad, entre
+/// paréntesis, que es como la distingue el propio SQL.
+fn index_sql(con_expresion: bool) -> String {
+    let pieza = if con_expresion {
+        "COALESCE(COLUMN_NAME, CONCAT('(', EXPRESSION, ')'))"
+    } else {
+        // La red por si acaso: aquí no debería venir ningún NULL.
+        "COALESCE(COLUMN_NAME, CONCAT('(expresión ', SEQ_IN_INDEX, ')'))"
+    };
+    format!(
+        "SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE,
+       {pieza},
        -- 'D' es descendente, 'A' ascendente y NULL «sin ordenar» (HASH, por
        -- ejemplo), que aqui vale lo mismo que ascendente.
        (COLLATION = 'D'),
@@ -683,7 +721,22 @@ SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE,
 FROM information_schema.STATISTICS
 WHERE INDEX_NAME <> 'PRIMARY'
   AND TABLE_SCHEMA NOT IN (SYSTEM_SCHEMAS)
-ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX";
+ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+    )
+}
+
+/// ¿Publica este servidor la expresión de un índice por expresión?
+///
+/// Se le pregunta al catálogo en vez de deducirlo de `VERSION()`, porque esa es
+/// la pregunta de verdad: si la columna está, se usa. Ir por la versión obliga a
+/// saber de antemano qué motores y qué números la tienen, y eso envejece mal.
+async fn publica_expresiones(conn: &mut Conn) -> bool {
+    let filas: Vec<mysql_async::Row> = conn
+        .query("SHOW COLUMNS FROM information_schema.STATISTICS LIKE 'EXPRESSION'")
+        .await
+        .unwrap_or_default();
+    !filas.is_empty()
+}
 
 type IndexRow = (String, String, String, i64, String, Option<bool>, Option<u32>);
 
@@ -696,7 +749,8 @@ type IndexRow = (String, String, String, i64, String, Option<bool>, Option<u32>)
 /// la otra no, y el script intentaba CREATE INDEX de algo que el motor pone
 /// por su cuenta. Se reconocen por el nombre, que es como MySQL los bautiza.
 async fn read_indexes(conn: &mut Conn, fks: &[ForeignKey]) -> DbResult<Vec<Index>> {
-    let rows: Vec<IndexRow> = conn.query(expand(INDEX_SQL)).await?;
+    let con_expresion = publica_expresiones(conn).await;
+    let rows: Vec<IndexRow> = conn.query(expand(&index_sql(con_expresion))).await?;
     let de_foranea: std::collections::BTreeSet<String> =
         fks.iter().map(|k| format!("{}.{}", k.from_table, k.name)).collect();
     let mut order: Vec<String> = Vec::new();
@@ -1108,6 +1162,211 @@ mod tests {
             "aplicar el script NO dejó las dos tablas iguales: {despues:?}\nel script fue:\n{}",
             antes.dml
         );
+    }
+
+    /// Siembra el escenario de RUTINAS, que corre en los dos motores.
+    async fn siembra_las_rutinas(cfg: &ConnectionConfig) {
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-rutinas.sql")).await;
+    }
+
+    /// Deja de un esquema leído SOLO la base que interesa.
+    ///
+    /// Hace falta porque `read_schema` lee TODAS las bases del servidor, y las
+    /// pruebas corren a la vez: sin esto, comparar dos lecturas traería los
+    /// cambios que otra prueba está haciendo en SU base y el script intentaría
+    /// aplicarlos. Es la misma lección que costó cara en PostgreSQL, dicha aquí
+    /// en una línea por prueba.
+    fn solo(e: &schemir_core::Schema, base: &str) -> schemir_core::Schema {
+        let mut s = e.clone();
+        s.tables.retain(|t| t.schema == base);
+        s.views.retain(|v| v.schema == base);
+        s.procedures.retain(|r| r.schema == base);
+        s.functions.retain(|r| r.schema == base);
+        s.foreign_keys.retain(|f| f.from_table.starts_with(&format!("{base}.")));
+        s.indexes.retain(|i| i.table.starts_with(&format!("{base}.")));
+        s.checks.retain(|c| c.table.starts_with(&format!("{base}.")));
+        s.triggers.retain(|t| t.schema == base);
+        s.sequences.retain(|q| q.schema == base);
+        s.user_types.retain(|u| u.schema == base);
+        s
+    }
+
+    /// El `CREATE` de rutinas que Schemir REARMA, ¿lo acepta el motor?
+    ///
+    /// Las rutinas no se leen con `SHOW CREATE PROCEDURE` sino rearmando el
+    /// encabezado desde `information_schema.ROUTINES` y `PARAMETERS`, para
+    /// leerlas todas con dos consultas en vez de una por rutina. Eso quiere
+    /// decir que el `CREATE` que Schemir escribe **no es el que dio el motor**:
+    /// es uno que Schemir compone. Hasta ahora solo estaba comprobado que el
+    /// texto se parecía al esperado, que es volver a mirar el freno sin pisarlo.
+    ///
+    /// Aquí se pisa: se tiran las rutinas, se le pide a Schemir el script que
+    /// las repone, se APLICA, y después se las LLAMA para ver que hacen lo
+    /// mismo. Que el motor acepte el texto no basta: un encabezado que pierda el
+    /// `OUT` de un parámetro se aplica igual de bien y deja otra rutina.
+    #[tokio::test]
+    #[ignore]
+    async fn el_create_de_rutinas_rearmado_lo_acepta_el_motor() {
+        let mut cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+        };
+        siembra_las_rutinas(&cfg).await;
+        cfg.database = "rutinas".into();
+
+        let antes = solo(&read_schema(&cfg).await.expect("no se pudo leer"), "rutinas");
+        assert_eq!(antes.functions.len(), 2, "faltan funciones: {:?}",
+                   antes.functions.iter().map(|r| &r.name).collect::<Vec<_>>());
+        assert_eq!(antes.procedures.len(), 1, "falta el procedimiento");
+        for r in antes.functions.iter().chain(antes.procedures.iter()) {
+            println!("--- {} ---\n{}", r.name, r.definition);
+        }
+
+        // Se tiran, y se comprueba que de verdad se fueron: si el DROP fallara
+        // en silencio, el script no tendría nada que reponer y la prueba pasaría
+        // sin haber probado nada.
+        aplica(&cfg, "DROP FUNCTION rutinas.fn_con_igv").await;
+        aplica(&cfg, "DROP FUNCTION rutinas.fn_cuantos").await;
+        aplica(&cfg, "DROP PROCEDURE rutinas.sp_ajusta").await;
+        let vacio = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "rutinas");
+        assert!(vacio.functions.is_empty() && vacio.procedures.is_empty(),
+                "el DROP no se llevó las rutinas");
+
+        let o = schemir_core::CompareOptions::default();
+        let script = schemir_core::generate_sync_script_opts(&antes, &vacio, DIALECTO, &o);
+        println!("--- script ---\n{}\n--------------", script.trim());
+        apply_script(&cfg, &script).await
+            .unwrap_or_else(|e| panic!("el motor RECHAZÓ el CREATE rearmado: {e}\n{script}"));
+
+        let despues = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "rutinas");
+        let nombres = |e: &schemir_core::Schema| {
+            let mut v: Vec<String> = e.functions.iter().chain(e.procedures.iter())
+                .map(|r| r.name.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(nombres(&despues), nombres(&antes), "no volvieron las mismas rutinas");
+
+        // Y lo que de verdad importa: que HAGAN lo mismo. Un encabezado que
+        // pierda un parámetro o le cambie el modo se aplica sin quejarse.
+        let r = uno(&cfg, "SELECT rutinas.fn_con_igv(100.00, 0.1800)").await;
+        assert_eq!(r, "118.00", "la función repuesta calcula otra cosa: {r}");
+        let n = uno(&cfg, "SELECT rutinas.fn_cuantos()").await;
+        assert_eq!(n, "1", "la función sin parámetros repuesta da {n}");
+
+        // El procedimiento, con sus tres modos. Si el rearmado perdiera el `OUT`
+        // o el `INOUT`, esto falla al llamarlo.
+        //
+        // Las tres sentencias van en LA MISMA conexión: en MySQL una variable de
+        // usuario (`@nom`) vive en la sesión, así que abrir una conexión por
+        // sentencia las dejaba todas en nulo, y parecía que el procedimiento no
+        // devolvía nada cuando lo que fallaba era la prueba.
+        let salida = {
+            let mut conn = connect(&cfg).await.expect("no se pudo conectar");
+            for sql in ["SET @nom = NULL, @veces = 5", "CALL rutinas.sp_ajusta(1, @nom, @veces)"] {
+                conn.query_drop(sql).await.unwrap_or_else(|e| panic!("falló «{sql}»: {e}"));
+            }
+            let v: Option<Option<String>> = conn.query_first("SELECT CONCAT(@nom, '/', @veces)")
+                .await.expect("no se pudo leer la salida");
+            v.flatten().unwrap_or_else(|| "(nulo)".into())
+        };
+        assert_eq!(salida, "Ana/6", "el procedimiento repuesto no devuelve por OUT/INOUT: {salida}");
+        println!("las tres rutinas repuestas hacen lo mismo que las de origen");
+    }
+
+    /// Una sentencia suelta contra el servidor.
+    async fn aplica(cfg: &ConnectionConfig, sql: &str) {
+        let mut conn = connect(cfg).await.expect("no se pudo conectar");
+        conn.query_drop(sql).await.unwrap_or_else(|e| panic!("falló «{sql}»: {e}"));
+    }
+
+    /// Un solo valor, como texto.
+    async fn uno(cfg: &ConnectionConfig, sql: &str) -> String {
+        let mut conn = connect(cfg).await.expect("no se pudo conectar");
+        let v: Option<Option<String>> = conn.query_first(sql).await.unwrap_or_else(|e| panic!("falló «{sql}»: {e}"));
+        v.flatten().unwrap_or_else(|| "(nulo)".into())
+    }
+
+    /// Los índices por EXPRESIÓN: leerlos de verdad y volver a crearlos.
+    ///
+    /// Antes se leía una marca de relleno, `(expresión 1)`, en el sitio del
+    /// nombre de columna. Como marca se veía —el índice no parecía igual que
+    /// otro—, pero el modelo se quedaba con un nombre de columna INVENTADO, y lo
+    /// que salía del generador era CREATE INDEX … (`(expresión 1)`): un
+    /// identificador entrecomillado que no existe y que el motor rechaza. O sea
+    /// que estos índices no se podían reproducir, y nada lo decía.
+    ///
+    /// Solo corre contra MySQL. En MariaDB no existen: allí se hace una columna
+    /// virtual y se indexa esa, así que `information_schema.STATISTICS` ni
+    /// siquiera tiene la columna `EXPRESSION`.
+    #[tokio::test]
+    #[ignore]
+    async fn los_indices_por_expresion_se_leen_y_se_vuelven_a_crear() {
+        let mut cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+        };
+        // La misma pregunta que se hace el lector, y por lo mismo: si el
+        // servidor no publica expresiones es que no las tiene.
+        {
+            let mut conn = connect(&cfg).await.expect("no se pudo conectar");
+            if !publica_expresiones(&mut conn).await {
+                println!("este servidor no tiene índices por expresión (MariaDB): no se hace nada");
+                return;
+            }
+        }
+        // Su propia base, y no un añadido a la de las rutinas: las dos pruebas
+        // corren a la vez y las dos semillas empiezan por `DROP DATABASE`, así
+        // que compartirla era una tirándole el escenario a la otra. Pasó, y el
+        // rojo caía AQUÍ aunque la culpa fuera de la de al lado: 10 pasadas
+        // rojas de 10 en cuanto se corrieron juntas.
+        aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-indices-expresion.sql")).await;
+        cfg.database = "expresiones".into();
+
+        let antes = solo(&read_schema(&cfg).await.expect("no se pudo leer"), "expresiones");
+        let idx = |e: &schemir_core::Schema, n: &str| e.indexes.iter()
+            .find(|i| i.name == n)
+            .unwrap_or_else(|| panic!("falta el índice {n}: {:?}",
+                                      e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>()))
+            .clone();
+
+        // La expresión de verdad, no una marca.
+        let minus = idx(&antes, "ix_minus");
+        assert_eq!(minus.columns.len(), 1, "{minus:?}");
+        assert!(minus.columns[0].to_lowercase().contains("lower"),
+                "no se leyó la expresión, se leyó {:?}", minus.columns[0]);
+        assert!(schemir_core::Index::es_expresion(&minus.columns[0]),
+                "la expresión tiene que venir entre paréntesis: {:?}", minus.columns[0]);
+
+        // Y el mixto: una columna de verdad Y una expresión en el mismo índice.
+        // Aquí es donde una marca dejaba un índice que parecía otro.
+        let mixto = idx(&antes, "ix_mixto");
+        assert_eq!(mixto.columns.len(), 2, "{mixto:?}");
+        assert_eq!(mixto.columns[0], "precio", "la columna normal del mixto");
+        assert!(schemir_core::Index::es_expresion(&mixto.columns[1]),
+                "la segunda pieza del mixto tenía que ser expresión: {mixto:?}");
+        println!("ix_minus = {:?}\nix_mixto = {:?}", minus.columns, mixto.columns);
+
+        // Se tiran y se le pide a Schemir que los reponga.
+        aplica(&cfg, "DROP INDEX ix_minus ON expresiones.cliente").await;
+        aplica(&cfg, "DROP INDEX ix_mixto ON expresiones.cliente").await;
+        let sin = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "expresiones");
+        assert_eq!(sin.indexes.len(), antes.indexes.len() - 2, "el DROP no se los llevó");
+
+        let o = schemir_core::CompareOptions::default();
+        let script = schemir_core::generate_sync_script_opts(&antes, &sin, DIALECTO, &o);
+        println!("--- script ---\n{}\n--------------", script.trim());
+        apply_script(&cfg, &script).await
+            .unwrap_or_else(|e| panic!("el motor RECHAZÓ el CREATE INDEX por expresión: {e}\n{script}"));
+
+        // Y que lo repuesto sea LO MISMO, no algo parecido: la firma de la clave
+        // compara pieza a pieza, con su orden y su prefijo.
+        let despues = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "expresiones");
+        for n in ["ix_minus", "ix_mixto"] {
+            assert_eq!(idx(&despues, n).key_signature(), idx(&antes, n).key_signature(),
+                       "el índice {n} volvió distinto");
+        }
+        println!("los dos índices por expresión volvieron iguales");
     }
 
     /// Siembra el escenario de ESQUEMA, el que la prueba de abajo recorre.
