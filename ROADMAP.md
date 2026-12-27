@@ -886,6 +886,34 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **La 0.2.1 recoge todo lo que entró después de la 0.2.0**, que es bastante más de lo que
+  el número sugiere. El salto de número se decidió así; lo que lleva dentro es esto:
+
+  **Fallos que corrompían o impedían el trabajo**, los cinco encontrados **aplicando** lo que
+  el programa genera, no leyéndolo:
+
+  - El script de datos apuntaba a la tabla de **origen**, `UPDATE` y `DELETE` incluidos.
+  - En MySQL la contrabarra no se doblaba, así que `C:\tmp` se guardaba con un **tabulador**
+    donde iba la contrabarra y la `t`. Sin error ninguno.
+  - El `CREATE FUNCTION` rearmado llevaba `IN` en los parámetros y el motor lo rechazaba:
+    **nunca se había podido aplicar**.
+  - Los índices por expresión se leían con una marca inventada en MySQL, y en PostgreSQL
+    **se leían como otro índice** —`(precio, lower(nombre))` quedaba en `(precio)`—.
+  - Leyendo SQL Server por ODBC **se perdían los acentos**, y de paso se ponían a cero 64 KiB
+    por celda en cada lectura, que era la causa real de la lentitud.
+
+  **Motores que antes no se podían leer:** un PostgreSQL anterior a la 10 tumbaba la lectura
+  entera, y no por una columna del catálogo sino por tres. Ahora un 9.6 se lee completo.
+
+  **Lo que ya estaba hecho pero esperaba número:** los tres avisos del script (`1ff5098`) y
+  las descripciones de los manifiestos pasadas a inglés (`9e05fa4`), que quedaron fuera de
+  los instaladores de la 0.2.0.
+
+  **Y tres cosas de la pantalla** que estorbaban al usarla.
+
+  Todo ello probado contra servidores de verdad: PostgreSQL 17 y 9.6, MySQL 8.4, MariaDB
+  11.8, SQL Server y SQLite.
+
 - **En PostgreSQL un índice por expresión se leía como OTRO índice.** Salió al arreglar el de
   MySQL, en la entrada de abajo, y era peor que lo de allí. Allí quedaba una marca que al
   menos se veía; aquí la consulta filtraba por `k.attnum > 0`, una pieza por expresión lleva
@@ -1317,10 +1345,11 @@ _Última actualización: diciembre 2026._
   aparece», el registro del workflow manda sobre lo que enseñe la web.**
 
   Después de la etiqueta entraron dos cambios que **no están en esos instaladores** y
-  esperan a la versión siguiente: los tres avisos de aquí abajo (`1ff5098`) y las
+  esperaban a la versión siguiente: los tres avisos de aquí abajo (`1ff5098`) y las
   descripciones de los manifiestos pasadas a inglés (`9e05fa4`, que además decían «SQL
-  Server, SQLite y luego PostgreSQL», de cuando el plan era tener dos motores). No se
-  renumeró a 0.2.1 porque ninguno arregla nada roto.
+  Server, SQLite y luego PostgreSQL», de cuando el plan era tener dos motores). Entonces no
+  se renumeró a 0.2.1 porque ninguno arreglaba nada roto; **van dentro de la 0.2.1**, que es
+  la que recoge todo esto y está arriba del todo.
 
   Y una limitación que el registro deja clara: `Signature not found for the updater JSON`
   —los instaladores no van firmados para actualización automática—. La 0.1.0 hacía lo
