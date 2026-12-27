@@ -90,6 +90,18 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
   functions, **primary & foreign keys, indexes, CHECK constraints and triggers**.
 - 🎛️ **Comparison options** (SSDT-style): ignore case, whitespace, comments and column
   defaults; and choose **which object types** to compare.
+- 📑 **The list is grouped by object type and folds.** A real comparison is not twelve
+  rows, it is six hundred, and the first version spent **676 of the 1031 pixels of height**
+  on summary cards, a phase strip and tabs before the first line of the list. The cards said
+  exactly what the four filter chips said, so the count moved **into the chip** — said once,
+  and clickable. Each type is a group you can fold, the two bars stay put as you scroll, and
+  their height is **measured** rather than hard-coded, because the header changes height with
+  the language and with the window width and a fixed offset would leave a gap through which
+  the rows show.
+- ⏱️ **The compare button counts the seconds.** Reading two real catalogs takes about half
+  a minute, and a button that greys out and does not move reads as «it has hung». What
+  disproves a hang is not a spinner — a CSS animation keeps spinning even if the program
+  died — but **a number going up**.
 - 🗂️ **Multi-schema:** reads and compares every schema (`dbo`, `public`, whatever you have).
   In MySQL / MariaDB the schema *is* the database, so that is what gets compared.
 - 📊 **Row-data comparison on all four engines:** matches by primary key and reports rows
@@ -294,8 +306,17 @@ Grab the installer for your OS from the [**latest release**](https://github.com/
 > exactly what a sequence is for. **SQLite has no users at all** — the permission on a SQLite
 > database is the permission on the file, and that is the filesystem's business.
 
+> **Schema reading is verified against a real server on all four engines** (see the
+> roadmap below for what that did *not* cover): SQL Server against a 151-object schema in
+> daily use, PostgreSQL against an **Azure Database for PostgreSQL and an Amazon RDS at the
+> same time** — two clouds, so two certificates and two networks, which is what makes it a
+> TLS test and not a `localhost` test — and MySQL **8.4 and MariaDB 11.8 at once**.
+
 > **MySQL and MariaDB** speak the same protocol and expose the same `information_schema`,
-> so a single reader covers both.
+> so a single reader covers both. One caveat worth knowing before you compare one against
+> the other: MySQL reports `int` where MariaDB reports `int(11)`, so every integer column
+> comes out as a difference. Between two MySQL servers, or two MariaDB servers, it does not
+> happen.
 >
 > **Windows authentication** is available for **SQL Server** when Schemir itself runs on
 > Windows. Tick the box and the user and password fields grey out; the flag is remembered
@@ -420,13 +441,44 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
 
 ## 🗺️ Roadmap & limitations
 
-- **SQL Server and SQLite are verified end-to-end against real databases.** SQL Server was
-  read against a 151-object schema in daily use (25 tables, 21 views, 22 procedures, 23
-  functions, 31 foreign keys, 30 indexes): Schemir read both sides with Windows
-  authentication in ~1.1 s and reported every one of 17 deliberately introduced differences,
-  down to the column detail. **PostgreSQL and MySQL / MariaDB are still not verified
-  end-to-end** — the code compiles and the dialect and parsing logic are unit-tested, but
-  their catalog queries have never run against a real server.
+- **All four engines have now read a real server, and that first contact is what 0.2 is
+  about.** SQL Server was read against a 151-object schema in daily use (25 tables, 21 views,
+  22 procedures, 23 functions, 31 foreign keys, 30 indexes): both sides with Windows
+  authentication in ~1.1 s, and every one of 17 deliberately introduced differences reported
+  down to the column detail. **PostgreSQL** was read against an Azure Database for PostgreSQL
+  and an Amazon RDS **at the same time**, 593 objects over TLS on both sides. **MySQL and
+  MariaDB** were read against 8.4 and 11.8 simultaneously — the first proof that one reader
+  really does cover both — with composite primary keys, single- and multi-column foreign
+  keys, prefix and descending indexes, generated columns, CHECK, views, a procedure, a
+  function and a trigger.
+
+  What was in doubt and turned out right: `AUTO_INCREMENT` arrives as an identity, the
+  `STORED` generated column arrives as persisted, the `DESC` of an index arrives marked —
+  which this file used to list as unseen outside SQLite — and a procedure rebuilt from
+  `ROUTINES` + `PARAMETERS` comes back with its parameters, their mode and their type.
+
+  **And four things turned out wrong, which is what probing is for.** None of them could have
+  been caught by a desk test, because every desk test starts from rows written by hand:
+
+  - **PostgreSQL fell back to plaintext without saying so.** The SSL mode was never set, so
+    it kept `tokio-postgres`'s default, `Prefer`: try to encrypt and, if the server says no,
+    carry on in the clear and say nothing. You could tick «validate the certificate» and end
+    up unencrypted. Validating now **requires** encryption.
+  - **Two databases with the same foreign-key name merged into one.** The map was keyed by
+    the constraint name alone, which in MySQL is only unique *within* its database, and the
+    reader reads every database on the server. The result was
+    `FOREIGN KEY (cliente_id, cliente_id) REFERENCES cliente (id, id)` — not valid SQL — and
+    one of the two foreign keys vanished: the server had four, Schemir reported two.
+  - **The prefix of an index was lost.** `KEY (nombre(20))` indexes twenty characters and
+    arrived as if it covered the whole column. That did two things wrong at once: the script
+    recreated the index wide (on a long column that is not a nuance, it is a different
+    index), and two schemas differing *only* in the prefix compared as **equal** — the worst
+    way for a comparator to be wrong, because nobody notices.
+  - **The index MySQL creates by itself counted as yours.** The engine makes one for every
+    foreign key that has no index to serve it and gives it the constraint's name; the catalog
+    does not tell them apart. One database with the key covered and one without showed a
+    difference that does not exist, and the script emitted a `CREATE INDEX` for something the
+    engine puts there on its own.
 - **How the ODBC path came to be,** because it is a useful story: the instance Schemir was
   verified against has **no ordinary TCP listener at all** — TCP/IP and named pipes are both
   disabled and only shared memory is on, which is how plenty of local installs ship. The one
@@ -501,11 +553,16 @@ cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
 - **Row-data comparison still requires the table to be named the same on both sides.** It
   compares a table against the one with the same name; pairing `dbo.pedido` with
   `ventas.orders` is a different thing, and the user would have to say so table by table.
-- **Everything new is unverified against a real PostgreSQL or MySQL server.** The computed-column
-  readers, the `is_constraint` flag, sequences, user-defined types, permissions and the row
-  readers all compile and are unit-tested on the SQL they generate, but their catalog queries
-  have only ever run against SQL Server and SQLite. So is TLS validation against a server with
-  a real certificate. This is the one gap that cannot be closed without the servers.
+- **What reading a real server did NOT cover, and still has not.** Schema reading is
+  verified on all four engines; everything that reads or writes *rows* is not. Specifically:
+  the **row readers** on PostgreSQL and MySQL / MariaDB, the **data-loss guard** actually
+  halting a script on those two, and **identity DDL actually applied** there. PostgreSQL
+  servers older than 10 are also unseen (`pg_attribute.attidentity`, which is how identity
+  columns are read, arrived in 10). These need a server with data in it, not just a server.
+- **The MySQL / MariaDB tests against a real server live in the repository** and are run with
+  `cargo test -- --ignored`, with the connection taken from the environment
+  (`SCHEMIR_MYSQL_HOST`, `_PORT`, `_USER`, `_PASS`, `_DB`) so that no password is ever
+  committed. Two throwaway containers are enough to reproduce them.
 
 On the radar: streaming row comparison for tables of millions of rows, pairing tables whose
 names differ between the two sides, and a signed macOS build.
@@ -553,6 +610,20 @@ fuera de la base y eso no lo decide un generador—. **Valida el certificado del
 serie, con la opción de confiar a ciegas tildándola a propósito y un campo para la CA de tu
 empresa. La interfaz es bilingüe
 (ES/EN, autodetecta el idioma del sistema) con tema claro/oscuro/sistema.
+
+**Los cuatro motores ya han leído un servidor de verdad**, y eso es lo que justifica la
+0.2. En la 0.1, PostgreSQL y MySQL eran código que compilaba: sus consultas al catálogo no
+se habían ejecutado nunca. Ahora PostgreSQL está probado contra un Azure y un Amazon RDS a
+la vez —dos nubes, o sea dos certificados y dos redes— y MySQL y MariaDB contra 8.4 y 11.8
+al mismo tiempo. Ese primer contacto destapó cuatro fallos que ninguna prueba de mesa podía
+pillar, porque todas parten de filas escritas a mano: PostgreSQL caía en claro sin avisar;
+dos bases con la misma foránea se fundían en una sola y salía SQL inválido; el prefijo de
+un índice se perdía, y dos esquemas que solo se diferenciaban en él salían **iguales**; y el
+índice que MySQL se crea solo para cubrir una foránea contaba como tuyo. Lo que sigue sin
+ver es todo lo que lee o escribe **filas** en esos dos motores. La **lista de diferencias**
+va ahora agrupada por tipo y plegable —con 593 objetos delante, 676 de los 1031 píxeles de
+alto se gastaban antes de la primera línea— y el botón de comparar **cuenta los segundos**,
+porque tarda medio minuto y parecía colgado.
 
 Descarga el instalador de tu sistema desde la [**última versión**](https://github.com/marlontaro/Schemir/releases/latest).
 
