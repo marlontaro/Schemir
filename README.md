@@ -369,6 +369,14 @@ npm run tauri dev
 > The first build takes a few minutes (it downloads and compiles Tauri and the drivers).
 > You can also run the binary directly: `cargo run --manifest-path src-tauri/Cargo.toml`.
 
+> [!IMPORTANT]
+> **Use a release build against real databases.** `tauri dev` and a plain `cargo run` give
+> you an unoptimised build, and reading a large catalogue in one is tens of times slower —
+> measured at 141 s against a 1500-table database where the release build takes 3 s. That
+> is not a Schemir bug, it is what an unoptimised build costs; it just happens to be very
+> visible here, because reading a schema is millions of small conversions. Build with
+> `npm run tauri build`, or run `cargo run --release --manifest-path src-tauri/Cargo.toml`.
+
 ### Quick test with SQLite (no server)
 
 Create two sample databases with intentional differences and compare them (**SQLite** engine):

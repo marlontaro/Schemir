@@ -886,6 +886,90 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Buscando por qué SQL Server tardaba, apareció que se estaba comiendo los acentos.**
+  La queja era de tiempo: comparar dos bases locales marcaba **84 s** y el usuario pensaba
+  que se había colgado. La sospecha de partida era el transporte —Schemir entra por ODBC y
+  ODBC se había medido más lento que TCP— y resultó ser falsa. Lo que había era otra cosa,
+  y peor.
+
+  **Medir primero, y medir lo que de verdad pasa.** Para tener con qué comparar se armó una
+  base sintética de 1500 tablas, 19 499 columnas, 1200 módulos, 1499 foráneas y 4541
+  índices, con cuerpos de vista y de procedimiento del tamaño que tienen los de verdad. Con
+  ella se cronometró cada tramo por separado: traer las filas del catálogo, `read_schema`
+  entero, `compare_schemas`, generar el guion, los diagramas y serializar la respuesta. Y
+  después lo mismo contra las bases reales de la máquina. La conclusión fue que **ninguna
+  de las piezas que se sospechaban tardaba nada**: comparar dos bases de verdad eran unos
+  200 ms de Rust, y pintar once mil objetos en la interfaz, 79 ms. Los 84 s no estaban en
+  el sitio donde se estaban buscando.
+
+  **El lector de ODBC ponía a cero 64 KiB en cada celda.** `get_text` de odbc-api empieza
+  por `buf.resize(buf.capacity(), 0)`: borra TODA la capacidad reservada, no el valor que
+  va a leer. Así que la capacidad del buffer no es «lo que cabe», es **lo que se borra en
+  cada celda**. Aquí se reservaban 64 KiB con un comentario que decía que así se ahorraban
+  viajes al controlador. Era verdad a medias: ahorra viajes en la celda larga, que es una
+  de cada mil, y cobra el borrado en las otras novecientas noventa y nueve. Leer una base
+  de 2482 filas por 17 columnas eran cuarenta y dos mil celdas por 64 KiB = **2,7 GiB de
+  ceros escritos** para traer unos pocos megabytes de catálogo.
+
+  Con el buffer corto —256 elementos, y devuelto a ese tamaño después de cada celda, porque
+  un `Vec` no encoge solo y el primer procedimiento de 200 KiB dejaba el buffer grande para
+  todas las demás— `read_schema` de la base sintética pasó de **141 s a 3,0 s** en compilado
+  de desarrollo, y de 1,58 s a 1,32 s en compilado de publicación. Sobre una base real de
+  317 tablas: de 28,1 s a 1,8 s.
+
+  **Y de ahí salió el fallo de verdad: «añadido» volvía como «a?adido».** Al escribir la
+  prueba que fija el buffer corto —un cuerpo de procedimiento de 150 000 caracteres y una
+  celda de 68 000, que no caben en 256 y obligan a leer en varios viajes— se le pusieron
+  acentos y emoji para que un corte a mitad de carácter se notara. No se notó ningún corte;
+  se notó que los acentos no llegaban. `get_text` pide la celda como `SQL_C_CHAR`, o sea
+  que el controlador convierte el `nvarchar` a la página ANSI del cliente: en Windows en
+  español, Windows-1252, donde «ñ» es el byte `0xF1`, que **no es UTF-8 válido**, y
+  `from_utf8_lossy` lo cambiaba por el carácter de reemplazo.
+
+  O sea que Schemir leía mal **todo** el texto no ASCII de un SQL Server: nombres con
+  acentos, comentarios dentro de los procedimientos, `DEFAULT` de texto y las propias filas.
+  Y lo hacía en silencio, porque sustituye un carácter por un carácter: **el largo
+  cuadraba**. Si la prueba hubiera comprobado solo que el valor llega con el tamaño
+  correcto, habría pasado en verde. Se arregla pidiendo `get_wide_text`, que es `SQL_C_WCHAR`
+  —UTF-16, que es lo que un `nvarchar` es por dentro— y no hay conversión que perder.
+
+  **Lo peor no era perder los acentos: era que los dos transportes no coincidían.** El
+  camino TCP (`tiberius`) sí sabe UTF-16 y leía bien lo que ODBC rompía. Como ODBC es el
+  preferido cuando hay controlador, la misma base leída por un camino y por el otro daba
+  textos distintos, así que **comparar una base consigo misma podía reportar diferencias
+  según por dónde se hubiera entrado**. En un comparador ese es el peor fallo posible,
+  porque la respuesta equivocada tiene exactamente la misma pinta que la buena. Hay una
+  prueba nueva dedicada solo a eso: leer la misma base por los dos caminos y exigir que
+  traigan lo mismo.
+
+  **Y se ha visto en verde.** La instancia de la máquina de desarrollo tiene TCP/IP
+  deshabilitado y rechaza el 1433 —que es justamente por lo que ODBC es el camino por
+  defecto—, así que la prueba se saltaba sola con su motivo escrito. Se levantó un SQL
+  Server 2022 en contenedor para tener los dos caminos a la vez, mapeado al **14333 y no al
+  1433 a propósito**: con el puerto por defecto `connection_string` manda el nombre del
+  servidor a secas para que el controlador elija transporte como SSMS, y en esta máquina eso
+  habría entrado por memoria compartida **a la instancia local de verdad** en vez de al
+  contenedor. La prueba pasa, y reintroduciendo el fallo a mano se pone roja diciendo dónde:
+  «se separan en el carácter 92 — ODBC `a?adido`, TCP `añadido`». Que es lo que se le pide a
+  una prueba: que falle cuando toca y que diga por qué.
+
+  Lo que queda fuera: contra el contenedor los dos lectores van por TCP, porque un
+  contenedor de Linux no tiene memoria compartida ni canalizaciones que ofrecerle a un
+  cliente de Windows. No importa para lo que esta prueba vigila —la conversión que se perdía
+  la hace la biblioteca cliente, no el cable—, pero conviene decirlo en vez de dejar creer
+  que se compararon los dos protocolos.
+
+  **Por qué el usuario vio 84 s y no 2 s: estaba usando un compilado de desarrollo.** En el
+  proyecto solo existía `target/debug`, y el README manda arrancar con `npm run tauri dev`,
+  que es exactamente eso. El fallo del buffer era 47 veces peor sin optimizar que con ella,
+  así que lo mismo que en publicación costaba 1,6 s costaba 141 s. El README ahora lo dice.
+
+  Dos cosas que llevarse de aquí. Una: **cuando el tiempo no cuadra, medir cada tramo antes
+  de tocar nada** —la hipótesis de partida, ODBC contra TCP, era razonable y era falsa, y
+  perseguirla habría roto las conexiones a instancias sin TCP sin arreglar nada—. Y dos:
+  **una prueba que comprueba el tamaño no comprueba el contenido**; este fallo cuadraba
+  carácter por carácter y solo se cayó al mirar lo que ponía.
+
 - **Lo que ESCRIBE filas, probado también — y el guardia prometía de más.** Tras el lector,
   la otra mitad: que el guardia de pérdida de datos pare de verdad y que el DDL de identidad
   se aplique de verdad, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8. Hasta ahora las dos
@@ -1374,6 +1458,14 @@ _Última actualización: diciembre 2026._
     alcanzaba nunca** desde la interfaz. Dos puertas para lo mismo, y solo se había movido una.
 
 ## ⚠️ Pendiente de verificar
+
+- **Que la prueba de MySQL contra servidor de verdad puede correr sin preparar nada a
+  mano.** `lee_de_un_servidor_de_verdad_lo_que_dice_que_lee` espera una base `tienda`
+  sembrada aparte, y contra un contenedor recién levantado no se salta: **falla**, con
+  «Unknown database». Las de SQL Server se siembran solas —`prepara_escenario` rehace la
+  base en cada carrera—, y esta tendría que hacer lo mismo. Mientras no lo haga, pedir
+  `--ignored` con un MySQL delante da rojo por algo que no es un fallo de Schemir, que es
+  la peor clase de rojo: el que enseña a no mirar.
 
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
