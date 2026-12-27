@@ -1,6 +1,6 @@
 [package]
 name = "schemir-core"
-description = "Modelo de esquema y motor de comparación de objetos para Schemir"
+description = "Schema model and object comparison engine for Schemir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
