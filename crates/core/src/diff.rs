@@ -919,6 +919,7 @@ fn strip_sql_comments(sql: &str) -> String {
 mod tests {
     fn idx(nombre: &str, cols: &[&str], incl: &[&str], filtro: Option<&str>) -> Index {
         Index {
+            prefixes: Vec::new(),
             name: nombre.into(),
             system_named: false,
             table: "dbo.C".into(),
@@ -1144,7 +1145,7 @@ mod tests {
     fn indice_solo_en_izquierda() {
         use crate::model::Index;
         let left = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let r = compare_schemas(&left, &Schema::default());
@@ -1244,6 +1245,7 @@ mod tests {
     /// motor. `system_named` dice quién lo nombró.
     fn uq(name: &str, system_named: bool) -> Index {
         Index {
+            prefixes: Vec::new(),
             name: name.into(),
             system_named,
             table: "dbo.Producto".into(),

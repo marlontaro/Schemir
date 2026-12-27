@@ -1074,9 +1074,31 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     // con su sentido sin que las dos listas puedan descuadrarse.
     let cols = idx
         .key_columns()
-        .map(|(c, desc)| if desc { format!("{} DESC", d.quote(c)) } else { d.quote(c) })
+        .map(|(c, desc, pre)| {
+            let mut s = d.quote(c);
+            // El prefijo solo lo escribe MySQL, que es el unico que lo tiene.
+            // En los otros va la columna entera —no saben hacer otra cosa— y
+            // el aviso sale aparte: lo que no se puede expresar se DICE.
+            if let (Some(n), Dialect::MySql) = (pre, d) {
+                s.push_str(&format!("({n})"));
+            }
+            if desc {
+                s.push_str(" DESC");
+            }
+            s
+        })
         .collect::<Vec<_>>()
         .join(", ");
+    // Un indice sobre los veinte primeros caracteres de una columna larga no es
+    // el mismo indice que sobre la columna entera, asi que recrearlo ancho en
+    // otro motor cambia lo que se pidio. Se hace, porque es lo unico que ese
+    // motor sabe, pero queda escrito encima.
+    let aviso_prefijo = if d != Dialect::MySql && idx.prefixes.iter().any(|p| p.is_some()) {
+        "-- (!) El origen indexa solo un prefijo de la columna; aqui va entera.
+"
+    } else {
+        ""
+    };
 
     // El INCLUDE solo lo entienden SQL Server y PostgreSQL. En los otros se
     // calla en vez de inventarselo: escribirlo como columnas de la clave daria
@@ -1099,8 +1121,8 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     };
 
     match d {
-        Dialect::Sqlite => format!("CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.quote(table), cols),
-        _ => format!("CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.qname(schema, table), cols),
+        Dialect::Sqlite => format!("{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.quote(table), cols),
+        _ => format!("{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.qname(schema, table), cols),
     }
 }
 
@@ -2170,9 +2192,45 @@ mod tests {
         assert!(sql.contains("cambia el tipo de «nota» (varchar(800) → varchar(400))"), "{sql}");
     }
 
+    /// El prefijo de un indice: se escribe donde se puede y se DICE donde no.
+    ///
+    /// Solo MySQL indexa `nombre(20)`. Los otros tres no saben hacer otra cosa
+    /// que la columna entera, y eso no es el mismo indice: en una columna
+    /// larga cambia lo que se pidio. Se hace, porque es lo unico posible, pero
+    /// queda escrito encima en vez de pasar en silencio.
+    #[test]
+    fn el_prefijo_de_un_indice_se_escribe_o_se_avisa() {
+        let ix = Index {
+            prefixes: vec![Some(20)],
+            name: "ix_cliente_nombre".into(),
+            system_named: false,
+            table: "tienda.cliente".into(),
+            columns: vec!["nombre".into()],
+            is_unique: false,
+            is_constraint: false,
+            include: vec![],
+            filter: None,
+            descending: vec![],
+        };
+        let en_mysql = create_index(Dialect::MySql, &ix);
+        assert!(en_mysql.contains("(`nombre`(20))"), "{en_mysql}");
+        assert!(!en_mysql.contains("-- (!)"), "en MySQL no hay nada que avisar: {en_mysql}");
+
+        for d in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+            let otro = create_index(d, &ix);
+            assert!(otro.contains("-- (!)"), "{d:?} tiene que avisar: {otro}");
+            assert!(!otro.contains("(20)"), "{d:?} no puede inventarse el prefijo: {otro}");
+        }
+
+        // Y sin prefijo no sobra ningun aviso.
+        let liso = Index { prefixes: vec![], ..ix.clone() };
+        assert!(!create_index(Dialect::Postgres, &liso).contains("-- (!)"));
+    }
+
     /// Una restriccion UNIQUE de prueba.
     fn uq_rest(nombre: &str, cols: &[&str]) -> Index {
         Index {
+            prefixes: Vec::new(),
             name: nombre.into(),
             system_named: false,
             table: "dbo.pedido".into(),
@@ -2710,6 +2768,7 @@ mod tests {
     fn el_desc_se_escribe_en_la_columna_que_toca() {
         use crate::model::Index;
         let ix = Index {
+            prefixes: Vec::new(),
             name: "ix1".into(),
             system_named: false,
             table: "dbo.C".into(),
@@ -2737,6 +2796,7 @@ mod tests {
     fn cambiar_el_sentido_recrea_el_indice() {
         use crate::model::Index;
         let base = Index {
+            prefixes: Vec::new(),
             name: "ix1".into(),
             system_named: false,
             table: "dbo.C".into(),
@@ -2768,6 +2828,7 @@ mod tests {
     fn el_include_y_el_filtro_se_escriben_donde_existen() {
         use crate::model::Index;
         let ix = Index {
+            prefixes: Vec::new(),
             name: "ix1".into(),
             system_named: false,
             table: "dbo.C".into(),
@@ -2804,6 +2865,7 @@ mod tests {
     fn cambiar_solo_el_include_recrea_el_indice() {
         use crate::model::Index;
         let base = Index {
+            prefixes: Vec::new(),
             name: "ix1".into(),
             system_named: false,
             table: "dbo.C".into(),
@@ -2833,7 +2895,7 @@ mod tests {
     fn script_crea_indice_faltante() {
         use crate::model::Index;
         let a = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
@@ -2865,7 +2927,7 @@ mod tests {
     fn script_dropea_indice_sobrante() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::Postgres);
@@ -2888,7 +2950,7 @@ mod tests {
         // del diff para que la interfaz pueda casarlas y permitir la selección.
         let a = Schema {
             tables: vec![table("Clientes", vec![col("Id", "int", false)])],
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let units = generate_sync_units(&a, &Schema::default(), Dialect::SqlServer);
@@ -3158,7 +3220,7 @@ mod tests {
     fn mysql_dropea_indice_indicando_la_tabla() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::MySql);
@@ -3388,6 +3450,7 @@ mod tests {
     fn el_script_no_toca_un_unique_que_el_motor_nombro_distinto() {
         use crate::model::Index;
         let uq = |name: &str| Index {
+            prefixes: Vec::new(),
             name: name.into(),
             system_named: true,
             table: "dbo.Producto".into(),
@@ -3412,6 +3475,7 @@ mod tests {
     fn el_script_si_renombra_un_indice_con_nombre_propio() {
         use crate::model::Index;
         let ix = |name: &str| Index {
+            prefixes: Vec::new(),
             name: name.into(),
             system_named: false,
             table: "dbo.Producto".into(),

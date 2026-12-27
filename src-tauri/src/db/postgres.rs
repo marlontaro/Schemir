@@ -654,6 +654,7 @@ async fn read_indexes(client: &Client) -> DbResult<Vec<Index>> {
             map.insert(
                 key.clone(),
                 Index {
+                    prefixes: Vec::new(),
                     name: iname.clone(),
                     system_named: false,
                     table: format!("{schema}.{table}"),

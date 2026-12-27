@@ -342,6 +342,17 @@ pub struct Index {
     /// devuelve `[]` dirían que el mismo índice es distinto.
     #[serde(default)]
     pub descending: Vec<bool>,
+    /// Cuántos caracteres de la columna entran en el índice, por columna.
+    /// `None` es la columna entera.
+    ///
+    /// Solo MySQL y MariaDB indexan un prefijo (`KEY (nombre(20))`), y hasta
+    /// ahora se perdía al leer: el índice llegaba como si cubriera la columna
+    /// entera. Eso hacía dos cosas mal a la vez. El script recreaba el índice
+    /// más ancho de lo que era, que en una columna larga no es un detalle sino
+    /// otro índice; y dos esquemas que solo se diferenciaban en el prefijo
+    /// salían iguales, que es la peor forma de equivocarse en un comparador.
+    #[serde(default)]
+    pub prefixes: Vec<Option<u32>>,
     /// `true` cuando esto no es un índice sino una **restricción** `UNIQUE` que
     /// el motor implementa con un índice único.
     ///
@@ -358,16 +369,19 @@ pub struct Index {
 }
 
 impl Index {
-    /// La clave como pares `(columna, descendente)`.
+    /// La clave como ternas `(columna, descendente, prefijo)`.
     ///
-    /// Es la única forma de leerla: `columns` y `descending` son dos listas
-    /// que podrían descuadrarse, y esto las empareja siempre igual, tratando
-    /// lo que falte en `descending` como ascendente.
-    pub fn key_columns(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.columns
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.as_str(), self.descending.get(i).copied().unwrap_or(false)))
+    /// Es la única forma de leerla: `columns`, `descending` y `prefixes` son
+    /// tres listas que podrían descuadrarse, y esto las empareja siempre
+    /// igual, tratando lo que falte como ascendente y sin prefijo.
+    pub fn key_columns(&self) -> impl Iterator<Item = (&str, bool, Option<u32>)> {
+        self.columns.iter().enumerate().map(|(i, c)| {
+            (
+                c.as_str(),
+                self.descending.get(i).copied().unwrap_or(false),
+                self.prefixes.get(i).copied().flatten(),
+            )
+        })
     }
 
     /// La clave escrita como texto, para compararla y para emparejar índices.
@@ -375,7 +389,19 @@ impl Index {
     /// significan las dos cosas.
     pub fn key_signature(&self) -> String {
         self.key_columns()
-            .map(|(c, d)| if d { format!("{c} DESC") } else { c.to_string() })
+            .map(|(c, d, p)| {
+                let mut s = c.to_string();
+                // El prefijo va DENTRO de la firma: `nombre(20)` y `nombre` no
+                // son el mismo índice, y si no entrara aquí el comparador
+                // diría que lo son.
+                if let Some(n) = p {
+                    s.push_str(&format!("({n})"));
+                }
+                if d {
+                    s.push_str(" DESC");
+                }
+                s
+            })
             .collect::<Vec<_>>()
             .join(",")
     }

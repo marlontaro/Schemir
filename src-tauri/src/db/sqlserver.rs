@@ -830,6 +830,7 @@ fn parse_indexes(rows: &[Row]) -> Vec<Index> {
             map.insert(
                 key.clone(),
                 Index {
+                    prefixes: Vec::new(),
                     name: iname.to_string(),
                     system_named: row.bool("is_system_named", false),
                     table: format!("{s}.{t}"),

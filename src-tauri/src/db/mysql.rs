@@ -232,7 +232,7 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let views = read_views(&mut conn).await?;
     let (procedures, functions) = read_routines(&mut conn).await?;
     let foreign_keys = read_foreign_keys(&mut conn).await?;
-    let indexes = read_indexes(&mut conn).await?;
+    let indexes = read_indexes(&mut conn, &foreign_keys).await?;
     let checks = read_checks(&mut conn).await?;
     let triggers = read_triggers(&mut conn).await?;
     let grants = read_grants(&mut conn).await?;
@@ -643,25 +643,43 @@ SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE,
        COALESCE(COLUMN_NAME, CONCAT('(expresión ', SEQ_IN_INDEX, ')')),
        -- 'D' es descendente, 'A' ascendente y NULL «sin ordenar» (HASH, por
        -- ejemplo), que aqui vale lo mismo que ascendente.
-       (COLLATION = 'D')
+       (COLLATION = 'D'),
+       -- Cuantos caracteres de la columna entran en el indice. NULL es la
+       -- columna entera; un numero es `KEY (nombre(20))`, que hasta ahora se
+       -- perdia al leer y volvia a salir como si cubriera la columna entera.
+       SUB_PART
 FROM information_schema.STATISTICS
 WHERE INDEX_NAME <> 'PRIMARY'
   AND TABLE_SCHEMA NOT IN (SYSTEM_SCHEMAS)
 ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX";
 
-type IndexRow = (String, String, String, i64, String, Option<bool>);
+type IndexRow = (String, String, String, i64, String, Option<bool>, Option<u32>);
 
-async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
+/// Lee los indices, QUITANDO los que el motor se hace solo.
+///
+/// MySQL crea un indice por cada clave foranea que no tenga ya uno que le
+/// sirva, y le pone el nombre de la restriccion. El catalogo no los distingue
+/// de los tuyos, asi que salian como indices del usuario: aparecian como
+/// diferencia cuando una base tenia la foranea cubierta por un indice propio y
+/// la otra no, y el script intentaba CREATE INDEX de algo que el motor pone
+/// por su cuenta. Se reconocen por el nombre, que es como MySQL los bautiza.
+async fn read_indexes(conn: &mut Conn, fks: &[ForeignKey]) -> DbResult<Vec<Index>> {
     let rows: Vec<IndexRow> = conn.query(expand(INDEX_SQL)).await?;
+    let de_foranea: std::collections::BTreeSet<String> =
+        fks.iter().map(|k| format!("{}.{}", k.from_table, k.name)).collect();
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, Index> = BTreeMap::new();
-    for (schema, table, iname, non_unique, col, desc) in rows {
+    for (schema, table, iname, non_unique, col, desc, sub) in rows {
+        if de_foranea.contains(&format!("{schema}.{table}.{iname}")) {
+            continue;
+        }
         let key = format!("{schema}.{table}.{iname}");
         if !map.contains_key(&key) {
             order.push(key.clone());
             map.insert(
                 key.clone(),
                 Index {
+                    prefixes: Vec::new(),
                     name: iname.clone(),
                     system_named: false,
                     table: format!("{schema}.{table}"),
@@ -682,6 +700,7 @@ async fn read_indexes(conn: &mut Conn) -> DbResult<Vec<Index>> {
         if let Some(ix) = map.get_mut(&key) {
             ix.columns.push(col);
             ix.descending.push(desc.unwrap_or(false));
+            ix.prefixes.push(sub);
         }
     }
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())
@@ -852,6 +871,29 @@ mod tests {
         assert_eq!(ix.columns, vec!["cliente_id", "fecha"]);
         assert_eq!(ix.descending, vec![false, true], "`fecha DESC` tiene que llegar marcada");
 
+        // --- El prefijo de un indice sobrevive a la lectura ---------------
+        // `ix_cliente_nombre (nombre(20))` indexa veinte caracteres, no la
+        // columna. Se perdia al leer, asi que el script lo recreaba entero
+        // —otro indice— y dos esquemas que solo se diferenciaban en el
+        // prefijo salian iguales.
+        let pre = e.indexes.iter().find(|i| i.name == "ix_cliente_nombre" && i.table == "tienda.cliente")
+            .expect("falta el indice por prefijo");
+        assert_eq!(pre.prefixes, vec![Some(20)], "el prefijo tiene que llegar");
+        assert_eq!(pre.key_signature(), "nombre(20)", "y tiene que entrar en la firma que se compara");
+
+        // --- El indice que se hace MySQL solo no cuenta como tuyo ----------
+        // El motor crea uno por cada foranea sin indice que le sirva y le pone
+        // el nombre de la restriccion. Salia como indice del usuario: una base
+        // con la foranea cubierta por un indice propio y otra sin cubrir daban
+        // diferencia, y el script hacia CREATE INDEX de lo que el motor pone
+        // por su cuenta. En `tienda` no aparece porque ix_pedido_cliente_fecha
+        // ya le sirve; en `tienda_dst`, que no lo tiene, el motor lo crea.
+        assert!(
+            !e.indexes.iter().any(|i| i.name == "fk_pedido_cliente"),
+            "el indice implicito de la foranea no debe salir: {:?}",
+            e.indexes.iter().map(|i| format!("{}.{}", i.table, i.name)).collect::<Vec<_>>()
+        );
+
         // --- CHECK, disparador y rutinas ----------------------------------
         assert!(e.checks.iter().any(|c| c.name == "ck_cliente_saldo" && c.table == "tienda.cliente"));
         assert!(e.triggers.iter().any(|t| t.name == "tr_linea_antes_insertar" && t.table == "tienda.linea"));
@@ -906,8 +948,6 @@ mod tests {
         // Sin escapar la contrabarra, esta cadena cerraria la comilla.
         assert_eq!(q_lit("x\\'; DROP TABLE y --"), "'x\\\\''; DROP TABLE y --'");
     }
-
-    use super::*;
 
     #[test]
     fn entrecomilla_y_escapa_el_acento_grave() {

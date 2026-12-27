@@ -600,6 +600,7 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
                 None
             };
             out.push(Index {
+                prefixes: Vec::new(),
                 name: iname,
                 system_named: false,
                 table: format!("main.{}", t.name),
