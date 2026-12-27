@@ -596,10 +596,19 @@ async fn read_foreign_keys(conn: &mut Conn) -> DbResult<Vec<ForeignKey>> {
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, ForeignKey> = BTreeMap::new();
     for (name, from_schema, from_table, from_col, to_schema, to_table, to_col) in rows {
-        if !map.contains_key(&name) {
-            order.push(name.clone());
+        // La clave lleva el ESQUEMA delante. En MySQL el nombre de una
+        // restriccion solo es unico dentro de su base, y aqui se leen todas las
+        // del servidor: dos bases con la misma foranea —una copia de desarrollo
+        // al lado de la de produccion, por ejemplo— se fundian en una sola
+        // entrada y las columnas de las dos se apilaban en la misma lista. El
+        // resultado era `FOREIGN KEY (cliente_id, cliente_id) REFERENCES
+        // cliente (id, id)`, que no es SQL valido, y una de las dos foraneas
+        // desaparecia. Con una sola base no se ve nunca.
+        let clave = format!("{from_schema}.{name}");
+        if !map.contains_key(&clave) {
+            order.push(clave.clone());
             map.insert(
-                name.clone(),
+                clave.clone(),
                 ForeignKey {
                     // MySQL deriva el nombre automático de la tabla y un número
                     // (`pedidos_ibfk_1`): sale igual en las dos bases.
@@ -612,7 +621,7 @@ async fn read_foreign_keys(conn: &mut Conn) -> DbResult<Vec<ForeignKey>> {
                 },
             );
         }
-        if let Some(fk) = map.get_mut(&name) {
+        if let Some(fk) = map.get_mut(&clave) {
             fk.from_columns.push(from_col);
             fk.to_columns.push(to_col);
         }
@@ -752,6 +761,108 @@ fn expand(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    // ===================================================================
+    // Pruebas CONTRA UN SERVIDOR DE VERDAD.
+    //
+    // Van marcadas `#[ignore]` porque necesitan un MySQL o un MariaDB
+    // escuchando: `cargo test` normal no las toca. Se piden a propósito con
+    // `cargo test -- --ignored`, y el servidor se dice por variables de
+    // entorno, así que aquí no hay ninguna contraseña escrita.
+    //
+    //   SCHEMIR_MYSQL_HOST / _PORT / _USER / _PASS / _DB
+    // ===================================================================
+
+    fn cfg_del_entorno() -> Option<ConnectionConfig> {
+        let host = std::env::var("SCHEMIR_MYSQL_HOST").ok()?;
+        Some(ConnectionConfig {
+            engine: crate::db::EngineKind::MySql,
+            host,
+            port: std::env::var("SCHEMIR_MYSQL_PORT").ok()?.parse().ok()?,
+            database: std::env::var("SCHEMIR_MYSQL_DB").unwrap_or_default(),
+            user: std::env::var("SCHEMIR_MYSQL_USER").unwrap_or_default(),
+            password: std::env::var("SCHEMIR_MYSQL_PASS").unwrap_or_default(),
+            windows_auth: false,
+            // Un servidor local en un contenedor no trae certificado: se
+            // confia, que es justamente el camino que admite texto plano.
+            tls: crate::db::TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        })
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn lee_de_un_servidor_de_verdad_lo_que_dice_que_lee() {
+        let cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+        };
+        let e = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+        let tabla = |q: &str| e.tables.iter().find(|t| t.qualified_name() == q)
+            .unwrap_or_else(|| panic!("falta la tabla {q}")).clone();
+        let col = |t: &Table, n: &str| t.columns.iter().find(|c| c.name == n)
+            .unwrap_or_else(|| panic!("falta la columna {n}")).clone();
+
+        // --- AUTO_INCREMENT: se lee como identidad -----------------------
+        let cliente = tabla("tienda.cliente");
+        let id = col(&cliente, "id");
+        let ident = id.identity.expect("`id` es AUTO_INCREMENT y no se leyó como identidad");
+        assert_eq!((ident.seed, ident.increment), (1, 1));
+
+        // --- Clave primaria compuesta ------------------------------------
+        let linea = tabla("tienda.linea");
+        let pk: Vec<&str> = linea.columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.as_str()).collect();
+        assert_eq!(pk, vec!["pedido_id", "linea_no"], "la PK compuesta de `linea`");
+
+        // --- Columna generada --------------------------------------------
+        let pedido = tabla("tienda.pedido");
+        let calc = col(&pedido, "total_con_iva").computed.expect("`total_con_iva` es generada");
+        assert!(calc.persisted, "se declaró STORED, así que es persistida");
+        assert!(calc.expression.contains("1.21"), "la expresión: {}", calc.expression);
+
+        // --- Una foránea de una columna es de UNA columna ----------------
+        //
+        // Esta aserción parece de perogrullo y no lo es: el mapa de foráneas
+        // se indexaba solo por el nombre de la restricción, y como aquí se leen
+        // todas las bases del servidor, `tienda.fk_pedido_cliente` y
+        // `tienda_dst.fk_pedido_cliente` caían en la misma entrada y apilaban
+        // sus columnas. Salía `(cliente_id, cliente_id)` y una de las dos
+        // foráneas se perdía. Con una sola base no se ve.
+        let fk = |q: &str, n: &str| e.foreign_keys.iter()
+            .find(|k| k.from_table == q && k.name == n)
+            .unwrap_or_else(|| panic!("falta la foránea {n} en {q}")).clone();
+        let pc = fk("tienda.pedido", "fk_pedido_cliente");
+        assert_eq!(pc.from_columns, vec!["cliente_id"]);
+        assert_eq!(pc.to_columns, vec!["id"]);
+        assert_eq!(pc.to_table, "tienda.cliente");
+        // Y la del otro esquema sigue existiendo, aparte.
+        let pc2 = fk("tienda_dst.pedido", "fk_pedido_cliente");
+        assert_eq!(pc2.to_table, "tienda_dst.cliente");
+
+        // --- Y una compuesta sigue siendo de dos, y en orden --------------
+        let ce = fk("tienda.envio", "fk_envio_linea");
+        assert_eq!(ce.from_columns, vec!["pedido_id", "linea_no"]);
+        assert_eq!(ce.to_columns, vec!["pedido_id", "linea_no"]);
+
+        // --- Índice descendente ------------------------------------------
+        // El ROADMAP lo daba por sin ver fuera de SQLite. El motor lo devuelve.
+        let ix = e.indexes.iter().find(|i| i.name == "ix_pedido_cliente_fecha" && i.table == "tienda.pedido")
+            .expect("falta el índice");
+        assert_eq!(ix.columns, vec!["cliente_id", "fecha"]);
+        assert_eq!(ix.descending, vec![false, true], "`fecha DESC` tiene que llegar marcada");
+
+        // --- CHECK, disparador y rutinas ----------------------------------
+        assert!(e.checks.iter().any(|c| c.name == "ck_cliente_saldo" && c.table == "tienda.cliente"));
+        assert!(e.triggers.iter().any(|t| t.name == "tr_linea_antes_insertar" && t.table == "tienda.linea"));
+        let sp = e.procedures.iter().find(|p| p.name == "sp_total_cliente").expect("falta el procedimiento");
+        // Se rearma desde ROUTINES + PARAMETERS, no desde SHOW CREATE: lo que
+        // hay que ver es que los parámetros salgan con su modo y su tipo.
+        assert!(sp.definition.contains("IN `p_cliente` int"), "{}", sp.definition);
+        assert!(sp.definition.contains("OUT `p_total` decimal(14,2)"), "{}", sp.definition);
+        let fn_iva = e.functions.iter().find(|f| f.name == "fn_iva" && f.schema == "tienda").expect("falta la función");
+        assert!(fn_iva.definition.contains("RETURNS decimal(12,2)"), "{}", fn_iva.definition);
+    }
     #[test]
     fn el_select_de_datos_pide_el_texto_al_motor() {
         let cols = vec![
