@@ -844,10 +844,19 @@ mod tests {
 
     const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::MySql;
 
-    fn cfg_del_guardia() -> Option<ConnectionConfig> {
+    /// Cada prueba pide su PROPIA base, y el nombre lo dice ella.
+    ///
+    /// No es manía de limpieza: `cargo test` corre las pruebas A LA VEZ, y con
+    /// una sola base compartida la segunda tiraba la base —`prepara_escenario`
+    /// empieza por `DROP DATABASE`— mientras la primera la estaba usando. Se
+    /// veía como un rojo que cambiaba de prueba en cada pasada, que es la peor
+    /// forma de verlo: parece cosa del motor y es cosa de las pruebas. Pedir
+    /// `--test-threads=1` lo taparía, pero eso es una instrucción de uso que
+    /// nadie recuerda; un nombre por prueba lo arregla de verdad.
+    fn cfg_del_guardia(base: &str) -> Option<ConnectionConfig> {
         let mut c = cfg_del_entorno()?;
         // En MySQL el «esquema» ES la base.
-        c.database = "guardia".into();
+        c.database = base.into();
         Some(c)
     }
 
@@ -885,7 +894,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn el_ddl_de_identidad_se_aplica_y_el_motor_numera_solo() {
-        let cfg = match cfg_del_guardia() {
+        let cfg = match cfg_del_guardia("guardia") {
             Some(c) => c,
             None => { println!("sin servidor: no se hace nada"); return; }
         };
@@ -894,7 +903,11 @@ mod tests {
         let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
         let mut origen = destino.clone();
         let mut encontrada = false;
-        for t in origen.tables.iter_mut().filter(|t| t.name == "sin_identidad") {
+        // Se filtra TAMBIEN por esquema. `read_schema` trae todas las bases del
+        // servidor, y las otras pruebas tienen su propia `sin_identidad` en la
+        // suya: sin este filtro esta prueba le cambiaria la tabla a la vecina y
+        // pediria un ALTER contra una base que no es la que esta probando.
+        for t in origen.tables.iter_mut().filter(|t| t.name == "sin_identidad" && t.schema == cfg.database) {
             for c in t.columns.iter_mut().filter(|c| c.name == "id") {
                 c.identity = Some(schemir_core::Identity { seed: 1, increment: 1, always: false });
                 encontrada = true;
@@ -910,7 +923,7 @@ mod tests {
 
         // 1) El catálogo lo ve.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let id = despues.tables.iter().find(|t| t.name == "sin_identidad")
+        let id = despues.tables.iter().find(|t| t.name == "sin_identidad" && t.schema == cfg.database)
             .expect("falta sin_identidad")
             .columns.iter().find(|c| c.name == "id").expect("falta id").clone();
         assert!(id.identity.is_some(), "el DDL se aplicó pero la columna no quedó como identidad");
@@ -928,22 +941,20 @@ mod tests {
     /// primera vez. Que una prueba se pueda repetir no es un lujo; si no, lo
     /// que dice la segunda vez no significa nada.
     async fn prepara_escenario(cfg: &ConnectionConfig) {
+        let b = q(&cfg.database);
         let mut sin_base = cfg.clone();
         sin_base.database = String::new();
         let mut conn = connect(&sin_base).await.expect("no se pudo conectar");
-        for sql in ["DROP DATABASE IF EXISTS guardia", "CREATE DATABASE guardia"] {
-            conn.query_drop(sql).await.unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
-        }
         for sql in [
-            "DROP TABLE IF EXISTS guardia.con_filas",
-            "DROP TABLE IF EXISTS guardia.antes",
-            "DROP TABLE IF EXISTS guardia.sin_identidad",
-            "CREATE TABLE guardia.con_filas (id INT NOT NULL PRIMARY KEY, sobra VARCHAR(60))",
-            "INSERT INTO guardia.con_filas VALUES (1, 'dato que no se puede perder')",
-            "CREATE TABLE guardia.antes (n INT)",
-            "CREATE TABLE guardia.sin_identidad (id INT NOT NULL PRIMARY KEY, nombre VARCHAR(40))",
+            format!("DROP DATABASE IF EXISTS {b}"),
+            format!("CREATE DATABASE {b}"),
+            format!("CREATE TABLE {b}.con_filas (id INT NOT NULL PRIMARY KEY, sobra VARCHAR(60))"),
+            format!("INSERT INTO {b}.con_filas VALUES (1, 'dato que no se puede perder')"),
+            format!("CREATE TABLE {b}.antes (n INT)"),
+            format!("CREATE TABLE {b}.sin_identidad (id INT NOT NULL PRIMARY KEY, nombre VARCHAR(40))"),
         ] {
-            conn.query_drop(sql).await.unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
+            conn.query_drop(sql.as_str()).await
+                .unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
         }
     }
 
@@ -962,7 +973,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn el_guardia_de_perdida_de_datos_para_el_script_de_verdad() {
-        let cfg = match cfg_del_guardia() {
+        let cfg = match cfg_del_guardia("guardia_identidad") {
             Some(c) => c,
             None => { println!("sin servidor: no se hace nada"); return; }
         };
@@ -973,7 +984,8 @@ mod tests {
         // que no pone en riesgo nada.
         let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
         let mut origen = destino.clone();
-        for t in origen.tables.iter_mut() {
+        // Igual que arriba: solo las tablas de la base de ESTA prueba.
+        for t in origen.tables.iter_mut().filter(|t| t.schema == cfg.database) {
             if t.name == "con_filas" {
                 t.columns.retain(|c| c.name != "sobra");
             } else if t.name == "antes" {
@@ -1002,8 +1014,13 @@ mod tests {
 
         // Lo que de verdad importa: el dato sigue ahí.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n)
-            .unwrap_or_else(|| panic!("falta la tabla {n}")).clone();
+        // Y AQUI tambien por esquema. Sin esto la prueba buscaba la primera
+        // tabla con ese nombre de todo el servidor, que puede ser la de la base
+        // de la prueba de al lado: leia una `antes` donde nadie habia aplicado
+        // nada y concluia que el motor habia revertido. Un rojo que no era del
+        // motor sino de la busqueda.
+        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n && t.schema == cfg.database)
+            .unwrap_or_else(|| panic!("falta la tabla {n} en {}", cfg.database)).clone();
         assert!(tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
                 "el guardia no frenó el DROP: la columna con datos se perdió");
         let filas = cuenta_filas(&cfg, "con_filas").await;
@@ -1030,7 +1047,23 @@ mod tests {
     /// LEEME explica. Dos copias se separan, y la que se separa en silencio es
     /// siempre la que no estas mirando.
     async fn siembra_las_filas(cfg: &ConnectionConfig) {
-        let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql.sql");
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql.sql")).await;
+    }
+
+    /// Siembra el escenario de ESQUEMA, el que la prueba de abajo recorre.
+    async fn siembra_la_tienda(cfg: &ConnectionConfig) {
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-tienda.sql")).await;
+    }
+
+    /// Aplica un archivo de `scripts/semillas/` contra el servidor.
+    ///
+    /// Se conecta SIN base: la semilla crea las suyas y hace `USE`, así que
+    /// pedir una base de entrada obligaría a que ya existiera antes de
+    /// crearla. Y va sentencia a sentencia por `split_statements`, que es el
+    /// mismo troceo que usa `apply_script`, no el cliente `mysql`: así la
+    /// prueba no depende de tener un cliente instalado ni de que el de la
+    /// imagen use la codificación correcta.
+    async fn aplica_semilla(cfg: &ConnectionConfig, ruta: &str) {
         let sql = std::fs::read_to_string(ruta)
             .unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
         let mut sin_base = cfg.clone();
@@ -1101,23 +1134,30 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn lee_de_un_servidor_de_verdad_lo_que_dice_que_lee() {
-        let cfg = match cfg_del_entorno() {
+        let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
             None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
         };
+        // El escenario se siembra aquí, en cada pasada.
+        //
+        // Antes se sembraba a mano y nunca entró al repositorio, así que esta
+        // prueba solo corría en la máquina donde se escribió —y una prueba que
+        // solo corre en un sitio no es una prueba, es un recuerdo—. Peor: contra
+        // un servidor limpio no se saltaba, FALLABA, y un rojo que no es un
+        // fallo del programa es el que enseña a no mirar los rojos.
+        //
+        // La semilla rehace las dos bases desde cero (`DROP DATABASE IF
+        // EXISTS`) en vez de crearlas si faltan. Cuesta un segundo y ahorra el
+        // problema que ya dieron las pruebas del guardia: en MySQL un DDL no se
+        // deshace, así que un escenario a medio aplicar se queda a medias para
+        // siempre y la segunda pasada encuentra algo distinto de lo que espera.
+        siembra_la_tienda(&cfg).await;
+        // Y la base se dice aquí, no por `SCHEMIR_MYSQL_DB`: la prueba recorre
+        // un escenario propio y no tiene sentido que dependa de que quien la
+        // lanza acierte con la variable. `read_schema` lee todas las bases del
+        // servidor de todas formas; esta solo es por dónde entra.
+        cfg.database = "tienda".into();
         let e = read_schema(&cfg).await.expect("no se pudo leer el esquema");
-        // Esta prueba necesita el escenario «tienda», que se sembró a mano en su
-        // día y NUNCA entró al repositorio: dos bases, columna generada, foráneas
-        // cruzadas, índice por prefijo, disparador, procedimiento con IN/OUT. Sin
-        // él la prueba revienta en cualquier servidor que no sea aquel, o sea en
-        // todos menos uno, y una prueba que solo corre en una máquina no es una
-        // prueba: es un recuerdo. Mientras la semilla no esté en
-        // `scripts/semillas/`, se avisa y se sale, que es lo único honesto que
-        // se puede hacer aquí sin inventarse el escenario.
-        if !e.tables.iter().any(|t| t.qualified_name() == "tienda.cliente") {
-            println!("falta el escenario «tienda», que no está en scripts/semillas/: no se comprueba nada");
-            return;
-        }
         let tabla = |q: &str| e.tables.iter().find(|t| t.qualified_name() == q)
             .unwrap_or_else(|| panic!("falta la tabla {q}")).clone();
         let col = |t: &Table, n: &str| t.columns.iter().find(|c| c.name == n)

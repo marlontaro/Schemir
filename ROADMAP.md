@@ -886,6 +886,59 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **Al escribir la semilla que faltaba, el comparador resultó decir que una base es
+  distinta de sí misma.** La tarea era pequeña y conocida: la prueba de esquema de MySQL
+  esperaba un escenario «tienda» sembrado a mano que nunca entró al repositorio, así que
+  solo corría en una máquina —y contra un servidor limpio no se saltaba, **fallaba**—. Lo
+  que apareció al hacerla fue bastante peor que lo que se iba a arreglar.
+
+  **La semilla.** `scripts/semillas/mysql-tienda.sql` arma el escenario entero: dos bases,
+  columna generada y persistida, clave primaria compuesta, foránea compuesta, índice por
+  prefijo, índice descendente, disparador, función y procedimiento con `IN`/`OUT`. Cada
+  pieza lleva escrito al lado qué prueba la exige y por qué, porque lo que no se explica
+  acaba borrado por quien no sabe para qué era. Se rehace desde cero en cada pasada
+  —`DROP DATABASE`, no «créala si falta»—, que es lo que hace que la segunda vez signifique
+  algo: en MySQL un DDL no se deshace, así que un escenario a medio aplicar se queda a
+  medias para siempre.
+
+  **Y entonces la prueba se puso roja por otro sitio.** El escenario tiene `tienda` y
+  `tienda_dst`, las dos con su `fk_pedido_cliente` —lo normal entre dos copias de un
+  diseño, no un descuido—. Comparando una base **consigo misma**, Schemir devolvía esto:
+
+  ```sql
+  ALTER TABLE `tienda_dst`.`pedido` ADD CONSTRAINT `fk_pedido_cliente` FOREIGN KEY ...
+  ALTER TABLE `tienda_dst`.`pedido` DROP FOREIGN KEY `fk_pedido_cliente`;
+  ```
+
+  Añadir y quitar la misma foránea, con el origen siendo una copia literal del destino. El
+  emparejamiento entre un lado y el otro se hacía **solo por el nombre de la restricción**,
+  y el nombre de una restricción es único dentro de su esquema, no dentro del servidor. Las
+  dos caían en la misma clave: una se emparejaba y la otra quedaba suelta. Los índices ya
+  llevaban la tabla en su clave desde el principio; las foráneas y los CHECK no, en el
+  comparador y en el generador de scripts, cuatro sitios en total. En un comparador este es
+  de los peores fallos posibles, porque la respuesta equivocada tiene la misma pinta que la
+  buena, y el script que sale de ahí quita una foránea que nadie pidió quitar.
+
+  Queda fijado con dos pruebas de mesa que comparan un esquema consigo mismo y exigen que
+  no salga nada: sin servidor y en microsegundos. Devolviendo el fallo a mano se ponen
+  rojas y dicen el síntoma exacto —la misma foránea suelta en los dos lados—.
+
+  **Y un tercer fallo, este de las pruebas.** Con dos bases en juego salió que las dos
+  pruebas del guardia compartían una sola, y `cargo test` las corre a la vez: una tiraba el
+  escenario mientras la otra lo usaba. Se veía como un rojo que cambiaba de prueba en cada
+  pasada, que es la peor forma de verlo, porque parece cosa del motor y es cosa de las
+  pruebas. Ahora cada una tiene su base, y las búsquedas de tabla filtran por esquema: sin
+  eso, una prueba leía la tabla de la vecina y concluía que el motor había revertido algo
+  que nadie había aplicado allí.
+
+  Comprobado corriendo las nueve de servidor **tres veces seguidas** contra MySQL 8.4, en
+  verde las tres, y las cuatro de MySQL también contra MariaDB 11.8 —índice descendente
+  incluido—.
+
+  La lección, que es la tercera vez que aparece en este proyecto: **lo que no se puede
+  repetir no está probado**. Una prueba que depende de algo sembrado fuera, o de que nadie
+  más toque su escenario, dice algo la primera vez y nada las siguientes.
+
 - **Buscando por qué SQL Server tardaba, apareció que se estaba comiendo los acentos.**
   La queja era de tiempo: comparar dos bases locales marcaba **84 s** y el usuario pensaba
   que se había colgado. La sospecha de partida era el transporte —Schemir entra por ODBC y
@@ -1458,14 +1511,6 @@ _Última actualización: diciembre 2026._
     alcanzaba nunca** desde la interfaz. Dos puertas para lo mismo, y solo se había movido una.
 
 ## ⚠️ Pendiente de verificar
-
-- **Que la prueba de MySQL contra servidor de verdad puede correr sin preparar nada a
-  mano.** `lee_de_un_servidor_de_verdad_lo_que_dice_que_lee` espera una base `tienda`
-  sembrada aparte, y contra un contenedor recién levantado no se salta: **falla**, con
-  «Unknown database». Las de SQL Server se siembran solas —`prepara_escenario` rehace la
-  base en cada carrera—, y esta tendría que hacer lo mismo. Mientras no lo haga, pedir
-  `--ignored` con un MySQL delante da rojo por algo que no es un fallo de Schemir, que es
-  la peor clase de rojo: el que enseña a no mirar.
 
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
