@@ -1,6 +1,6 @@
 {
   "name": "schemir",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Schemir — comparador de objetos de base de datos (SQL Server, SQLite y luego PostgreSQL)",
   "scripts": {

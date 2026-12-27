@@ -1194,7 +1194,7 @@ function applyI18n() {
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => (el.placeholder = t(el.dataset.i18nPh)));
   document.querySelectorAll("[data-i18n-title]").forEach((el) => (el.title = t(el.dataset.i18nTitle)));
   const chip = document.getElementById("chip-ver");
-  if (chip) chip.textContent = "v0.1 · " + t("app.tagline");
+  if (chip) chip.textContent = "v0.2 · " + t("app.tagline");
   document.querySelectorAll(".lang-toggle button").forEach((b) => b.classList.toggle("active", b.dataset.lang === lang));
   if (compareBtn) compareBtn.textContent = comparing ? t("btn.comparing") : t("btn.compare");
   renderRecentSelectors();

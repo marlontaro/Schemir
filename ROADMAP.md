@@ -886,6 +886,45 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **MySQL y MariaDB, leídos por fin contra servidores de verdad.** Hasta ahora el lector
+  se apoyaba en el catálogo y en pruebas con filas armadas a mano, y nunca había hablado
+  con un motor. Se levantaron los dos a la vez en contenedores —MySQL 8.4 y MariaDB
+  11.8— con un esquema que lleva a propósito todo lo que estaba en duda. Salió bien lo
+  que se esperaba: `AUTO_INCREMENT` llega como identidad, la clave primaria compuesta
+  marca sus dos columnas, la columna generada `STORED` llega como persistida, **el `DESC`
+  de un índice llega marcado** —que el ROADMAP daba por sin ver fuera de SQLite— y el
+  procedimiento rearmado desde `ROUTINES` + `PARAMETERS` saca sus parámetros con modo y
+  tipo. Y salió también lo que no se esperaba, que es para lo que sirve probar:
+
+  **Dos bases con la misma foránea se fundían en una sola.** El mapa de claves foráneas se
+  indexaba solo por el NOMBRE de la restricción, que en MySQL solo es único dentro de su
+  base; y como el lector lee todas las bases del servidor, `tienda.fk_pedido_cliente` y
+  `tienda_dst.fk_pedido_cliente` caían en la misma entrada y apilaban sus columnas allí.
+  Salía `FOREIGN KEY (cliente_id, cliente_id) REFERENCES cliente (id, id)`, que no es SQL
+  válido, y además una de las dos foráneas desaparecía: el servidor tenía cuatro y Schemir
+  reportaba dos. Con una sola base en el servidor no se ve nunca, y por eso ninguna prueba
+  de mesa lo pilló: todas parten de filas escritas a mano, donde a nadie se le ocurre
+  repetir un nombre.
+
+  **El prefijo de un índice se perdía.** `KEY ix_cliente_nombre (nombre(20))` indexa veinte
+  caracteres, y llegaba como si cubriera la columna entera. Eso hacía dos cosas mal a la
+  vez: el script recreaba el índice ancho —en una columna larga eso no es un matiz, es
+  otro índice— y dos esquemas que solo se diferenciaban en el prefijo salían **iguales**,
+  que es la peor forma de equivocarse en un comparador porque no se nota. `Index` gana
+  `prefixes`, alineada con `columns` y leída por el mismo accesor que ya emparejaba columna
+  y sentido, y el prefijo entra en la firma que se compara. Al generar, solo MySQL lo
+  escribe; los otros tres hacen la columna entera, que es lo único que saben, y lo dicen
+  con un `-- (!)` encima en vez de cambiarlo en silencio.
+
+  **El índice que MySQL se hace solo contaba como tuyo.** El motor crea uno por cada foránea
+  que no tenga ya un índice que le sirva, y le pone el nombre de la restricción; el
+  catálogo no los distingue. Así que una base con la foránea cubierta por un índice propio y
+  otra sin cubrir daban una diferencia que no existe, y el script emitía un `CREATE INDEX`
+  de algo que el motor pone por su cuenta.
+
+  Lo que queda sin tocar: MySQL dice `int` donde MariaDB dice `int(11)`, así que comparar
+  uno contra otro marca como distinta cada columna entera. Entre dos MySQL no pasa.
+
 - **PostgreSQL exige el cifrado en vez de caer en claro sin avisar.** El modo SSL no se
   fijaba en ninguna parte, así que se quedaba en el valor por omisión de `tokio-postgres`,
   que es `Prefer`: intenta cifrar y, si el servidor contesta que no, **sigue en claro sin
@@ -1202,9 +1241,19 @@ _Última actualización: diciembre 2026._
   el guardia de pérdida de datos, el DDL de identidad aplicado de verdad y la comparación
   con un servidor anterior a la versión 10.
 
-  **MySQL / MariaDB sigue sin verificar**: el código compila y la parte que no necesita
-  servidor está cubierta por tests, pero sus consultas a los catálogos no se han ejecutado
-  nunca contra un servidor real.
+  **MySQL y MariaDB ya tienen la LECTURA DEL ESQUEMA verificada**, y contra los dos
+  motores a la vez, que es la primera comprobación de que un solo lector cubre ambos:
+  MySQL 8.4 y MariaDB 11.8 en contenedores, con tablas, claves primarias compuestas,
+  foráneas de una y de varias columnas, índices por prefijo y descendentes, columnas
+  generadas, CHECK, vistas, procedimiento, función y disparador. La prueba que lo fija va
+  marcada `#[ignore]` y se pide con `cargo test -- --ignored`, con el servidor en
+  variables de entorno para que no haya contraseñas en el repositorio.
+
+  Lo que sigue SIN ver en MySQL / MariaDB es lo que escribe o lee filas: el lector de
+  datos, el guardia de pérdida de datos y el `ALTER … MODIFY COLUMN … AUTO_INCREMENT`
+  aplicado de verdad. Y una diferencia conocida entre los dos motores: MySQL dice `int`
+  donde MariaDB dice `int(11)`, así que comparar uno contra otro marca como distinta cada
+  columna entera.
 - **El `INCLUDE`, los índices filtrados y el sentido `DESC` tampoco se han probado contra
   SQL Server, PostgreSQL ni MySQL reales.** El reparto entre clave e incluidas está cubierto por pruebas a
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
