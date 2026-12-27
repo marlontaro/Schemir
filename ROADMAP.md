@@ -1025,7 +1025,12 @@ _Última actualización: diciembre 2026._
 
 - **Lo que ESCRIBE filas, probado también — y el guardia prometía de más.** Tras el lector,
   la otra mitad: que el guardia de pérdida de datos pare de verdad y que el DDL de identidad
-  se aplique de verdad, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8. Hasta ahora las dos
+  se aplique de verdad, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8.
+
+  *(Este título promete de más, y se corrige aquí en vez de reescribirlo: lo que se probó es
+  el DDL —el guardia y la identidad—, no el script de DATOS. Aplicar contra un servidor los
+  `INSERT` y `UPDATE` que Schemir genera para igualar filas sigue sin verse, y está apuntado
+  como tal en «Pendiente de verificar». El README nunca lo dio por hecho; esta entrada sí.)* Hasta ahora las dos
   cosas estaban cubiertas solo por pruebas del SQL generado, que es comprobar que el freno
   está puesto sin pisarlo nunca.
 
@@ -1573,31 +1578,72 @@ _Última actualización: diciembre 2026._
   reintento si alguna se corta a medio leer: se pierde todo el esquema ya leído. Con ODBC el
   caso que lo destapó ya no se da (iba por el DAC, que admite una sola conexión), pero el
   comportamiento sigue ahí para cualquier otro corte.
-- **El camino ODBC es más lento que el de TCP:** 3,1 s contra 1,1 s leyendo el mismo esquema de
-  151 objetos. Pide cada valor como texto y trae fila por fila. Reservar el buffer de una vez ya
-  lo bajó de 12,8 s a 3,1 s —los cuerpos de vistas y procedimientos llegaban a trocitos—, y lo
-  que falta es traer las filas por lotes con los buffers columnares de `odbc-api`. No es
-  inmediato: esos buffers exigen un tamaño máximo por columna, y un `nvarchar(max)` con el
-  cuerpo de un procedimiento se truncaría. Habría que tratar aparte las columnas de definición.
+- **Si el camino ODBC sigue siendo más lento que el de TCP, hoy no se sabe.** Esta entrada
+  decía que sí, con 3,1 s contra 1,1 s sobre un esquema de 151 objetos, y que la cura era
+  traer las filas por lotes con los buffers columnares de `odbc-api`. **Ese diagnóstico ya
+  no vale, y conviene decir por qué en vez de borrarlo**: los dos motivos que daba eran
+  justamente el fallo que se arregló después.
+
+  Decía que ODBC «pide cada valor como texto». Lo pedía, y ahí estaba el fallo de los
+  acentos: ahora lo pide en UTF-16, que es lo que un `nvarchar` es por dentro. Y daba por
+  bueno que «reservar el buffer de una vez» había bajado el tiempo de 12,8 s a 3,1 s,
+  cuando ese buffer grande era **la causa** de la lentitud: `get_text` pone a cero toda la
+  capacidad reservada en cada celda, así que 64 KiB por celda eran gigabytes de ceros por
+  lectura. Con un buffer de 256 el mismo esquema se lee en una fracción.
+
+  Lo que no se ha vuelto a medir es la comparación en sí, ODBC contra TCP, después del
+  arreglo; los números de arriba son de antes y no sirven para decidir nada. Y en la
+  máquina de desarrollo no se puede medir: la instancia tiene TCP/IP deshabilitado y
+  rechaza el 1433. Hace falta un servidor que admita los dos caminos.
+
+  De la idea original sobrevive una parte: las filas se siguen trayendo **una a una**
+  (`next_row`), así que traerlas por lotes podría ayudar igualmente. Pero ya no es «la»
+  cura de un problema medido, es una hipótesis sin medir, y los buffers columnares siguen
+  teniendo el mismo pero de antes: exigen un tamaño máximo por columna, y un
+  `nvarchar(max)` con el cuerpo de un procedimiento se truncaría.
 - **Leer la identidad en PostgreSQL exige la versión 10 o posterior**, porque la consulta usa
   `pg_attribute.attidentity`. Contra un servidor 9.x la lectura de tablas fallaría entera;
   no hay por ahora detección de versión.
-- En MySQL / MariaDB, tres puntos concretos conviene mirarlos con un servidor delante:
-  el `CREATE` de procedimientos y funciones se rearma a partir de `ROUTINES` + `PARAMETERS`
-  (no de `SHOW CREATE`); los índices por expresión se leen con una marca en lugar de la
-  expresión, porque `information_schema.STATISTICS` deja la columna en NULL; y el
-  `AUTO_INCREMENT` ya se lee de `EXTRA`, pero sin servidor delante no se ha visto correr el
-  `ALTER … MODIFY COLUMN … AUTO_INCREMENT` que genera Schemir.
+- **El script de DATOS no se ha aplicado nunca contra un servidor.** Leer filas sí está
+  probado en los cuatro motores, y el DDL también; lo que falta es la vuelta: coger los
+  `INSERT`, `UPDATE` y `DELETE` que Schemir genera para igualar dos tablas y **aplicarlos**.
+  Hoy solo está cubierto el SQL que sale, que es comprobar que el freno está puesto sin
+  pisarlo —la misma frase que se usó para el guardia antes de probarlo, y allí aparecieron
+  dos fallos—. Es además donde más duele equivocarse, porque escribe sobre datos buenos.
+
+- En MySQL / MariaDB quedan **dos** puntos por mirar con un servidor delante: el `CREATE`
+  de procedimientos y funciones, que se rearma a partir de `ROUTINES` + `PARAMETERS` y no
+  de `SHOW CREATE`; y los índices por expresión, que se leen con una marca en lugar de la
+  expresión porque `information_schema.STATISTICS` deja la columna en NULL.
+
+  Eran tres. El que sobraba decía que el `ALTER … MODIFY COLUMN … AUTO_INCREMENT` no se
+  había visto correr, y contradecía a la entrada de seis líneas más arriba, que dice que sí
+  y nombra las dos comprobaciones. Queda apuntado el desliz y no solo corregido: un
+  documento que se contradice consigo mismo a seis líneas de distancia deja de leerse, y
+  entonces da igual lo bien escrito que esté el resto.
 
 ## 🔜 Próximo
 
-- **Probarlo contra un PostgreSQL y un MySQL de verdad.** Es lo primero de la lista y no es
-  una funcionalidad: es que buena parte de lo escrito en los últimos meses —las columnas
-  calculadas, la `UNIQUE` como restricción, las secuencias, los tipos del usuario, los
-  permisos, los lectores de filas y la validación del certificado— **nunca ha corrido contra
-  un servidor**. Compila, y las pruebas cubren el SQL que genera, pero una consulta al
-  catálogo solo se sabe buena cuando un servidor la contesta. SQL Server y SQLite sí están
-  probados de punta a punta. Esto no se cierra escribiendo código.
+> Lo que ocupaba este sitio era **probarlo contra un PostgreSQL y un MySQL de verdad**,
+> porque buena parte de lo escrito no había corrido nunca contra un servidor. Ya corrió:
+> PostgreSQL 17 contra Azure y contra AWS, MySQL 8.4 y MariaDB 11.8 en contenedor, con el
+> esquema, las filas, el guardia de pérdida de datos y el DDL de identidad, y las pruebas
+> se siembran solas para poder repetirlas. Queda dicho aquí y no borrado, porque fue lo
+> primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
+> ninguna prueba de mesa veía.
+
+- **Detectar la versión de PostgreSQL antes de leer la identidad.** Es lo más concreto que
+  queda de lo anterior: la consulta usa `pg_attribute.attidentity`, que no existe antes
+  del 10, así que contra un 9.x **la lectura de tablas falla entera** en vez de avisar de
+  que esa columna no se puede leer. Falla fuerte y por lo que menos importa.
+
+- **Escribir el escenario de los dos puntos de MySQL que siguen sin ver** —el `CREATE` de
+  rutinas y los índices por expresión, dichos arriba—. Ya no hace falta buscar servidor:
+  es cosa de ampliar `scripts/semillas/mysql-tienda.sql`, que es justo para lo que se hizo.
+
+- **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
+  arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos
+  transportes, porque el de desarrollo rechaza el 1433.
 
 ## 🚀 Funcionalidad grande
 
