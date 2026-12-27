@@ -886,6 +886,61 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **La 0.2.0 ya está publicada, y lo que vino después no va dentro.** La etiqueta `v0.2.0`
+  se puso sobre `f77749e` y el workflow de Release compiló los tres sistemas: siete
+  instaladores —`.msi` y `.exe`, `.dmg` y `.app.tar.gz`, `.AppImage`, `.deb` y `.rpm`—.
+
+  Queda apuntado lo que costó entender, porque va a volver a pasar. El workflow crea el
+  Release **en borrador**, y GitHub esconde los borradores a quien no tiene permiso de
+  escritura en el repositorio. Desde una sesión sin ese permiso, la página de releases
+  enseñaba solo la 0.1.0; la página del tag enseñaba «Source code» y nada más —que es lo
+  que GitHub muestra cuando NO hay Release—; y el contador «Releases» de la barra lateral
+  seguía en 1, porque ese contador no cuenta borradores nunca, ni siendo el dueño. Tres
+  señales coincidiendo en que el workflow había terminado en verde sin publicar nada, y
+  las tres falsas. Lo zanjó el registro crudo del trabajo: `Found draft release with tag
+  v0.2.0` seguido de los `Uploading`. **La regla para la próxima: ante un Release que «no
+  aparece», el registro del workflow manda sobre lo que enseñe la web.**
+
+  Después de la etiqueta entraron dos cambios que **no están en esos instaladores** y
+  esperan a la versión siguiente: los tres avisos de aquí abajo (`1ff5098`) y las
+  descripciones de los manifiestos pasadas a inglés (`9e05fa4`, que además decían «SQL
+  Server, SQLite y luego PostgreSQL», de cuando el plan era tener dos motores). No se
+  renumeró a 0.2.1 porque ninguno arregla nada roto.
+
+  Y una limitación que el registro deja clara: `Signature not found for the updater JSON`
+  —los instaladores no van firmados para actualización automática—. La 0.1.0 hacía lo
+  mismo, así que no es una regresión, pero mejor escrito que redescubierto.
+
+- **Tres cosas que el script hacía a medias y no decía.** Salieron de revisar la 0.2.
+  Ninguna generaba SQL equivocado; las tres incumplían la regla de la casa de decir en un
+  comentario lo que no se puede hacer.
+
+  **El guardia prometía más de lo que cumple.** Imprimía «el script se detiene si la tabla
+  tiene filas», cierto cuando lo aplica Schemir —que para al primer error y revierte— y
+  falso cuando lo ejecutas tú: en SSMS el `RAISERROR` no corta los lotes que vienen tras
+  el `GO`, y el siguiente es justo el destructivo. Leías que estabas protegido y el `DROP`
+  corría igual. No se arregla cambiando el SQL, y conviene que quede escrito por qué:
+  `THROW` termina el lote pero tampoco los que vienen tras el `GO`, y `SET NOEXEC ON` sí
+  cortaría el resto pero también se tragaría el `ROLLBACK` que manda `apply_script`, que
+  es el camino donde más importa. Así que lo que se arregló es la promesa: cada motor dice
+  ahora qué hace falta para que pare de verdad —`sqlcmd -b`, `.bail on`, no usar
+  `--force`—. PostgreSQL no lleva nota porque no la necesita, `RAISE EXCEPTION` aborta la
+  transacción, y un aviso donde no hace falta es ruido.
+
+  **MySQL no suelta la clave primaria mientras la columna sea `AUTO_INCREMENT`**, y es el
+  caso normal: una tabla con `id` autonumérico. El error del motor habla de columnas
+  automáticas y no de la clave, así que sin la nota hay que adivinar qué tiene que ver con
+  lo que pediste. Va aparte del aviso de las foráneas aunque los dos hablen del mismo
+  `DROP`, porque se arreglan distinto: allí se sueltan las foráneas, aquí se quita el
+  `AUTO_INCREMENT` y se devuelve después del `ADD`.
+
+  **Quitar `WITH GRANT OPTION` se marcaba como diferencia y el script no decía ni mu.** No
+  se puede sin revocar, y revocar en cascada puede llevarse por delante todo lo que esa
+  cuenta haya concedido, así que Schemir no lo hace —igual que no revoca nada—. Pero
+  callarse no vale cuando la pantalla **sí** enseña la diferencia: un script que no la
+  arregla ni la menciona deja creyendo que la arregló. Ahora sale el `REVOKE GRANT OPTION`
+  comentado, con lo que puede arrastrar.
+
 - **MySQL y MariaDB, leídos por fin contra servidores de verdad.** Hasta ahora el lector
   se apoyaba en el catálogo y en pruebas con filas armadas a mano, y nunca había hablado
   con un motor. Se levantaron los dos a la vez en contenedores —MySQL 8.4 y MariaDB
