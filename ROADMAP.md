@@ -915,7 +915,60 @@ _Última actualización: diciembre 2026._
   entonces eran, tablas de una fila. Van en dos viajes y no en uno por secuencia: un `UNION
   ALL` las junta todas.
 
-  Probado contra PostgreSQL 9.6.24 y 17 a la vez, tres pasadas seguidas, 10 de 10 cada vez.
+  Y una cosa que la prueba nueva destapó de rebote: en PostgreSQL **la unidad que aísla una
+  prueba de otra es la base, no el esquema**. Parece lo contrario, porque el escenario de las
+  dos pruebas de DDL es un esquema; pero `read_schema` lee TODOS los esquemas de la base, así
+  que sembrar en el propio mientras otra prueba lee el catálogo de la misma base da `could
+  not open relation with OID …` —un objeto que se desvanece entre que la consulta lo lista y
+  `pg_get_functiondef` lo abre—. Y el rojo cae en **la otra** prueba, que no hizo nada, que es
+  la peor forma de verlo. Medido antes y después: **18 pasadas rojas de 25** con la base
+  compartida, **0 de 25** con una base por prueba, y 0 de 25 también sin la prueba nueva, que
+  es lo que señaló de quién era la culpa. De paso, las dos pruebas de DDL pasan a tener cada
+  una su esquema y a buscar sus tablas DENTRO de él: compartían el nombre `guardia` y se lo
+  rehacían la una a la otra.
+
+  Lo que queda sin arreglar es lo de fondo, y está apuntado: al programa le pasaría lo mismo
+  leyendo una base viva que alguien esté cambiando.
+
+  Probado contra PostgreSQL 9.6.24 y 17 a la vez. Veinticinco pasadas seguidas de todas las
+  pruebas contra los tres servidores, sin un solo fallo.
+
+- **El script de datos apuntaba a la tabla de ORIGEN, y en MySQL guardaba un tabulador
+  donde había una contrabarra.** La tarea era la que quedaba apuntada aquí mismo como
+  pendiente: coger los `INSERT`, `UPDATE` y `DELETE` que Schemir genera para igualar dos
+  tablas y **aplicarlos** contra un servidor, en vez de mirar solo el SQL que sale. Los dos
+  fallos salieron a la primera pasada, y ninguno de los dos se ve leyendo ese SQL.
+
+  **El primero es el grave.** Las sentencias se calificaban con la tabla del origen:
+  comparando el esquema `sincro_a` con `sincro_b`, lo que se generaba era
+  `DELETE FROM "sincro_a"."sincro"` —la **fuente**—. Con los dos lados llamándose igual, que
+  es el caso corriente (la misma `dbo.cliente` en dos bases, y el script se ejecuta contra la
+  conexión del destino), acierta; en cuanto los nombres se separan —dos esquemas de la misma
+  base, o dos bases de MySQL, donde el esquema **es** la base— el script borraba y
+  actualizaba en el lado que había que respetar. Ninguna de las pruebas que había lo pillaba
+  porque todas comparaban `dbo.pedido` contra `dbo.pedido`.
+
+  **El segundo no da error, que es lo que lo hace peor.** En MySQL la contrabarra es un
+  escape dentro de una cadena, al revés que en los otros tres motores. Una ruta
+  `C:\tmp` se escribía tal cual en el literal, el motor aceptaba el SQL sin rechistar, y lo
+  que quedaba guardado encima del dato bueno era un **tabulador**. Para el DDL ya había un
+  `q_lit` que dobla la contrabarra, con su prueba; el camino de los datos iba por otro sitio
+  y no lo hacía. La prueba comprueba los cuatro motores a la vez, porque doblarla en los
+  otros tres sería el mismo fallo al revés.
+
+  Ahora la cabecera del script dice **a qué tabla va a escribir** cuando los dos lados se
+  llaman distinto (`Origen: … → DESTINO (se escribe aquí): …`). Es donde el primer fallo se
+  habría visto a simple vista, y quien copie ese texto para ejecutarlo tiene derecho a leerlo
+  sin volver al programa a preguntarlo.
+
+  Las dos semillas nuevas —`postgres-sincro.sql` y `mysql-sincro.sql`— montan un escenario
+  con **una fila de cada clase**: igual, distinta, solo en A y solo en B. Van en esquemas
+  propios y no en los de la prueba de lectura: las pruebas corren a la vez y las semillas
+  empiezan por un `DROP`, así que compartirlos sería una prueba tirando el escenario de la
+  otra a media carrera. Ya pasó con las dos del guardia en MySQL, y se veía como un rojo que
+  cambiaba de prueba en cada pasada: parece cosa del motor y es cosa de las pruebas.
+
+  Probado contra PostgreSQL 17 y MySQL 8.4, tres pasadas seguidas, 11 de 11 cada vez.
 
 - **Al escribir la semilla que faltaba, el comparador resultó decir que una base es
   distinta de sí misma.** La tarea era pequeña y conocida: la prueba de esquema de MySQL
@@ -1059,9 +1112,9 @@ _Última actualización: diciembre 2026._
   se aplique de verdad, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8.
 
   *(Este título promete de más, y se corrige aquí en vez de reescribirlo: lo que se probó es
-  el DDL —el guardia y la identidad—, no el script de DATOS. Aplicar contra un servidor los
-  `INSERT` y `UPDATE` que Schemir genera para igualar filas sigue sin verse, y está apuntado
-  como tal en «Pendiente de verificar». El README nunca lo dio por hecho; esta entrada sí.)* Hasta ahora las dos
+  el DDL —el guardia y la identidad—, no el script de DATOS. El README nunca lo dio por
+  hecho; esta entrada sí. Los datos se probaron después, y ahí salieron otros dos fallos:
+  está en la entrada de arriba del todo.)* Hasta ahora las dos
   cosas estaban cubiertas solo por pruebas del SQL generado, que es comprobar que el freno
   está puesto sin pisarlo nunca.
 
@@ -1632,12 +1685,23 @@ _Última actualización: diciembre 2026._
   cura de un problema medido, es una hipótesis sin medir, y los buffers columnares siguen
   teniendo el mismo pero de antes: exigen un tamaño máximo por columna, y un
   `nvarchar(max)` con el cuerpo de un procedimiento se truncaría.
-- **El script de DATOS no se ha aplicado nunca contra un servidor.** Leer filas sí está
-  probado en los cuatro motores, y el DDL también; lo que falta es la vuelta: coger los
-  `INSERT`, `UPDATE` y `DELETE` que Schemir genera para igualar dos tablas y **aplicarlos**.
-  Hoy solo está cubierto el SQL que sale, que es comprobar que el freno está puesto sin
-  pisarlo —la misma frase que se usó para el guardia antes de probarlo, y allí aparecieron
-  dos fallos—. Es además donde más duele equivocarse, porque escribe sobre datos buenos.
+- **Leer el esquema de una base VIVA puede fallar si alguien la cambia a la vez.** Apareció
+  al forzar pasadas en paralelo: si un objeto desaparece entre que la consulta lo lista y
+  `pg_get_functiondef` o `pg_get_viewdef` lo abre, PostgreSQL responde `could not open
+  relation with OID 20544` y la lectura entera se cae, con un mensaje que no le dice nada a
+  quien lo lee. En las pruebas se arregló aislando cada una en su base, que es lo que
+  correspondía allí; en el programa sigue tal cual. El comparador además lee en VARIAS
+  consultas, así que las tablas pueden venir de un instante y los índices de otro: hoy nadie
+  garantiza que lo leído sea una foto de un solo momento. Lo que hay que mirar es si leerlo
+  todo dentro de una transacción `REPEATABLE READ` lo arregla de verdad —en PostgreSQL el
+  catálogo tiene sus propias reglas de visibilidad, así que **no está dicho que baste**— y
+  qué pasa con los otros tres motores.
+
+- El script de datos **ya se aplica** contra PostgreSQL y MySQL, y en SQL Server y SQLite
+  sigue sin verse. Son los dos motores donde no hay contenedor a mano: el de SQL Server pide
+  el servidor local del usuario, y SQLite ni siquiera tiene servidor —su escenario sería un
+  archivo—. Los dos fallos que salieron al aplicarlo en los otros dos están arreglados y
+  fijados con pruebas de mesa, así que lo que falta aquí es cobertura, no una sospecha.
 
 - En MySQL / MariaDB quedan **dos** puntos por mirar con un servidor delante: el `CREATE`
   de procedimientos y funciones, que se rearma a partir de `ROUTINES` + `PARAMETERS` y no

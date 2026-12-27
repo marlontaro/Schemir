@@ -948,10 +948,28 @@ mod tests {
             Some(c) => c,
             None => { println!("sin SCHEMIR_PG_HOST: no se compara contra un servidor moderno"); return; }
         };
+        // La copia moderna va en una base PROPIA, no en un esquema aparte de la
+        // compartida, y esto costó entenderlo: en PostgreSQL `read_schema` lee
+        // TODOS los esquemas de la base, así que un esquema propio no aísla a
+        // nadie de nadie. Sembrar aquí mientras otra prueba leía el catálogo de
+        // la misma base daba «could not open relation with OID …» —un objeto que
+        // se desvanece entre que la consulta lo lista y `pg_get_functiondef` lo
+        // abre—, 18 pasadas rojas de 25, y el rojo caía en LA OTRA prueba. La
+        // unidad que aísla en PostgreSQL es la base, igual que en MySQL.
+        let moderno = {
+            let admin = connect(&moderno).await.expect("no se pudo conectar al moderno");
+            // Cada una en su sentencia: PostgreSQL no admite `CREATE DATABASE`
+            // dentro de un bloque de transacción, y un lote de varias lo es.
+            admin.batch_execute("DROP DATABASE IF EXISTS schemir_viejo").await
+                .expect("no se pudo tirar la base de la prueba");
+            admin.batch_execute("CREATE DATABASE schemir_viejo").await
+                .expect("no se pudo crear la base de la prueba");
+            ConnectionConfig { database: "schemir_viejo".into(), ..moderno }
+        };
         {
             let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-viejo.sql");
             let sql = std::fs::read_to_string(ruta).unwrap();
-            connect(&moderno).await.expect("no se pudo conectar al moderno")
+            connect(&moderno).await.expect("no se pudo conectar a schemir_viejo")
                 .batch_execute(&sql).await.expect("la semilla no corre en el servidor moderno");
         }
         let nuevo = read_schema(&moderno).await.expect("no se pudo leer el moderno");
@@ -999,13 +1017,14 @@ mod tests {
     }
 
     fn cfg_del_guardia() -> Option<ConnectionConfig> {
-        // En PostgreSQL `guardia` es un ESQUEMA de la base, no una base.
+        // En PostgreSQL el escenario es un ESQUEMA de la base, no una base, asi
+        // que cada prueba trae el suyo por nombre en vez de cambiar de conexion.
         cfg_del_entorno()
     }
 
-    async fn cuenta_filas(cfg: &ConnectionConfig, tabla: &str) -> i64 {
+    async fn cuenta_filas(cfg: &ConnectionConfig, esq: &str, tabla: &str) -> i64 {
         let client = connect(cfg).await.expect("no se pudo conectar");
-        let f = client.query_one(format!("SELECT count(*) FROM guardia.{tabla}").as_str(), &[])
+        let f = client.query_one(format!("SELECT count(*) FROM {esq}.{tabla}").as_str(), &[])
             .await.expect("no se pudo contar");
         f.get(0)
     }
@@ -1015,10 +1034,10 @@ mod tests {
     thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = Some(true); }
 
     /// Inserta dando solo el nombre y devuelve el id que puso el motor.
-    async fn inserta_sin_id(cfg: &ConnectionConfig, tabla: &str) -> i64 {
+    async fn inserta_sin_id(cfg: &ConnectionConfig, esq: &str, tabla: &str) -> i64 {
         let client = connect(cfg).await.expect("no se pudo conectar");
         let f = client
-            .query_one(format!("INSERT INTO guardia.{tabla} (nombre) VALUES ('sin id') RETURNING id").as_str(), &[])
+            .query_one(format!("INSERT INTO {esq}.{tabla} (nombre) VALUES ('sin id') RETURNING id").as_str(), &[])
             .await.expect("el INSERT sin id falló: la identidad no quedó puesta");
         f.get::<_, i32>(0) as i64
     }
@@ -1036,16 +1055,18 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn el_ddl_de_identidad_se_aplica_y_el_motor_numera_solo() {
+        // Su propio esquema: la de abajo usa `guardia`, y las dos lo rehacen.
+        const ESQ: &str = "identidad";
         let cfg = match cfg_del_guardia() {
             Some(c) => c,
             None => { println!("sin servidor: no se hace nada"); return; }
         };
-        prepara_escenario(&cfg).await;
+        prepara_escenario(&cfg, ESQ).await;
 
         let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
         let mut origen = destino.clone();
         let mut encontrada = false;
-        for t in origen.tables.iter_mut().filter(|t| t.name == "sin_identidad") {
+        for t in origen.tables.iter_mut().filter(|t| t.name == "sin_identidad" && t.schema == ESQ) {
             for c in t.columns.iter_mut().filter(|c| c.name == "id") {
                 c.identity = Some(schemir_core::Identity { seed: 1, increment: 1, always: false });
                 encontrada = true;
@@ -1061,34 +1082,43 @@ mod tests {
 
         // 1) El catálogo lo ve.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let id = despues.tables.iter().find(|t| t.name == "sin_identidad")
+        let id = despues.tables.iter().find(|t| t.name == "sin_identidad" && t.schema == ESQ)
             .expect("falta sin_identidad")
             .columns.iter().find(|c| c.name == "id").expect("falta id").clone();
         assert!(id.identity.is_some(), "el DDL se aplicó pero la columna no quedó como identidad");
 
         // 2) Y, que es lo que de verdad importa, el motor numera solo.
-        let n = inserta_sin_id(&cfg, "sin_identidad").await;
+        let n = inserta_sin_id(&cfg, ESQ, "sin_identidad").await;
         assert!(n > 0, "la identidad no numera: el id salió {n}");
         println!("insertada sin dar el id → quedó id={n}");
     }
 
-    /// Deja el escenario como lo necesitan las dos pruebas de abajo.
+    /// Deja el escenario como lo necesitan las dos pruebas de abajo, en el
+    /// ESQUEMA que se le diga.
+    ///
+    /// El esquema va por parametro y no fijo, que es lo que era: las dos pruebas
+    /// empiezan por `DROP SCHEMA … CASCADE` y `cargo test` las corre A LA VEZ,
+    /// asi que con un esquema compartido una tiraba el escenario mientras la
+    /// otra lo estaba usando. Se veia como un rojo que cambiaba de prueba en
+    /// cada pasada, que es la peor forma de verlo porque parece cosa del motor y
+    /// es cosa de las pruebas. En MySQL ya estaba arreglado dandole a cada una su
+    /// base; este lado se habia quedado sin hacer.
     ///
     /// Se rehace en cada pasada, igual que en MySQL, para que repetirla diga
-    /// siempre lo mismo. Aqui `guardia` es un ESQUEMA de la base.
-    async fn prepara_escenario(cfg: &ConnectionConfig) {
+    /// siempre lo mismo.
+    async fn prepara_escenario(cfg: &ConnectionConfig, esq: &str) {
         let client = connect(cfg).await.expect("no se pudo conectar");
         client
-            .batch_execute(
-                "DROP SCHEMA IF EXISTS guardia CASCADE;
-                 CREATE SCHEMA guardia;
-                 CREATE TABLE guardia.con_filas (id integer NOT NULL PRIMARY KEY, sobra varchar(60));
-                 INSERT INTO guardia.con_filas VALUES (1, 'dato que no se puede perder');
-                 CREATE TABLE guardia.antes (n integer);
-                 CREATE TABLE guardia.sin_identidad (id integer NOT NULL PRIMARY KEY, nombre varchar(40));",
-            )
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {esq} CASCADE;
+                 CREATE SCHEMA {esq};
+                 CREATE TABLE {esq}.con_filas (id integer NOT NULL PRIMARY KEY, sobra varchar(60));
+                 INSERT INTO {esq}.con_filas VALUES (1, 'dato que no se puede perder');
+                 CREATE TABLE {esq}.antes (n integer);
+                 CREATE TABLE {esq}.sin_identidad (id integer NOT NULL PRIMARY KEY, nombre varchar(40));"
+            ))
             .await
-            .expect("no se pudo preparar el escenario");
+            .unwrap_or_else(|e| panic!("no se pudo preparar el escenario en {esq}: {e}"));
     }
 
     /// El guardia de pérdida de datos, APLICADO de verdad.
@@ -1106,18 +1136,20 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn el_guardia_de_perdida_de_datos_para_el_script_de_verdad() {
+        // Su propio esquema: la de arriba usa `identidad`, y las dos lo rehacen.
+        const ESQ: &str = "guardia";
         let cfg = match cfg_del_guardia() {
             Some(c) => c,
             None => { println!("sin servidor: no se hace nada"); return; }
         };
-        prepara_escenario(&cfg).await;
+        prepara_escenario(&cfg, ESQ).await;
 
         // El destino es lo que hay en el servidor. El origen es lo que
         // queremos: `con_filas` sin `sobra`, y `antes` con una columna nueva
         // que no pone en riesgo nada.
         let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
         let mut origen = destino.clone();
-        for t in origen.tables.iter_mut() {
+        for t in origen.tables.iter_mut().filter(|t| t.schema == ESQ) {
             if t.name == "con_filas" {
                 t.columns.retain(|c| c.name != "sobra");
             } else if t.name == "antes" {
@@ -1146,11 +1178,11 @@ mod tests {
 
         // Lo que de verdad importa: el dato sigue ahí.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n)
-            .unwrap_or_else(|| panic!("falta la tabla {n}")).clone();
+        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n && t.schema == ESQ)
+            .unwrap_or_else(|| panic!("falta la tabla {n} en {ESQ}")).clone();
         assert!(tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
                 "el guardia no frenó el DROP: la columna con datos se perdió");
-        let filas = cuenta_filas(&cfg, "con_filas").await;
+        let filas = cuenta_filas(&cfg, ESQ, "con_filas").await;
         assert_eq!(filas, 1, "la fila no está: se perdieron datos");
 
         // Y la segunda pregunta, que se reporta en vez de afirmarse: lo que
@@ -1170,11 +1202,72 @@ mod tests {
     /// UNA sola definicion del escenario y la prueba no dependa de que alguien
     /// la haya corrido a mano.
     async fn siembra_las_filas(cfg: &ConnectionConfig) {
-        let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres.sql");
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres.sql")).await;
+    }
+
+    /// Siembra el escenario de SINCRONIZACIÓN: dos copias que se diferencian.
+    async fn siembra_la_sincronizacion(cfg: &ConnectionConfig) {
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-sincro.sql")).await;
+    }
+
+    async fn aplica_semilla(cfg: &ConnectionConfig, ruta: &str) {
         let sql = std::fs::read_to_string(ruta)
             .unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
         let client = connect(cfg).await.expect("no se pudo conectar");
-        client.batch_execute(&sql).await.expect("no se pudo sembrar");
+        client.batch_execute(&sql).await
+            .unwrap_or_else(|e| panic!("no se pudo sembrar {ruta}: {e}"));
+    }
+
+    /// El script de DATOS, **aplicado**. La otra mitad de leer filas.
+    ///
+    /// Hasta ahora de esto solo estaba comprobado el SQL que sale, que es la
+    /// misma frase que se usó del guardia antes de probarlo —«comprobar que el
+    /// freno está puesto sin pisarlo»—, y allí aparecieron dos fallos. Aquí se
+    /// pisa: dos tablas que se diferencian en una fila de cada clase, se le pide
+    /// a Schemir el script que las iguala, se APLICA, y después las dos tienen
+    /// que salir idénticas.
+    ///
+    /// Es donde más duele equivocarse, porque escribe encima de datos buenos: un
+    /// literal mal entrecomillado aquí no da un error, da un dato cambiado.
+    #[tokio::test]
+    #[ignore]
+    async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
+        let cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_PG_HOST: no se hace nada"); return; }
+        };
+        siembra_la_sincronizacion(&cfg).await;
+
+        let a = read_table_data(&cfg, "sincro_a.sincro").await.expect("no se pudo leer A");
+        let b = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo leer B");
+
+        // Primero, que el escenario sea el que se cree que es. Si esto falla, lo
+        // que está mal es la semilla, y conviene saberlo antes de culpar al
+        // script: una de cada clase —igual, distinta, solo en A, solo en B—.
+        let antes = schemir_core::compare_table_data(&a, &b, DIALECTO);
+        assert_eq!(
+            (antes.equal, antes.different, antes.only_in_left, antes.only_in_right),
+            (2, 1, 1, 1),
+            "el escenario no es el esperado: {antes:?}"
+        );
+        assert!(!antes.dml.trim().is_empty(), "no se generó ningún script de datos");
+        assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
+        println!("--- script de datos ---\n{}\n-----------------------", antes.dml.trim());
+
+        apply_script(&cfg, &antes.dml).await
+            .unwrap_or_else(|e| panic!("el motor RECHAZÓ el script de datos: {e}\n{}", antes.dml));
+
+        // Y ahora lo que de verdad se quería saber. Se relee del servidor: dar
+        // por bueno lo que el script decía que iba a hacer sería volver a
+        // comprobar el freno sin pisarlo.
+        let b2 = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo releer B");
+        let despues = schemir_core::compare_table_data(&a, &b2, DIALECTO);
+        assert_eq!(
+            (despues.equal, despues.different, despues.only_in_left, despues.only_in_right),
+            (4, 0, 0, 0),
+            "aplicar el script NO dejó las dos tablas iguales: {despues:?}\nel script fue:\n{}",
+            antes.dml
+        );
     }
 
     /// Lo mismo contra PostgreSQL: `prueba_a` y `prueba_b` son esquemas

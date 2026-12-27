@@ -158,7 +158,27 @@ fn literal(d: Dialect, kind: ColumnKind, value: &Option<String>) -> String {
             // MySQL/MariaDB entienden la misma forma estándar que SQLite.
             Dialect::Sqlite | Dialect::MySql => format!("X'{s}'"),
         },
-        ColumnKind::Text => format!("'{}'", s.replace('\'', "''")),
+        ColumnKind::Text => {
+            let q = s.replace('\'', "''");
+            match d {
+                // En MySQL / MariaDB la contrabarra ES un escape dentro de una
+                // cadena, al revés que en los otros tres motores. Sin doblarla,
+                // una ruta como `C:\tmp` se guardaba con un TABULADOR en vez de
+                // la contrabarra y la `t`.
+                //
+                // Y lo peor de este fallo era que NO daba error: el SQL es
+                // válido, el motor lo acepta, y lo que queda escrito encima del
+                // dato bueno es otra cosa. Se vio aplicando el script contra un
+                // servidor de verdad; leyendo el SQL generado no se ve.
+                //
+                // En los demás motores la contrabarra es un carácter normal
+                // —PostgreSQL con `standard_conforming_strings`, que lleva en ON
+                // desde la 9.1— así que doblarla ALLÍ sería el mismo fallo al
+                // revés: guardaría dos donde había una.
+                Dialect::MySql => format!("'{}'", q.replace('\\', "\\\\")),
+                _ => format!("'{}'", q),
+            }
+        }
     }
 }
 
@@ -252,7 +272,19 @@ fn row_key(columns: &[DataColumn], row: &[Option<String>], pk_idx: &[usize]) -> 
         .join("\u{1}")
 }
 
-fn insert_stmt(d: Dialect, dt: &DataTable, row: &[Option<String>]) -> String {
+/// Las sentencias se escriben contra el DESTINO, y por eso `destino` viene
+/// aparte de `dt`.
+///
+/// Parece una distinción de pedante y es justo lo contrario. Los valores y los
+/// nombres de columna salen del ORIGEN —son los que hay que dejar puestos—,
+/// pero la tabla a la que se escribe es la del DESTINO. Aquí se calificaba todo
+/// con la tabla del origen, y eso solo acierta cuando los dos lados se llaman
+/// igual, que es el caso corriente: la misma `dbo.cliente` en dos bases. En
+/// cuanto los nombres se separan —dos esquemas de la misma base, o dos bases de
+/// MySQL, donde el esquema ES la base— el script apuntaba **a la fuente**, con
+/// sus `UPDATE` y su `DELETE` incluidos. Se vio aplicándolo de verdad contra un
+/// servidor; leyendo el SQL generado no se ve, porque el SQL es válido.
+fn insert_stmt(d: Dialect, destino: &str, dt: &DataTable, row: &[Option<String>]) -> String {
     let cols = dt.columns.iter().map(|c| d.quote(&c.name)).collect::<Vec<_>>().join(", ");
     let vals = dt
         .columns
@@ -261,7 +293,7 @@ fn insert_stmt(d: Dialect, dt: &DataTable, row: &[Option<String>]) -> String {
         .map(|(i, c)| literal(d, c.kind, row.get(i).unwrap_or(&None)))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("INSERT INTO {} ({}) VALUES ({});", qname(d, &dt.table), cols, vals)
+    format!("INSERT INTO {} ({}) VALUES ({});", qname(d, destino), cols, vals)
 }
 
 fn where_pk(d: Dialect, dt: &DataTable, row: &[Option<String>], pk_idx: &[usize]) -> String {
@@ -280,7 +312,7 @@ fn where_pk(d: Dialect, dt: &DataTable, row: &[Option<String>], pk_idx: &[usize]
         .join(" AND ")
 }
 
-fn update_stmt(d: Dialect, dt: &DataTable, row: &[Option<String>], pk_idx: &[usize]) -> String {
+fn update_stmt(d: Dialect, destino: &str, dt: &DataTable, row: &[Option<String>], pk_idx: &[usize]) -> String {
     let sets = dt
         .columns
         .iter()
@@ -289,7 +321,7 @@ fn update_stmt(d: Dialect, dt: &DataTable, row: &[Option<String>], pk_idx: &[usi
         .map(|(i, c)| format!("{} = {}", d.quote(&c.name), literal(d, c.kind, row.get(i).unwrap_or(&None))))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("UPDATE {} SET {} WHERE {};", qname(d, &dt.table), sets, where_pk(d, dt, row, pk_idx))
+    format!("UPDATE {} SET {} WHERE {};", qname(d, destino), sets, where_pk(d, dt, row, pk_idx))
 }
 
 /// Índices de las columnas de la PK dentro de una lista de columnas.
@@ -348,7 +380,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
             None => {
                 out.only_in_left += 1;
                 if escritas < DML_STMT_CAP {
-                    let _ = writeln!(inserts, "{}", insert_stmt(d, left, lrow));
+                    let _ = writeln!(inserts, "{}", insert_stmt(d, &right.table, left, lrow));
                     escritas += 1;
                 }
                 if out.sample.len() < SAMPLE_CAP {
@@ -359,7 +391,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
                 if row_values_differ(left, right, lrow, rrow, &ridx) {
                     out.different += 1;
                     if escritas < DML_STMT_CAP {
-                        let _ = writeln!(updates, "{}", update_stmt(d, left, lrow, &lpk));
+                        let _ = writeln!(updates, "{}", update_stmt(d, &right.table, left, lrow, &lpk));
                         escritas += 1;
                     }
                     if out.sample.len() < SAMPLE_CAP {
@@ -384,7 +416,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
         if !left_keys.contains(&k) {
             out.only_in_right += 1;
             if escritas < DML_STMT_CAP {
-                let _ = writeln!(deletes, "{}", delete_stmt_right(d, left, rrow, &rpk));
+                let _ = writeln!(deletes, "{}", delete_stmt_right(d, &right.table, left, rrow, &rpk));
                 escritas += 1;
             }
             if out.sample.len() < SAMPLE_CAP {
@@ -400,12 +432,12 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
     }
 
     out.dml_truncated = escritas < out.only_in_left + out.different + out.only_in_right;
-    out.dml = assemble_dml(d, left, &inserts, &updates, &deletes, &out);
+    out.dml = assemble_dml(d, &left.table, &right.table, &inserts, &updates, &deletes, &out);
     out
 }
 
 /// DELETE usando los valores de PK de una fila de B (puede tener otras columnas).
-fn delete_stmt_right(d: Dialect, left: &DataTable, rrow: &[Option<String>], rpk: &[usize]) -> String {
+fn delete_stmt_right(d: Dialect, destino: &str, left: &DataTable, rrow: &[Option<String>], rpk: &[usize]) -> String {
     // Construimos el WHERE con los nombres de PK (de A) y los valores de la fila de B.
     let clause = left
         .pk
@@ -427,7 +459,7 @@ fn delete_stmt_right(d: Dialect, left: &DataTable, rrow: &[Option<String>], rpk:
         })
         .collect::<Vec<_>>()
         .join(" AND ");
-    format!("DELETE FROM {} WHERE {};", qname(d, &left.table), clause)
+    format!("DELETE FROM {} WHERE {};", qname(d, destino), clause)
 }
 
 /// ¿Difieren los valores (no-PK) de dos filas emparejadas? Compara por nombre de
@@ -455,11 +487,20 @@ fn row_values_differ(left: &DataTable, right: &DataTable, lrow: &[Option<String>
     false
 }
 
-fn assemble_dml(d: Dialect, dt: &DataTable, inserts: &str, updates: &str, deletes: &str, cmp: &DataComparison) -> String {
+fn assemble_dml(d: Dialect, origen: &str, destino: &str, inserts: &str, updates: &str, deletes: &str, cmp: &DataComparison) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "-- ============================================================");
     let _ = writeln!(out, "-- Sincronización de DATOS generada por Schemir");
-    let _ = writeln!(out, "-- Tabla: {}  ·  Motor destino: {}", dt.table, d.label());
+    // Cuando los dos lados se llaman distinto se dicen LOS DOS. Quien copia
+    // este texto para ejecutarlo tiene derecho a ver, sin salir del script, a
+    // qué tabla le va a escribir: ahí es donde el fallo de arriba se habría
+    // notado a simple vista.
+    if origen == destino {
+        let _ = writeln!(out, "-- Tabla: {}  ·  Motor destino: {}", destino, d.label());
+    } else {
+        let _ = writeln!(out, "-- Origen: {origen}  →  DESTINO (se escribe aquí): {destino}");
+        let _ = writeln!(out, "-- Motor destino: {}", d.label());
+    }
     let _ = writeln!(out, "-- Deja los datos del DESTINO iguales que los del ORIGEN");
     let _ = writeln!(out, "-- (!) Revísalo y respalda el destino antes de ejecutarlo.");
     let _ = writeln!(out, "-- ============================================================\n");
@@ -505,6 +546,79 @@ mod tests {
 
     fn v(x: &str) -> Option<String> {
         Some(x.to_string())
+    }
+
+    /// Lo mismo, pero pudiendo decir CÓMO se llama la tabla.
+    fn tabla_en(nombre: &str, clases: &[(&str, ColumnKind)], pk: &[&str], filas: Vec<Vec<Option<String>>>) -> DataTable {
+        DataTable { table: nombre.into(), ..tabla(clases, pk, filas) }
+    }
+
+    /// El script de datos se escribe contra el DESTINO, no contra el origen.
+    ///
+    /// Salió aplicándolo de verdad contra un PostgreSQL: comparando el esquema
+    /// `sincro_a` con `sincro_b`, el `DELETE` que generaba decía
+    /// `DELETE FROM "sincro_a"."sincro"` —la FUENTE—. Leyendo el SQL no se ve,
+    /// porque es SQL válido; y con los dos lados llamándose igual, que es el
+    /// caso corriente, tampoco: por eso ninguna prueba de las que había lo
+    /// pillaba. Todas comparaban `dbo.pedido` contra `dbo.pedido`.
+    #[test]
+    fn el_script_de_datos_apunta_al_destino_y_no_al_origen() {
+        let cols = [("id", ColumnKind::Numeric), ("t", ColumnKind::Text)];
+        let a = tabla_en("origen.t", &cols, &["id"], vec![
+            vec![v("1"), v("queda")],      // igual
+            vec![v("2"), v("CAMBIA")],     // distinta
+            vec![v("3"), v("se inserta")], // solo en A
+        ]);
+        let b = tabla_en("destino.t", &cols, &["id"], vec![
+            vec![v("1"), v("queda")],
+            vec![v("2"), v("vieja")],
+            vec![v("4"), v("se borra")],   // solo en B
+        ]);
+        let c = compare_table_data(&a, &b, Dialect::Postgres);
+        assert_eq!((c.equal, c.different, c.only_in_left, c.only_in_right), (1, 1, 1, 1), "{c:?}");
+
+        // Las tres clases de sentencia van contra el destino...
+        for frase in ["INSERT INTO \"destino\".\"t\"", "UPDATE \"destino\".\"t\"", "DELETE FROM \"destino\".\"t\""] {
+            assert!(c.dml.contains(frase), "falta «{frase}» en:\n{}", c.dml);
+        }
+        // ...y NINGUNA contra el origen. Esta es la mitad que importa: que el
+        // destino aparezca no basta si el origen aparece también.
+        for verbo in ["INSERT INTO \"origen\"", "UPDATE \"origen\"", "DELETE FROM \"origen\""] {
+            assert!(!c.dml.contains(verbo), "el script escribe en el ORIGEN: «{verbo}» en:\n{}", c.dml);
+        }
+        // Y la cabecera lo dice, que es donde se habría visto a simple vista.
+        assert!(c.dml.contains("DESTINO (se escribe aquí): destino.t"), "{}", c.dml);
+    }
+
+    /// La contrabarra se dobla en MySQL y NO se dobla en los demás.
+    ///
+    /// También salió aplicando el script: en MySQL la contrabarra es un escape
+    /// dentro de la cadena, así que `C:\tmp` se guardaba con un TABULADOR.
+    /// Y lo peor es que no daba error —el SQL es válido—, solo dejaba otro dato
+    /// encima del bueno. Doblarla en los demás motores sería el mismo fallo al
+    /// revés, así que se comprueban los cuatro.
+    #[test]
+    fn la_contrabarra_se_dobla_solo_donde_es_un_escape() {
+        let cols = [("id", ColumnKind::Numeric), ("t", ColumnKind::Text)];
+        // En Rust `"C:\\tmp\\n"` es C: contrabarra tmp contrabarra n: UNA sola
+        // contrabarra cada una, que es lo que estaría guardado en la tabla.
+        let a = tabla_en("o.t", &cols, &["id"], vec![vec![v("1"), v("C:\\tmp\\n")]]);
+        let b = tabla_en("d.t", &cols, &["id"], vec![vec![v("1"), v("otra cosa")]]);
+
+        // En MySQL el literal tiene que llevarla DOBLADA, o el motor se come el
+        // `\t` y guarda un tabulador. Las cadenas crudas (`r"…"`) se usan a
+        // propósito: aquí se compara texto SQL carácter a carácter, y con
+        // escapes de Rust encima no hay quien lea lo que se está exigiendo.
+        let my = compare_table_data(&a, &b, Dialect::MySql).dml;
+        assert!(my.contains(r"'C:\\tmp\\n'"), "MySQL no dobló la contrabarra:\n{my}");
+
+        // Y en los otros tres va TAL CUAL: allí es un carácter normal, y
+        // doblarla sería el mismo fallo al revés —guardar dos donde hay una—.
+        for d in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+            let otro = compare_table_data(&a, &b, d).dml;
+            assert!(otro.contains(r"'C:\tmp\n'"), "{d:?} cambió la contrabarra:\n{otro}");
+            assert!(!otro.contains(r"\\tmp"), "{d:?} dobló una contrabarra normal:\n{otro}");
+        }
     }
 
     #[test]

@@ -19,6 +19,20 @@ Que las dos bases traigan las mismas foráneas no es relleno: ahí apareció que
 comparador las emparejaba solo por el nombre de la restricción, así que comparar
 un esquema **consigo mismo** devolvía un `ADD` y un `DROP` de la misma foránea.
 
+`postgres-sincro.sql` y `mysql-sincro.sql` son la otra mitad de las de filas. En
+vez de dos copias idénticas montan dos que se diferencian **a propósito**, con
+una fila de cada clase: igual, distinta, solo en A y solo en B. La prueba le pide
+a Schemir el script que las iguala, lo **aplica**, y vuelve a leer: si después no
+salen idénticas, el script miente. Mirar solo el SQL generado es comprobar que el
+freno está puesto sin pisarlo, y aquí también aparecieron dos fallos al pisarlo
+—uno escribía en la tabla de origen, y el otro guardaba un tabulador donde había
+una contrabarra sin dar ningún error—.
+
+El texto de esos escenarios lleva una contrabarra y una comilla simple a
+propósito. No es un adorno: son los dos caracteres que un generador de literales
+puede escribir mal, y el de la contrabarra en MySQL **no da error**, solo deja
+otro dato encima del bueno.
+
 `postgres-viejo.sql` va a los **dos** PostgreSQL, y esa es toda la gracia. No usa
 nada posterior a la 9.x —ni identidad (10), ni columnas generadas (12), ni
 procedimientos (11)—, así que corre igual en un 9.6 y en un 17, y la prueba exige
@@ -78,12 +92,21 @@ docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres-viej
 
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
+
+docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
+docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
+docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres-sincro.sql
 ```
+
+Ojo si se siembran a mano para mirarlos: las de `sincro` quedan **ya aplicadas**
+en cuanto corre la prueba, porque la prueba escribe en ellas. Para volver a ver
+las diferencias hay que sembrar otra vez.
 
 ## Las pruebas se siembran solas
 
 No hace falta sembrar a mano para correrlas: **todas** se siembran solas. Las de
-filas y la del esquema leen estos mismos archivos y los aplican; las del guardia
+filas, la del esquema y las de sincronización leen estos mismos archivos y los
+aplican; las del guardia
 y la identidad se arman el suyo en cada pasada. Eso hace falta justamente por lo
 que descubrieron: en MySQL no hay vuelta atrás, así que una prueba que dependiera
 de una siembra hecha fuera solo valdría la primera vez.
@@ -92,6 +115,14 @@ Y cada prueba usa su PROPIA base. No es manía de limpieza: `cargo test` las cor
 a la vez, y con una base compartida una tiraba el escenario mientras la otra lo
 estaba usando. Se veía como un rojo que cambiaba de prueba en cada pasada, que es
 la peor forma de verlo, porque parece cosa del motor y es cosa de las pruebas.
+
+**La base, no el esquema**, y en PostgreSQL esto cuesta verlo: `read_schema` lee
+TODOS los esquemas de la base, así que darle a cada prueba su esquema no la aísla
+de nada. Sembrar en un esquema mientras otra prueba leía el catálogo de la misma
+base daba `could not open relation with OID …` —un objeto que se desvanece entre
+que la consulta lo lista y `pg_get_functiondef` lo abre—, y el rojo caía en **la
+otra** prueba, que no había hecho nada. Medido: 18 pasadas rojas de 25 con la base
+compartida, 0 de 25 con una base por prueba.
 
 Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
