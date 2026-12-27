@@ -19,6 +19,26 @@ Que las dos bases traigan las mismas foráneas no es relleno: ahí apareció que
 comparador las emparejaba solo por el nombre de la restricción, así que comparar
 un esquema **consigo mismo** devolvía un `ADD` y un `DROP` de la misma foránea.
 
+`mysql-rutinas.sql` y `mysql-indices-expresion.sql` son los dos puntos de MySQL
+que nunca se habían visto correr. Las rutinas no se leen con
+`SHOW CREATE PROCEDURE` sino rearmando el encabezado desde `ROUTINES` y
+`PARAMETERS`, así que el `CREATE` que sale **no es el que dio el motor**: es uno
+que Schemir compone. Al aplicarlo por primera vez, `ERROR 1064` — los parámetros
+de las funciones salían con `IN`, porque el catálogo lo publica también para
+ellas. Por eso cada rutina de la semilla lleva algo que el encabezado tiene que
+acertar: modos `IN`/`OUT`/`INOUT`, un tipo de retorno concreto, el carácter
+determinista, el acceso a datos, y una sin parámetros.
+
+Y la prueba no se conforma con que el motor acepte el texto: **las llama**. Un
+encabezado que pierda el `OUT` de un parámetro se aplica igual de bien y deja
+otra rutina.
+
+Los índices por expresión van en su propia semilla y **solo corren en MySQL**.
+En MariaDB no existen —allí se hace una columna virtual y se indexa esa—, así que
+`information_schema.STATISTICS` ni siquiera tiene la columna `EXPRESSION`. La
+prueba se lo pregunta al catálogo y, si no está, **se salta diciéndolo**, que no
+es lo mismo que pasar sin mirar.
+
 `postgres-sincro.sql` y `mysql-sincro.sql` son la otra mitad de las de filas. En
 vez de dos copias idénticas montan dos que se diferencian **a propósito**, con
 una fila de cada clase: igual, distinta, solo en A y solo en B. La prueba le pide
@@ -58,6 +78,10 @@ docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<c
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
 docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres-sincro.sql
+
+docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-rutinas.sql
+docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-rutinas.sql
+docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-indices-expresion.sql
 ```
 
 Ojo si se siembran a mano para mirarlos: las de `sincro` quedan **ya aplicadas**

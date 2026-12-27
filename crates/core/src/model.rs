@@ -312,6 +312,17 @@ pub struct Index {
     pub system_named: bool,
     /// Tabla del índice, calificada ("schema.tabla").
     pub table: String,
+    /// Las columnas de la clave, en orden.
+    ///
+    /// Una entrada que **empieza por `(`** no es un nombre de columna sino una
+    /// EXPRESIÓN, ya entre paréntesis: `(lower(`nombre`))`. Es la misma
+    /// distinción que hace el propio SQL —`CREATE INDEX ix ON t ((lower(a)))`—,
+    /// y por eso se dice así y no con una lista aparte de banderas: un índice
+    /// por expresión es una clave con una pieza que no se entrecomilla, no otra
+    /// clase de índice.
+    ///
+    /// Quien ESCRIBE la clave tiene que mirarlo, porque entrecomillar una
+    /// expresión da un identificador que no existe. Ver `expresion()`.
     pub columns: Vec<String>,
     pub is_unique: bool,
     /// Columnas que el índice ARRASTRA sin indexarlas: el `INCLUDE` de SQL
@@ -382,6 +393,15 @@ impl Index {
                 self.prefixes.get(i).copied().flatten(),
             )
         })
+    }
+
+    /// ¿Esta pieza de la clave es una expresión y no un nombre de columna?
+    ///
+    /// Se mira por el paréntesis de apertura. Un nombre de columna no puede
+    /// empezar por `(` en ninguno de los cuatro motores sin ir entrecomillado,
+    /// y los nombres aquí viajan SIN comillas: se las pone quien escribe.
+    pub fn es_expresion(pieza: &str) -> bool {
+        pieza.starts_with('(')
     }
 
     /// La clave escrita como texto, para compararla y para emparejar índices.
