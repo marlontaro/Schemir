@@ -886,6 +886,37 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **No era una consulta la que moría en un PostgreSQL viejo: eran tres.** Lo apuntado era
+  detectar la versión antes de leer la identidad, porque `pg_attribute.attidentity` no existe
+  antes de la 10. Al levantar un 9.6 de verdad y probar las consultas una a una resultó que
+  faltaban **tres** columnas del catálogo, no una: `attidentity` (llega en la 10),
+  `attgenerated` (12) y `pg_proc.prokind` (11). Y una columna que no existe no devuelve
+  vacío: es un error de sintaxis que tumba la consulta entera. Contra un 9.6 Schemir no se
+  quedaba sin identidades, se quedaba sin **tablas**, sin funciones y sin procedimientos.
+
+  Ahora la versión se pregunta **una vez** por lectura —`current_setting('server_version_num')`,
+  que existe desde la 8.2, así que la pregunta no necesita a su vez saber la versión— y las
+  consultas se arman con lo que esa versión puede dar. Antes de la 11 las funciones se
+  filtran con `proisagg` y `proiswindow`, que son las dos banderas que `prokind` vino a
+  sustituir.
+
+  Devolver vacío en esos casos no esconde nada, y conviene decirlo porque parece lo
+  contrario: antes de la 10 una columna de identidad **no existe**. Lo que en un 9.6 hace de
+  autoincremento es un `serial`, y el lector ya lo traducía a identidad, así que un `serial`
+  de un 9.6 y uno de un 17 dan el mismo modelo. Eso es lo que la prueba comprueba al final:
+  la **misma** semilla, leída de los dos servidores, da columna por columna lo mismo. Sin eso,
+  comparar una base vieja con una nueva diría que son distintas por la versión del servidor y
+  no por el esquema, que es la peor respuesta posible porque parece una respuesta.
+
+  De paso, las secuencias. Antes se leían con un `match` que se tragaba **cualquier** error y
+  devolvía la lista vacía —no solo el de la versión: también un permiso que falta o una
+  conexión que se cae—. Ahora el único caso que se calla es el que de verdad lo merece, y en
+  un servidor anterior a la 10 las secuencias **sí se leen**, consultándolas como lo que
+  entonces eran, tablas de una fila. Van en dos viajes y no en uno por secuencia: un `UNION
+  ALL` las junta todas.
+
+  Probado contra PostgreSQL 9.6.24 y 17 a la vez, tres pasadas seguidas, 10 de 10 cada vez.
+
 - **Al escribir la semilla que faltaba, el comparador resultó decir que una base es
   distinta de sí misma.** La tarea era pequeña y conocida: la prueba de esquema de MySQL
   esperaba un escenario «tienda» sembrado a mano que nunca entró al repositorio, así que
@@ -1601,9 +1632,6 @@ _Última actualización: diciembre 2026._
   cura de un problema medido, es una hipótesis sin medir, y los buffers columnares siguen
   teniendo el mismo pero de antes: exigen un tamaño máximo por columna, y un
   `nvarchar(max)` con el cuerpo de un procedimiento se truncaría.
-- **Leer la identidad en PostgreSQL exige la versión 10 o posterior**, porque la consulta usa
-  `pg_attribute.attidentity`. Contra un servidor 9.x la lectura de tablas fallaría entera;
-  no hay por ahora detección de versión.
 - **El script de DATOS no se ha aplicado nunca contra un servidor.** Leer filas sí está
   probado en los cuatro motores, y el DDL también; lo que falta es la vuelta: coger los
   `INSERT`, `UPDATE` y `DELETE` que Schemir genera para igualar dos tablas y **aplicarlos**.
@@ -1631,11 +1659,6 @@ _Última actualización: diciembre 2026._
 > se siembran solas para poder repetirlas. Queda dicho aquí y no borrado, porque fue lo
 > primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
 > ninguna prueba de mesa veía.
-
-- **Detectar la versión de PostgreSQL antes de leer la identidad.** Es lo más concreto que
-  queda de lo anterior: la consulta usa `pg_attribute.attidentity`, que no existe antes
-  del 10, así que contra un 9.x **la lectura de tablas falla entera** en vez de avisar de
-  que esa columna no se puede leer. Falla fuerte y por lo que menos importa.
 
 - **Escribir el escenario de los dos puntos de MySQL que siguen sin ver** —el `CREATE` de
   rutinas y los índices por expresión, dichos arriba—. Ya no hace falta buscar servidor:

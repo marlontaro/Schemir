@@ -261,10 +261,8 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
 /// Las secuencias.
 ///
 /// De `pg_sequences` y no de `pg_class`: la vista trae ya el inicio, el salto y
-/// los limites, que en `pg_class` estan repartidos. Existe desde la 10, y antes
-/// habia que leer la secuencia como si fuera una tabla; en una base mas vieja
-/// esto devuelve la lista vacia en vez de romper la lectura entera, que seria
-/// peor: una base del 2016 dejaria de poder compararse por algo que no usa.
+/// los limites, que en `pg_class` estan repartidos. Existe desde la 10; antes de
+/// eso se leen una a una, que es como habia que hacerlo entonces.
 ///
 /// `last_value` NO se lee. Es por donde va, no lo que la secuencia ES, y
 /// compararlo diria que dos bases identicas son distintas en cuanto alguien
@@ -278,26 +276,70 @@ FROM pg_sequences
 WHERE schemaname NOT IN ('pg_catalog','information_schema')
 ORDER BY schemaname, sequencename";
 
-async fn read_sequences(client: &Client) -> DbResult<Vec<Sequence>> {
-    let rows = match client.query(SEQ_SQL, &[]).await {
-        Ok(r) => r,
-        // Antes de la 10 no existe `pg_sequences`.
-        Err(_) => return Ok(Vec::new()),
-    };
-    Ok(rows
+/// Las secuencias antes de la 10, que es donde no hay `pg_sequences`.
+///
+/// Alli una secuencia se consulta como si fuera una tabla de una fila, asi que
+/// hay que saber primero cuales hay. Las dos consultas van en DOS viajes y no en
+/// uno por secuencia: el `UNION ALL` las junta todas. Una base vieja con
+/// doscientas secuencias no merece doscientas idas y venidas.
+///
+/// En aquellas versiones toda secuencia era `bigint` —el tipo se puede elegir
+/// desde la 10—, asi que ahi va fijo y no inventado.
+/// Una fila a `Sequence`. Los dos caminos —la vista de la 10 y la lectura a mano
+/// de antes— dan las MISMAS columnas con los mismos nombres a proposito, para
+/// que de aqui en adelante den exactamente lo mismo y nada tenga que preguntar
+/// por donde vino.
+fn fila_a_secuencia(r: &tokio_postgres::Row) -> Sequence {
+    Sequence {
+        schema: r.get("schema_name"),
+        name: r.get("seq_name"),
+        data_type: r.get("data_type"),
+        start: r.get("start_value"),
+        increment: r.get("increment_by"),
+        min_value: r.get("min_value"),
+        max_value: r.get("max_value"),
+        cycle: r.get("cycle"),
+        cache: r.get("cache_size"),
+    }
+}
+
+async fn read_sequences_pre_10(client: &Client) -> DbResult<Vec<Sequence>> {
+    const LISTA: &str = "\
+SELECT n.nspname AS schema_name, c.relname AS seq_name
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'S' AND n.nspname NOT IN ('pg_catalog','information_schema')
+ORDER BY n.nspname, c.relname";
+
+    let lista = client.query(LISTA, &[]).await?;
+    if lista.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trozos: Vec<String> = lista
         .iter()
-        .map(|r| Sequence {
-            schema: r.get("schema_name"),
-            name: r.get("seq_name"),
-            data_type: r.get("data_type"),
-            start: r.get("start_value"),
-            increment: r.get("increment_by"),
-            min_value: r.get("min_value"),
-            max_value: r.get("max_value"),
-            cycle: r.get("cycle"),
-            cache: r.get("cache_size"),
+        .map(|r| {
+            let (e, n): (String, String) = (r.get("schema_name"), r.get("seq_name"));
+            format!(
+                "SELECT {} AS schema_name, {} AS seq_name, 'bigint'::text AS data_type,
+       start_value::text AS start_value, increment_by::text AS increment_by,
+       min_value::text AS min_value, max_value::text AS max_value,
+       is_cycled AS cycle, cache_value::text AS cache_size
+FROM {}.{}",
+                quote_literal(&e), quote_literal(&n),
+                quote_ident(&e), quote_ident(&n)
+            )
         })
-        .collect())
+        .collect();
+    let rows = client.query(&trozos.join("\nUNION ALL\n"), &[]).await?;
+    Ok(rows.iter().map(fila_a_secuencia).collect())
+}
+
+async fn read_sequences(client: &Client, version: i32) -> DbResult<Vec<Sequence>> {
+    if version < 100000 {
+        return read_sequences_pre_10(client).await;
+    }
+    let rows = client.query(SEQ_SQL, &[]).await?;
+    Ok(rows.iter().map(fila_a_secuencia).collect())
 }
 
 /// Los tipos que creo alguien: dominios y enumeraciones.
@@ -396,15 +438,32 @@ async fn read_grants(client: &Client) -> DbResult<Vec<Grant>> {
         .collect())
 }
 
+/// Version del servidor como numero, igual que `server_version_num`: la 9.6.24
+/// es 90624 y la 17.2 es 170002.
+///
+/// Se pregunta UNA vez por lectura y se pasa a quien la necesita, en vez de que
+/// cada consulta lo averigue por su cuenta. Tres de ellas piden columnas del
+/// catalogo que no existen en todas las versiones, y una columna que no existe
+/// no es un valor vacio: es un error de sintaxis que tumba la consulta ENTERA.
+/// Contra un 9.6 eso no dejaba sin identidades, dejaba sin tablas.
+///
+/// `current_setting` existe desde la 8.2, asi que esta pregunta no necesita a su
+/// vez saber la version.
+async fn server_version_num(client: &Client) -> DbResult<i32> {
+    let row = client.query_one("SELECT current_setting('server_version_num')::int AS v", &[]).await?;
+    Ok(row.get("v"))
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
-    let tables = read_tables(&client).await?;
-    let (views, procedures, functions) = read_routines(&client).await?;
+    let version = server_version_num(&client).await?;
+    let tables = read_tables(&client, version).await?;
+    let (views, procedures, functions) = read_routines(&client, version).await?;
     let foreign_keys = read_foreign_keys(&client).await?;
     let indexes = read_indexes(&client).await?;
     let checks = read_checks(&client).await?;
     let triggers = read_triggers(&client).await?;
-    let sequences = read_sequences(&client).await?;
+    let sequences = read_sequences(&client, version).await?;
     let user_types = read_user_types(&client).await?;
     let grants = read_grants(&client).await?;
     Ok(Schema {
@@ -431,7 +490,22 @@ pub async fn apply_script(cfg: &ConnectionConfig, script: &str) -> DbResult<Stri
     Ok("Cambios aplicados a PostgreSQL.".to_string())
 }
 
-const TABLES_SQL: &str = "\
+/// Las columnas, con las dos marcas que dependen de la version.
+///
+/// `attidentity` aparece en la 10 —que es cuando PostgreSQL estrena las columnas
+/// de identidad— y `attgenerated` en la 12, con las columnas generadas. Pedirlas
+/// a un servidor mas viejo no devuelve vacio: es «column a.attidentity does not
+/// exist», y se lleva por delante la lectura de TODAS las tablas.
+///
+/// Devolver cadena vacia en esos casos no esconde nada, y conviene decirlo
+/// porque parece lo contrario: antes de la 10 una columna de identidad no
+/// existe, asi que no hay nada que perder. Lo que en un 9.6 hace de
+/// autoincremento es un `serial`, que es un `DEFAULT nextval(...)` y se lee por
+/// el camino normal, igual que en la 17.
+fn tables_sql(version: i32) -> String {
+    let identidad = if version >= 100000 { "a.attidentity::text" } else { "''::text" };
+    let generada = if version >= 120000 { "a.attgenerated::text" } else { "''::text" };
+    format!("\
 SELECT
     n.nspname AS schema_name,
     c.relname AS table_name,
@@ -441,8 +515,8 @@ SELECT
     pg_get_expr(d.adbin, d.adrelid) AS default_value,
     a.attnum::int AS ordinal,
     COALESCE(pk.is_pk, false) AS is_primary_key,
-    a.attidentity::text AS identity_kind,
-    a.attgenerated::text AS generated_kind
+    {identidad} AS identity_kind,
+    {generada} AS generated_kind
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid
@@ -455,15 +529,16 @@ LEFT JOIN (
 ) pk ON pk.indrelid = c.oid AND pk.attnum = a.attnum
 WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
   AND n.nspname NOT IN ('pg_catalog','information_schema')
-ORDER BY n.nspname, c.relname, a.attnum";
+ORDER BY n.nspname, c.relname, a.attnum")
+}
 
 /// ¿Este valor por defecto es el `nextval(...)` de una columna `serial`?
 fn is_nextval(default: &str) -> bool {
     default.trim_start().to_ascii_lowercase().starts_with("nextval(")
 }
 
-async fn read_tables(client: &Client) -> DbResult<Vec<Table>> {
-    let rows = client.query(TABLES_SQL, &[]).await?;
+async fn read_tables(client: &Client, version: i32) -> DbResult<Vec<Table>> {
+    let rows = client.query(&tables_sql(version), &[]).await?;
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, Table> = BTreeMap::new();
 
@@ -546,16 +621,30 @@ FROM pg_views
 WHERE schemaname NOT IN ('pg_catalog','information_schema')
 ORDER BY schemaname, viewname";
 
-const ROUTINES_SQL: &str = "\
-SELECT n.nspname AS schema_name, p.proname AS name, p.prokind::text AS kind,
+/// Funciones y procedimientos, con el mismo cuidado por la version.
+///
+/// `prokind` llega en la 11, que es cuando PostgreSQL estrena los
+/// PROCEDIMIENTOS; hasta entonces todo era funcion y habia dos banderas,
+/// `proisagg` y `proiswindow`, para apartar las de agregado y las de ventana.
+/// Asi que en un servidor anterior se pide `'f'` fijo y se filtra con las
+/// banderas: no es una aproximacion, es que alli de verdad no hay otra cosa.
+fn routines_sql(version: i32) -> String {
+    let (clase, filtro) = if version >= 110000 {
+        ("p.prokind::text", "p.prokind IN ('f','p')")
+    } else {
+        ("'f'::text", "NOT p.proisagg AND NOT p.proiswindow")
+    };
+    format!("\
+SELECT n.nspname AS schema_name, p.proname AS name, {clase} AS kind,
        pg_get_functiondef(p.oid) AS definition
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname NOT IN ('pg_catalog','information_schema')
-  AND p.prokind IN ('f','p')
-ORDER BY n.nspname, p.proname";
+  AND {filtro}
+ORDER BY n.nspname, p.proname")
+}
 
-async fn read_routines(client: &Client) -> DbResult<(Vec<Routine>, Vec<Routine>, Vec<Routine>)> {
+async fn read_routines(client: &Client, version: i32) -> DbResult<(Vec<Routine>, Vec<Routine>, Vec<Routine>)> {
     let mut views = Vec::new();
     for row in &client.query(VIEWS_SQL, &[]).await? {
         let schema: String = row.get("schema_name");
@@ -569,7 +658,7 @@ async fn read_routines(client: &Client) -> DbResult<(Vec<Routine>, Vec<Routine>,
 
     let mut procedures = Vec::new();
     let mut functions = Vec::new();
-    for row in &client.query(ROUTINES_SQL, &[]).await? {
+    for row in &client.query(&routines_sql(version), &[]).await? {
         let schema: String = row.get("schema_name");
         let name: String = row.get("name");
         let kind: String = row.get("kind");
@@ -748,20 +837,165 @@ mod tests {
 
     const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::Postgres;
 
-    fn cfg_del_entorno() -> Option<ConnectionConfig> {
-        let host = std::env::var("SCHEMIR_PG_HOST").ok()?;
+    /// La misma configuración, leyendo las variables con el prefijo que se diga.
+    /// Hay DOS servidores en juego: el moderno y uno anterior a la 10.
+    fn cfg_con_prefijo(p: &str) -> Option<ConnectionConfig> {
+        let host = std::env::var(format!("{p}_HOST")).ok()?;
         Some(ConnectionConfig {
             engine: crate::db::EngineKind::Postgres,
             host,
-            port: std::env::var("SCHEMIR_PG_PORT").ok()?.parse().ok()?,
-            database: std::env::var("SCHEMIR_PG_DB").unwrap_or_default(),
-            user: std::env::var("SCHEMIR_PG_USER").unwrap_or_default(),
-            password: std::env::var("SCHEMIR_PG_PASS").unwrap_or_default(),
+            port: std::env::var(format!("{p}_PORT")).ok()?.parse().ok()?,
+            database: std::env::var(format!("{p}_DB")).unwrap_or_default(),
+            user: std::env::var(format!("{p}_USER")).unwrap_or_default(),
+            password: std::env::var(format!("{p}_PASS")).unwrap_or_default(),
             windows_auth: false,
             tls: crate::db::TlsMode::TrustServer,
             ca_file: String::new(),
             path: String::new(),
         })
+    }
+
+    fn cfg_del_entorno() -> Option<ConnectionConfig> {
+        cfg_con_prefijo("SCHEMIR_PG")
+    }
+
+    /// Un servidor ANTERIOR a la 10, que es otro contenedor y otras variables.
+    fn cfg_del_viejo() -> Option<ConnectionConfig> {
+        cfg_con_prefijo("SCHEMIR_PG_VIEJO")
+    }
+
+    /// Un PostgreSQL anterior a la 10 se lee ENTERO.
+    ///
+    /// Antes no se leía nada. Tres consultas pedían columnas del catálogo que en
+    /// un 9.6 no existen —`attidentity` (llega en la 10), `attgenerated` (12) y
+    /// `prokind` (11)—, y una columna que no existe no devuelve vacío: es
+    /// «column a.attidentity does not exist», y se lleva por delante la consulta
+    /// entera. Así que contra un 9.6 no faltaban las identidades, faltaban las
+    /// TABLAS, las funciones y los procedimientos.
+    ///
+    /// La prueba no se conforma con que la lectura no reviente: comprueba que
+    /// cada cosa está. Que no reviente es el fallo que había, y una lista vacía
+    /// no revienta.
+    #[tokio::test]
+    #[ignore]
+    async fn lee_el_esquema_de_un_servidor_anterior_a_la_10() {
+        let cfg = match cfg_del_viejo() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_PG_VIEJO_HOST: no se hace nada"); return; }
+        };
+        {
+            let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-viejo.sql");
+            let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+            connect(&cfg).await.expect("no se pudo conectar")
+                .batch_execute(&sql).await.expect("no se pudo sembrar el escenario viejo");
+        }
+
+        // Si esto apunta por error al servidor moderno, la prueba no prueba nada
+        // de lo que dice probar, así que se para aquí y lo dice.
+        let client = connect(&cfg).await.expect("no se pudo conectar");
+        let version = server_version_num(&client).await.expect("no se pudo leer la versión");
+        assert!(version < 100000,
+                "SCHEMIR_PG_VIEJO_* apunta a un servidor {version}, que NO es anterior a la 10");
+
+        let esquema = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+        let del_viejo = |n: &str| esquema.tables.iter().any(|t| t.schema == "viejo" && t.name == n);
+        assert!(del_viejo("cliente") && del_viejo("pedido"),
+                "faltan tablas: {:?}", esquema.tables.iter().map(|t| format!("{}.{}", t.schema, t.name)).collect::<Vec<_>>());
+
+        // La función: es lo que se perdía por `prokind`. Los procedimientos no se
+        // miran porque antes de la 11 no existen.
+        assert!(esquema.functions.iter().any(|f| f.name == "fn_saldo"),
+                "falta la función: {:?}", esquema.functions.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert!(esquema.views.iter().any(|v| v.name == "v_cliente"), "falta la vista");
+        assert!(esquema.foreign_keys.iter().any(|f| f.name == "fk_pedido_cliente"), "falta la foránea");
+        assert!(esquema.checks.iter().any(|c| c.name == "ck_cliente_saldo"), "falta el check");
+        assert!(esquema.triggers.iter().any(|t| t.name == "tr_pedido_fecha"), "falta el disparador");
+        assert!(esquema.indexes.iter().any(|i| i.name == "ix_pedido_fecha"), "falta el índice");
+
+        // Y la secuencia suelta, con SUS valores. Aquí no hay `pg_sequences`, así
+        // que esto se lee consultando la secuencia como si fuera una tabla: una
+        // con los valores de serie no distinguiría un lector que los trae de uno
+        // que los inventa, y por eso la semilla los cambia todos.
+        let folio = esquema.sequences.iter().find(|s| s.name == "folio")
+            .unwrap_or_else(|| panic!("falta la secuencia «folio»: {:?}",
+                                      esquema.sequences.iter().map(|s| &s.name).collect::<Vec<_>>()));
+        let opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "(sin valor)".into());
+        assert_eq!(
+            (folio.start.clone(), folio.increment.clone(), opt(&folio.min_value),
+             opt(&folio.max_value), opt(&folio.cache), folio.cycle),
+            ("100".to_string(), "5".to_string(), "10".to_string(),
+             "9999".to_string(), "3".to_string(), true),
+            "la secuencia se leyó mal: {folio:?}"
+        );
+
+        // Lo que en la 10 sería una identidad, aquí es un `serial`. El lector lo
+        // traduce a identidad a propósito —está razonado donde lo hace: así no
+        // queda una secuencia suelta que crear en el destino—, y eso es
+        // exactamente lo que se quiere: que un `serial` de un 9.6 y uno de un 17
+        // den el MISMO modelo, que es de lo que vive un comparador.
+        let cliente = esquema.tables.iter().find(|t| t.schema == "viejo" && t.name == "cliente").unwrap();
+        let id = cliente.columns.iter().find(|c| c.name == "id").expect("falta la columna id");
+        assert!(id.identity.is_some(), "el `serial` tenía que leerse como identidad, igual que en un 17");
+        assert!(esquema.sequences.iter().any(|s| s.name == "cliente_id_seq"),
+                "falta la secuencia que el `serial` crea por detrás");
+
+        // Y la comprobación de verdad, si hay también un servidor moderno: la
+        // MISMA semilla, leída de un 9.6 y de un 17, tiene que dar el mismo
+        // modelo. Es lo que hace que comparar una base vieja con una nueva
+        // signifique algo; si no, el comparador diría que son distintas por la
+        // versión del servidor y no por el esquema.
+        let moderno = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_PG_HOST: no se compara contra un servidor moderno"); return; }
+        };
+        {
+            let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-viejo.sql");
+            let sql = std::fs::read_to_string(ruta).unwrap();
+            connect(&moderno).await.expect("no se pudo conectar al moderno")
+                .batch_execute(&sql).await.expect("la semilla no corre en el servidor moderno");
+        }
+        let nuevo = read_schema(&moderno).await.expect("no se pudo leer el moderno");
+        let solo_viejo = |e: &schemir_core::Schema| {
+            let mut v: Vec<String> = e.tables.iter().filter(|t| t.schema == "viejo")
+                .flat_map(|t| t.columns.iter().map(move |c| format!(
+                    "{}.{} {} {} nulo={} identidad={}",
+                    t.name, c.name, c.data_type, c.default_value.clone().unwrap_or_default(),
+                    c.is_nullable, c.identity.is_some())))
+                .collect();
+            v.sort();
+            v
+        };
+        let (a, b) = (solo_viejo(&esquema), solo_viejo(&nuevo));
+        assert_eq!(a, b, "el mismo esquema se lee distinto en un {version} que en un servidor moderno");
+        println!("las columnas del esquema «viejo» se leen igual en el {version} y en el moderno: {} columnas", a.len());
+    }
+
+    /// Sin servidor: que cada versión pida lo que puede pedir.
+    #[test]
+    fn las_consultas_no_piden_columnas_que_su_version_no_tiene() {
+        // 9.6: ni identidad ni generadas; 10 y 11: identidad sí, generadas no.
+        assert!(!tables_sql(90624).contains("attidentity"), "un 9.6 no tiene attidentity");
+        assert!(!tables_sql(90624).contains("attgenerated"));
+        assert!(tables_sql(100000).contains("a.attidentity"), "desde la 10 sí hay identidad");
+        assert!(!tables_sql(110000).contains("attgenerated"), "attgenerated no llega hasta la 12");
+        assert!(tables_sql(120000).contains("a.attgenerated"));
+        assert!(tables_sql(170002).contains("a.attidentity") && tables_sql(170002).contains("a.attgenerated"));
+
+        // `prokind` llega en la 11; antes se filtra con las dos banderas, que son
+        // las que luego desaparecen.
+        assert!(!routines_sql(90624).contains("prokind"), "un 9.6 no tiene prokind");
+        assert!(routines_sql(90624).contains("proisagg") && routines_sql(90624).contains("proiswindow"));
+        assert!(routines_sql(100000).contains("proisagg"), "en la 10 tampoco hay prokind");
+        assert!(routines_sql(110000).contains("p.prokind"), "desde la 11 sí");
+        assert!(!routines_sql(110000).contains("proisagg"), "y ahí ya no existen las banderas");
+
+        // Y las columnas que la consulta promete salen con el mismo nombre en las
+        // dos formas, porque quien las lee las pide por nombre.
+        for v in [90624, 100000, 120000, 170002] {
+            assert!(tables_sql(v).contains("AS identity_kind") && tables_sql(v).contains("AS generated_kind"),
+                    "la versión {v} dejó de dar alguna de las dos columnas");
+            assert!(routines_sql(v).contains("AS kind"), "la versión {v} dejó de dar «kind»");
+        }
     }
 
     fn cfg_del_guardia() -> Option<ConnectionConfig> {
