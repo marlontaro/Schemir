@@ -886,6 +886,60 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **El lector de FILAS, por fin contra servidores de verdad — y traía dos fallos.** Era lo
+  último que el propio README seguía admitiendo como no visto: el esquema ya estaba probado
+  contra Azure, AWS y contenedores, pero las filas no las había leído nunca un servidor de
+  verdad. Ahora sí, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8.
+
+  La forma de probarlo importa tanto como el resultado. Una tabla con los tipos que peor
+  pasan a texto —`BIT`, binarios, `DECIMAL`, `JSON`, `ENUM`, `SET`, fechas, `money`,
+  arrays, intervalos, `uuid`, texto con acentos y emoji— **duplicada en dos copias
+  idénticas**. Comparar una copia con la otra tiene que decir «todo igual», así que
+  cualquier diferencia que salga es un fallo de LECTURA y no un cambio de datos. Las
+  pruebas de mesa no pueden encontrar esto porque parten de valores escritos a mano: el
+  servidor nunca llega a opinar.
+
+  **Un `BIT` de MySQL no llegaba, y cada motor lo perdía a su manera.** `CAST(col AS CHAR)`
+  sobre un `BIT` devuelve los BYTES crudos, no el número: `b'10101010'` es el byte `0xAA`,
+  que no es UTF-8 válido. MySQL no podía convertirlo y la celda acababa en **NULL**;
+  MariaDB devolvía `"?"`; y un bit que sí cabía en ASCII salía como un carácter de control.
+  O sea que la misma tabla en los dos motores se reportaba entera como diferente. Ahora se
+  pide `CAST(col + 0 AS CHAR)`, que es el valor numérico —lo que un `BIT` significa— y lo
+  que los dos motores escriben igual: `170` y `170`.
+
+  **Y lo que lo hacía peor: un error de conversión se convertía en NULL en silencio.** El
+  lector hacía `.and_then(Result::ok).flatten()`, así que la celda que no se sabía leer se
+  mostraba vacía. En un comparador de datos eso es de lo peor que puede pasar: las dos
+  bases parecen iguales en esa columna, y si solo falla un lado el script emite
+  `SET col = NULL` encima de un dato bueno. Ahora se reporta el error con el nombre de la
+  columna. Negarse a comparar es recuperable; decir que está vacío, no.
+
+  **`money` y los arrays de PostgreSQL entraban como numéricos.** Un `integer[]` se lee como
+  `{1,2,3}` y un `money` como `$12.34`, y lo numérico se escribe SIN comillas en el INSERT:
+  `VALUES ({1,2,3})` no es SQL, y `VALUES ($12.34)` es todavía peor, porque `$12` es un
+  PARÁMETRO posicional en PostgreSQL. Los arrays entraban ahí porque el nombre del tipo se
+  partía también por `[` y quedaba «integer». Ahora van como texto, que es la misma forma
+  literal que PostgreSQL acaba de devolver y acepta de vuelta.
+
+  **Una lección sobre cómo probar, que casi cuesta un diagnóstico falso.** El primer intento
+  dijo que Schemir destrozaba el texto con acentos: `dos líneas … 😀` volvía como
+  `dos lÃ­neas … ðŸ˜€`. Parecía un fallo grave del lector. No lo era: el cliente `mysql` de
+  la imagen usa **latin1** por defecto, había leído el archivo de siembra UTF-8 como latin1
+  y guardado el texto ya doblemente codificado. Los bytes de la propia base lo dijeron
+  (`C3 83 C2 AD` donde tocaba `C3 AD`). Schemir lo estaba leyendo bien. La regla que queda:
+  **ante un valor raro, mirar primero los bytes guardados, no el código que los lee** — y
+  sembrar siempre con `--default-character-set=utf8mb4`.
+
+  Las semillas y el cómo correrlo quedan en `scripts/semillas/`, para que esto se repita sin
+  volver a armarlo. Las pruebas van marcadas `#[ignore]` y el servidor se dice por variables
+  de entorno, así que en el repositorio no hay ninguna contraseña.
+
+  Lo que NO se arregla porque no tiene arreglo, pero queda dicho: **MySQL normaliza el JSON
+  y le ordena las claves, MariaDB lo guarda tal cual**. El mismo `{"b":2,"a":1}` sale
+  `{"a": 1, "b": 2}` en uno y `{"b": 2, "a": 1}` en el otro, así que comparar un motor
+  contra el otro marca como distinta cada columna JSON. Es de los motores, no de Schemir, y
+  va junto a lo ya conocido de `int` contra `int(11)`.
+
 - **La 0.2.0 ya está publicada, y lo que vino después no va dentro.** La etiqueta `v0.2.0`
   se puso sobre `f77749e` y el workflow de Release compiló los tres sistemas: siete
   instaladores —`.msi` y `.exe`, `.dmg` y `.app.tar.gz`, `.AppImage`, `.deb` y `.rpm`—.
@@ -1292,9 +1346,9 @@ _Última actualización: diciembre 2026._
   251 solo en el destino, 142 diferentes y 106 iguales— y el comparador los repartió en sus
   trece tipos sin romperse. Que fueran dos nubes distintas no es un detalle: son dos
   certificados y dos redes, así que el TLS quedó probado contra algo que no es localhost.
-  Lo que sigue SIN ver en PostgreSQL es todo lo que escribe o lee filas: el lector de datos,
-  el guardia de pérdida de datos, el DDL de identidad aplicado de verdad y la comparación
-  con un servidor anterior a la versión 10.
+  Lo que sigue SIN ver en PostgreSQL es lo que ESCRIBE: el guardia de pérdida de datos y el
+  DDL de identidad aplicados de verdad, y la comparación con un servidor anterior a la
+  versión 10. Leer filas ya no está en esta lista.
 
   **MySQL y MariaDB ya tienen la LECTURA DEL ESQUEMA verificada**, y contra los dos
   motores a la vez, que es la primera comprobación de que un solo lector cubre ambos:
@@ -1304,9 +1358,9 @@ _Última actualización: diciembre 2026._
   marcada `#[ignore]` y se pide con `cargo test -- --ignored`, con el servidor en
   variables de entorno para que no haya contraseñas en el repositorio.
 
-  Lo que sigue SIN ver en MySQL / MariaDB es lo que escribe o lee filas: el lector de
-  datos, el guardia de pérdida de datos y el `ALTER … MODIFY COLUMN … AUTO_INCREMENT`
-  aplicado de verdad. Y una diferencia conocida entre los dos motores: MySQL dice `int`
+  Lo que sigue SIN ver en MySQL / MariaDB es lo que ESCRIBE: el guardia de pérdida de datos
+  y el `ALTER … MODIFY COLUMN … AUTO_INCREMENT` aplicados de verdad. Leer filas ya no está
+  en esta lista: se verificó contra los dos motores y destapó lo del `BIT`. Y una diferencia conocida entre los dos motores: MySQL dice `int`
   donde MariaDB dice `int(11)`, así que comparar uno contra otro marca como distinta cada
   columna entera.
 - **El `INCLUDE`, los índices filtrados y el sentido `DESC` tampoco se han probado contra
@@ -1314,14 +1368,18 @@ _Última actualización: diciembre 2026._
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
   es que el servidor devuelva esas columnas como se espera. El índice parcial de SQLite sí
   está comprobado contra una base de verdad.
-- **Los lectores de FILAS de SQL Server, PostgreSQL y MySQL no se han ejecutado nunca contra
-  un servidor real.** Lo que sí está cubierto por tests es dónde está la decisión: el SQL que
-  se arma, el tipo con que se entrecomilla cada valor y el escapado de los nombres. El de
-  SQLite sí está probado contra bases de verdad.
-  Lo que decide si funciona es el SELECT que arma —que pide cada valor ya convertido a
-  texto— y eso sí está cubierto por pruebas, igual que el escapado de nombres. Pero que el
-  servidor devuelva lo que se espera para cada tipo, y que las filas lleguen enteras por
-  los dos transportes, está sin ver. El de SQLite sí está comprobado contra una base real.
+- **El lector de FILAS ya está verificado en PostgreSQL, MySQL y MariaDB** (además de
+  SQLite), contra servidores de verdad y con una tabla de los tipos que peor pasan a texto
+  duplicada en dos copias idénticas, de forma que cualquier diferencia delata la lectura.
+  Encontró dos fallos reales, los dos arreglados: el `BIT` de MySQL volvía como bytes
+  crudos —NULL en MySQL, `"?"` en MariaDB— y `money` y los arrays de PostgreSQL se
+  escribían sin comillas en el INSERT. Las semillas están en `scripts/semillas/`.
+
+  **El de SQL Server sigue sin ejecutarse nunca contra un servidor real.** Lo que sí está
+  cubierto por tests es dónde está la decisión: el SELECT que arma —que pide cada valor ya
+  convertido a texto—, el tipo con que se entrecomilla cada valor y el escapado de los
+  nombres. Lo que falta por ver es que el servidor devuelva lo que se espera para cada
+  tipo, y que las filas lleguen enteras por los dos transportes, TCP y ODBC.
 - **El guardia de pérdida de datos** se comprobó contra una base real en SQLite y en SQL
   Server: el script aborta de verdad y no se aplica nada. En PostgreSQL y en MySQL / MariaDB
   está cubierto solo por tests del SQL generado, no por una ejecución real.

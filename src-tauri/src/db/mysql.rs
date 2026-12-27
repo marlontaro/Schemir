@@ -154,6 +154,20 @@ fn data_cast(col: &str, ty: &str) -> String {
     let qc = q(col);
     if matches!(mysql_kind(ty), ColumnKind::Blob) {
         format!("UPPER(HEX({qc})) AS {qc}")
+    } else if ty.to_lowercase().starts_with("bit") {
+        // BIT guarda bits, no texto, y `CAST(... AS CHAR)` devuelve los BYTES
+        // crudos: `b'10101010'` es el byte 0xAA, que no es UTF-8 valido.
+        // Contra servidores de verdad eso daba tres respuestas distintas para
+        // el mismo dato —MySQL no podia convertirlo y la celda acababa en
+        // NULL, MariaDB devolvia «?», y un bit que si cabia en ASCII salia
+        // como un caracter de control—, asi que la misma tabla en los dos
+        // motores se reportaba entera como diferente.
+        //
+        // `+ 0` lo pasa a su valor numerico, que es lo que un BIT significa y
+        // lo que los dos motores escriben igual. Va antes del `else` y no
+        // dentro de `mysql_kind` porque ahi `bit` ya cuenta como numerico;
+        // lo que cambia es COMO se pide, no QUE es.
+        format!("CAST({qc} + 0 AS CHAR) AS {qc}")
     } else {
         format!("CAST({qc} AS CHAR) AS {qc}")
     }
@@ -214,15 +228,33 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     // Por `Row` y no directo a `Vec<Option<String>>`: el driver no sabe
     // convertir una fila entera de golpe, asi que se sacan los valores por
     // posicion. Ya vienen como texto desde el SELECT.
+    //
+    // Un error de conversion se reporta y NO se convierte en NULL. Antes se
+    // tragaba con `.and_then(Result::ok).flatten()`, y eso en un comparador
+    // de datos es de lo peor que puede pasar: la celda que no se sabe leer se
+    // muestra vacia, las dos bases parecen iguales en esa columna, y si solo
+    // falla un lado el script emite `SET col = NULL` encima de un dato bueno.
+    // Negarse a comparar es recuperable; decir que esta vacio, no.
     let filas: Vec<mysql_async::Row> = conn.query(data_select(&esquema, &tabla, &tipos)).await?;
-    let rows: Vec<Vec<Option<String>>> = filas
-        .into_iter()
-        .map(|mut r| {
-            (0..tipos.len())
-                .map(|i| r.take_opt::<Option<String>, usize>(i).and_then(Result::ok).flatten())
-                .collect()
-        })
-        .collect();
+    let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(filas.len());
+    for mut r in filas {
+        let mut fila = Vec::with_capacity(tipos.len());
+        for i in 0..tipos.len() {
+            match r.take_opt::<Option<String>, usize>(i) {
+                Some(Ok(v)) => fila.push(v),
+                None => fila.push(None),
+                Some(Err(e)) => {
+                    return Err(format!(
+                        "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
+                         Schemir prefiere no comparar a decir que la celda está vacía.",
+                        tipos[i].0
+                    )
+                    .into())
+                }
+            }
+        }
+        rows.push(fila);
+    }
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
 }
 
@@ -809,6 +841,63 @@ mod tests {
             path: String::new(),
         })
     }
+
+    const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::MySql;
+
+    /// Lo que un servidor de verdad devuelve al leer FILAS.
+    ///
+    /// `prueba_a` y `prueba_b` son identicas a proposito: cualquier diferencia
+    /// que salga aqui es un fallo de lectura, no un cambio de datos. Es la
+    /// unica forma de pillar lo de BIT, que ninguna prueba de mesa veia porque
+    /// todas parten de valores escritos a mano.
+    #[tokio::test]
+    #[ignore]
+    async fn lee_las_filas_de_un_servidor_de_verdad() {
+        let mut cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+        };
+        cfg.database = "prueba_a".into();
+        let a = read_table_data(&cfg, "prueba_a.tipos").await.expect("no se pudo leer A");
+        cfg.database = "prueba_b".into();
+        let b = read_table_data(&cfg, "prueba_b.tipos").await.expect("no se pudo leer B");
+
+        let celda = |t: &schemir_core::DataTable, fila: usize, col: &str| -> Option<String> {
+            let i = t.columns.iter().position(|c| c.name == col)
+                .unwrap_or_else(|| panic!("falta la columna {col}"));
+            t.rows[fila].get(i).cloned().flatten()
+        };
+
+        // BIT: el valor numerico, no los bytes. `b'10101010'` son 170.
+        // MySQL devolvia NULL aqui y MariaDB «?», cada uno lo suyo.
+        assert_eq!(celda(&a, 0, "bits").as_deref(), Some("170"), "BIT mal leido");
+        assert_eq!(celda(&a, 1, "bits").as_deref(), Some("1"), "BIT mal leido");
+        assert_eq!(celda(&a, 2, "bits"), None, "un BIT nulo tiene que seguir siendo nulo");
+
+        // El texto, con acentos y emoji, entero.
+        let t = celda(&a, 0, "t").expect("sin texto");
+        assert!(t.contains("líneas"), "acentos perdidos: {t:?}");
+        assert!(t.contains('\u{1F600}'), "emoji perdido: {t:?}");
+        assert!(t.contains('\n'), "salto de linea perdido: {t:?}");
+
+        // Los binarios, en hexadecimal y en mayusculas.
+        assert_eq!(celda(&a, 0, "dato").as_deref(), Some("DEADBEEF"));
+
+        // Y lo que de verdad importa: dos tablas iguales salen iguales.
+        let cmp = schemir_core::compare_table_data(&a, &b, DIALECTO);
+        assert_eq!((cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right), (3, 0, 0, 0),
+                   "dos tablas identicas no salieron iguales: {cmp:?}");
+    }
+
+    /// Sin servidor: como se PIDE un BIT, que es lo que estaba mal.
+    #[test]
+    fn un_bit_se_pide_como_numero_y_no_como_texto() {
+        assert_eq!(data_cast("b", "bit(8)"), "CAST(`b` + 0 AS CHAR) AS `b`");
+        // Los demas no cambian.
+        assert_eq!(data_cast("n", "int"), "CAST(`n` AS CHAR) AS `n`");
+        assert_eq!(data_cast("f", "blob"), "UPPER(HEX(`f`)) AS `f`");
+    }
+
 
     #[tokio::test]
     #[ignore]

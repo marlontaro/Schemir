@@ -142,12 +142,24 @@ ORDER BY a.attnum";
 /// Como entrecomillar cada tipo al escribir el INSERT.
 fn postgres_kind(ty: &str) -> ColumnKind {
     let t = ty.to_lowercase();
-    let base = t.split(['(', '[']).next().unwrap_or(&t).trim();
+    // Un array se lee como `{1,2,3}` y un `money` como `$12.34`. Ninguno de
+    // los dos es un numero que se pueda escribir pelado en un INSERT: lo
+    // numerico va sin comillas, y `VALUES ({1,2,3})` no es SQL, mientras que
+    // `VALUES ($12.34)` es todavia peor porque `$12` es un PARAMETRO
+    // posicional en PostgreSQL. Como texto si funcionan, porque PostgreSQL
+    // acepta de vuelta la misma forma literal que acaba de devolver.
+    //
+    // `integer[]` entraba como numerico porque el nombre se partia tambien
+    // por `[` y quedaba «integer». Se mira el corchete antes que nada.
+    if t.contains('[') {
+        return ColumnKind::Text;
+    }
+    let base = t.split('(').next().unwrap_or(&t).trim();
     match base {
         "boolean" | "bool" => ColumnKind::Bool,
         "bytea" => ColumnKind::Blob,
         "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "numeric" | "decimal"
-        | "real" | "double precision" | "float4" | "float8" | "money" => ColumnKind::Numeric,
+        | "real" | "double precision" | "float4" | "float8" => ColumnKind::Numeric,
         _ => ColumnKind::Text,
     }
 }
@@ -733,6 +745,71 @@ async fn read_triggers(client: &Client) -> DbResult<Vec<Trigger>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::Postgres;
+
+    fn cfg_del_entorno() -> Option<ConnectionConfig> {
+        let host = std::env::var("SCHEMIR_PG_HOST").ok()?;
+        Some(ConnectionConfig {
+            engine: crate::db::EngineKind::Postgres,
+            host,
+            port: std::env::var("SCHEMIR_PG_PORT").ok()?.parse().ok()?,
+            database: std::env::var("SCHEMIR_PG_DB").unwrap_or_default(),
+            user: std::env::var("SCHEMIR_PG_USER").unwrap_or_default(),
+            password: std::env::var("SCHEMIR_PG_PASS").unwrap_or_default(),
+            windows_auth: false,
+            tls: crate::db::TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        })
+    }
+
+    /// Lo mismo contra PostgreSQL: `prueba_a` y `prueba_b` son esquemas
+    /// identicos de la misma base, asi que comparar uno con otro tiene que dar
+    /// todo igual.
+    #[tokio::test]
+    #[ignore]
+    async fn lee_las_filas_de_un_servidor_de_verdad() {
+        let cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_PG_HOST: no se hace nada"); return; }
+        };
+        let a = read_table_data(&cfg, "prueba_a.tipos").await.expect("no se pudo leer A");
+        let b = read_table_data(&cfg, "prueba_b.tipos").await.expect("no se pudo leer B");
+
+        let clase = |n: &str| a.columns.iter().find(|c| c.name == n)
+            .unwrap_or_else(|| panic!("falta la columna {n}")).kind;
+
+        // `money` y los arrays NO son numericos para escribirlos: lo numerico
+        // va sin comillas en el INSERT, y ni `{1,2,3}` ni `$12.34` son SQL
+        // valido pelados —`$12` es ademas un parametro posicional—.
+        assert_eq!(clase("m"), ColumnKind::Text, "money sigue entrando como numerico");
+        assert_eq!(clase("arr"), ColumnKind::Text, "un array sigue entrando como numerico");
+        assert_eq!(clase("num"), ColumnKind::Numeric, "un numeric de verdad dejo de serlo");
+        assert_eq!(clase("flag"), ColumnKind::Bool);
+        assert_eq!(clase("dato"), ColumnKind::Blob);
+
+        let t = a.rows[0][a.columns.iter().position(|c| c.name == "t").unwrap()].clone().unwrap();
+        assert!(t.contains("líneas") && t.contains('\u{1F600}'), "texto mal leido: {t:?}");
+
+        let cmp = schemir_core::compare_table_data(&a, &b, DIALECTO);
+        assert_eq!((cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right), (3, 0, 0, 0),
+                   "dos tablas identicas no salieron iguales: {cmp:?}");
+    }
+
+    /// Sin servidor: la clasificacion sola, que es donde estaba el fallo.
+    #[test]
+    fn money_y_los_arrays_no_se_escriben_como_numeros() {
+        assert_eq!(postgres_kind("money"), ColumnKind::Text);
+        assert_eq!(postgres_kind("integer[]"), ColumnKind::Text);
+        assert_eq!(postgres_kind("text[]"), ColumnKind::Text);
+        // Y los numeros de verdad siguen siendo numeros.
+        assert_eq!(postgres_kind("numeric(12,4)"), ColumnKind::Numeric);
+        assert_eq!(postgres_kind("double precision"), ColumnKind::Numeric);
+        assert_eq!(postgres_kind("bytea"), ColumnKind::Blob);
+        assert_eq!(postgres_kind("boolean"), ColumnKind::Bool);
+    }
+
 
     fn cfg_de(tls: crate::db::TlsMode) -> ConnectionConfig {
         ConnectionConfig {
