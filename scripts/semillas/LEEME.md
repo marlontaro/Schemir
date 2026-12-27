@@ -1,4 +1,4 @@
-# Semillas para probar la lectura de FILAS contra servidores de verdad
+# Semillas para probar contra servidores de verdad
 
 Las pruebas de mesa parten siempre de valores escritos a mano, así que no ven
 lo que un motor devuelve de verdad al pedirle una fila. Estas semillas sí: cada
@@ -7,6 +7,17 @@ texto, y las pruebas comparan una copia con la otra. **Si sale una sola
 diferencia, es un fallo de lectura**, porque los datos son los mismos.
 
 Así salió lo del `BIT` de MySQL, que ninguna otra prueba veía.
+
+`mysql-tienda.sql` es de otra clase: no compara filas, arma el escenario de
+ESQUEMA que la lectura del catálogo tiene que traer entera —dos bases, columna
+generada y persistida, foráneas compuestas, índice por prefijo, índice
+descendente, disparador, función y procedimiento con `IN`/`OUT`—. Cada pieza
+está porque una prueba la exige, y está dicho en el propio archivo cuál y por
+qué: lo que no se explica acaba borrado por quien no sabe para qué era.
+
+Que las dos bases traigan las mismas foráneas no es relleno: ahí apareció que el
+comparador las emparejaba solo por el nombre de la restricción, así que comparar
+un esquema **consigo mismo** devolvía un `ADD` y un `DROP` de la misma foránea.
 
 ## Levantar los tres motores
 
@@ -26,15 +37,23 @@ y entonces la prueba culparía a Schemir de algo que pasó al sembrar.
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql.sql
 docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres.sql
+
+docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
+docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
 ```
 
 ## Las pruebas se siembran solas
 
-No hace falta sembrar a mano para correrlas: las pruebas de filas **leen estos
-mismos archivos** y los aplican, y las del guardia y la identidad se preparan su
-escenario en cada pasada. Eso último hace falta justamente por lo que
-descubrieron: en MySQL no hay vuelta atrás, así que una prueba que dependiera de
-una siembra hecha fuera solo valdría la primera vez.
+No hace falta sembrar a mano para correrlas: **todas** se siembran solas. Las de
+filas y la del esquema leen estos mismos archivos y los aplican; las del guardia
+y la identidad se arman el suyo en cada pasada. Eso hace falta justamente por lo
+que descubrieron: en MySQL no hay vuelta atrás, así que una prueba que dependiera
+de una siembra hecha fuera solo valdría la primera vez.
+
+Y cada prueba usa su PROPIA base. No es manía de limpieza: `cargo test` las corre
+a la vez, y con una base compartida una tiraba el escenario mientras la otra lo
+estaba usando. Se veía como un rojo que cambiaba de prueba en cada pasada, que es
+la peor forma de verlo, porque parece cosa del motor y es cosa de las pruebas.
 
 Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
@@ -45,8 +64,8 @@ se dice por variables de entorno y aquí no hay ninguna contraseña escrita.
 
 ```
 SCHEMIR_MYSQL_HOST=127.0.0.1 SCHEMIR_MYSQL_PORT=3307 SCHEMIR_MYSQL_USER=root \
-SCHEMIR_MYSQL_PASS=<clave> SCHEMIR_MYSQL_DB=prueba_a \
-  cargo test lee_las_filas -- --ignored
+SCHEMIR_MYSQL_PASS=<clave> \
+  cargo test -- --ignored
 
 SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \
 SCHEMIR_PG_PASS=<clave> SCHEMIR_PG_DB=postgres \

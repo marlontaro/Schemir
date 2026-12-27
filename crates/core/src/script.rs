@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::diff::{
-    check_shape, columns_equal, fk_sig, index_name_key, index_shape, normalize_def,
+    check_name_key, check_shape, columns_equal, fk_name_key, fk_sig, index_name_key, index_shape,
+    normalize_def,
     pair_objects, pk_columns, CompareOptions, DiffStatus,
 };
 use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Grant, Schema, Sequence, Table, Trigger, UserType, UserTypeKind};
@@ -1765,7 +1766,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
 
     // ── Claves foráneas ──
     if o.foreign_keys {
-        let mut pares = pair_objects(&source.foreign_keys, &target.foreign_keys, |f| f.name.clone(), fk_sig, |f| f.system_named);
+        let mut pares = pair_objects(&source.foreign_keys, &target.foreign_keys, fk_name_key, fk_sig, |f| f.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(|f| f.name.clone()).unwrap_or_default());
         for (s, t) in pares {
             match (s, t) {
@@ -1779,7 +1780,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
 
     // ── Restricciones CHECK ──
     if o.checks {
-        let mut pares = pair_objects(&source.checks, &target.checks, |c| c.name.clone(), |c| check_shape(c, o), |c| c.system_named);
+        let mut pares = pair_objects(&source.checks, &target.checks, check_name_key, |c| check_shape(c, o), |c| c.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(|c| c.name.clone()).unwrap_or_default());
         for (s, t) in pares {
             match (s, t) {

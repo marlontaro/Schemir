@@ -578,6 +578,33 @@ pub(crate) fn index_name_key(i: &Index) -> String {
     format!("{}.{}", i.table, i.name)
 }
 
+/// Clave con la que se empareja una foránea de un lado con la del otro.
+///
+/// Lleva la TABLA, no solo el nombre de la restricción, y eso no es un detalle:
+/// el nombre de una restricción es único dentro de su esquema, no dentro del
+/// servidor. Como Schemir lee todos los esquemas de la base —y en MySQL cada
+/// base es un esquema—, dos copias del mismo diseño traen las dos su
+/// `fk_pedido_cliente`, que es lo normal y no un descuido de nadie.
+///
+/// Emparejando solo por el nombre, las dos caían en la misma clave: una se
+/// emparejaba y la otra se quedaba suelta, así que **comparar un esquema
+/// consigo mismo** devolvía un ADD y un DROP de la misma foránea. En un
+/// comparador eso es de lo peor que puede pasar, porque la respuesta
+/// equivocada tiene la misma pinta que la buena; y el script que sale de ahí
+/// quita una foránea que nadie pidió quitar.
+///
+/// `from_table` ya viene calificada («esquema.tabla»), así que basta con
+/// anteponerla, igual que se hacía con los índices desde el principio.
+pub(crate) fn fk_name_key(f: &ForeignKey) -> String {
+    format!("{}.{}", f.from_table, f.name)
+}
+
+/// Lo mismo para un CHECK, y por lo mismo: `ck_cliente_saldo` existe en las dos
+/// copias del esquema y el nombre a secas no las distingue.
+pub(crate) fn check_name_key(c: &CheckConstraint) -> String {
+    format!("{}.{}", c.table, c.name)
+}
+
 /// Forma de un índice: lo que lo hace ser el mismo índice aunque se llame de
 /// otra manera. El `\u{1}` no puede aparecer en un identificador real, así que
 /// separa los campos sin riesgo de que dos formas distintas coincidan.
@@ -655,7 +682,7 @@ pub(crate) fn fk_sig(f: &ForeignKey) -> String {
 /// Compara claves foráneas por nombre, y por su forma cuando el nombre lo puso
 /// el motor.
 fn diff_foreign_keys(left: &[ForeignKey], right: &[ForeignKey], out: &mut Vec<ObjectDiff>) {
-    for (izq, der) in pair_objects(left, right, |f| f.name.clone(), fk_sig, |f| f.system_named) {
+    for (izq, der) in pair_objects(left, right, fk_name_key, fk_sig, |f| f.system_named) {
         let diff = match (izq, der) {
             (Some(l), None) => ObjectDiff { object_type: "Clave foránea".into(), name: l.name.clone(), status: DiffStatus::OnlyInLeft, details: vec![] },
             (None, Some(r)) => ObjectDiff { object_type: "Clave foránea".into(), name: r.name.clone(), status: DiffStatus::OnlyInRight, details: vec![] },
@@ -675,7 +702,7 @@ fn diff_foreign_keys(left: &[ForeignKey], right: &[ForeignKey], out: &mut Vec<Ob
 /// Compara restricciones CHECK por nombre, y por su forma cuando el nombre lo
 /// puso el motor.
 fn diff_checks(left: &[CheckConstraint], right: &[CheckConstraint], o: &CompareOptions, out: &mut Vec<ObjectDiff>) {
-    for (izq, der) in pair_objects(left, right, |c| c.name.clone(), |c| check_shape(c, o), |c| c.system_named) {
+    for (izq, der) in pair_objects(left, right, check_name_key, |c| check_shape(c, o), |c| c.system_named) {
         let diff = match (izq, der) {
             (Some(l), None) => ObjectDiff { object_type: "Restricción".into(), name: l.name.clone(), status: DiffStatus::OnlyInLeft, details: vec![] },
             (None, Some(r)) => ObjectDiff { object_type: "Restricción".into(), name: r.name.clone(), status: DiffStatus::OnlyInRight, details: vec![] },
@@ -1169,6 +1196,64 @@ mod tests {
         let r = compare_schemas(&left, &right);
         let fk = r.objects.iter().find(|o| o.object_type == "Clave foránea").unwrap();
         assert_eq!(fk.status, DiffStatus::Different);
+    }
+
+    /// Dos esquemas con una foránea del MISMO nombre no son la misma foránea.
+    ///
+    /// Esto salió comparando una base consigo misma contra un MySQL de verdad:
+    /// el escenario de pruebas tiene `tienda` y `tienda_dst`, las dos con su
+    /// `fk_pedido_cliente` —que es lo normal entre dos copias de un diseño—, y
+    /// el emparejamiento era solo por el nombre. Las dos caían en la misma
+    /// clave: una se emparejaba y la otra quedaba suelta, así que comparar un
+    /// esquema CONSIGO MISMO devolvía diferencias. Aquí se fija con una prueba
+    /// de mesa, que no necesita servidor y cuesta microsegundos.
+    #[test]
+    fn dos_esquemas_con_la_misma_foranea_no_se_confunden() {
+        use crate::model::ForeignKey;
+        let fk = |esquema: &str| ForeignKey {
+            name: "fk_pedido_cliente".into(),
+            system_named: false,
+            from_table: format!("{esquema}.pedido"),
+            from_columns: vec!["cliente_id".into()],
+            to_table: format!("{esquema}.cliente"),
+            to_columns: vec!["id".into()],
+        };
+        let uno = Schema {
+            foreign_keys: vec![fk("tienda"), fk("tienda_dst")],
+            ..Default::default()
+        };
+        // Comparado consigo mismo no puede salir NADA distinto.
+        let r = compare_schemas(&uno, &uno.clone());
+        let raras: Vec<_> = r.objects.iter()
+            .filter(|o| o.object_type == "Clave foránea" && o.status != DiffStatus::Equal)
+            .map(|o| format!("{} ({:?})", o.name, o.status))
+            .collect();
+        assert!(raras.is_empty(), "un esquema comparado consigo mismo trajo cambios: {raras:?}");
+        // Y siguen siendo DOS, no una: emparejar bien no es fundirlas.
+        assert_eq!(
+            r.objects.iter().filter(|o| o.object_type == "Clave foránea").count(),
+            2,
+            "las dos foráneas tienen que seguir contándose aparte"
+        );
+    }
+
+    /// Lo mismo para un CHECK: `ck_cliente_saldo` está en las dos copias.
+    #[test]
+    fn dos_esquemas_con_el_mismo_check_no_se_confunden() {
+        use crate::model::CheckConstraint;
+        let ck = |esquema: &str| CheckConstraint {
+            name: "ck_cliente_saldo".into(),
+            system_named: false,
+            table: format!("{esquema}.cliente"),
+            definition: "(saldo >= 0)".into(),
+        };
+        let uno = Schema { checks: vec![ck("tienda"), ck("tienda_dst")], ..Default::default() };
+        let r = compare_schemas(&uno, &uno.clone());
+        let raras: Vec<_> = r.objects.iter()
+            .filter(|o| o.object_type == "Restricción" && o.status != DiffStatus::Equal)
+            .map(|o| format!("{} ({:?})", o.name, o.status))
+            .collect();
+        assert!(raras.is_empty(), "un esquema comparado consigo mismo trajo cambios: {raras:?}");
     }
 
     #[test]
