@@ -29,8 +29,14 @@
         </div>
         <div class="topbar-right">
           <div class="mode-toggle">
-            <button type="button" id="mode-compare" class="active" data-i18n="mode.compare">Comparar</button>
-            <button type="button" id="mode-design" data-i18n="mode.design">Diseñar</button>
+            <button type="button" id="mode-compare" class="active">
+              <svg class="mode-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/><path d="M10 9h4M10 15h4"/></svg>
+              <span data-i18n="mode.compare">Comparar</span>
+            </button>
+            <button type="button" id="mode-design">
+              <svg class="mode-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="7" rx="1.5"/><rect x="13" y="14" width="8" height="7" rx="1.5"/><path d="M7 10v4a2 2 0 0 0 2 2h4"/></svg>
+              <span data-i18n="mode.design">Diseñar</span>
+            </button>
           </div>
           <div class="theme-toggle">
             <button type="button" data-theme-set="light" data-i18n-title="theme.light" title="Claro">
@@ -85,6 +91,7 @@
                 <div class="segmented">
                   <button type="button" class="seg active" data-engine="sqlserver">SQL Server</button>
                   <button type="button" class="seg" data-engine="postgres">PostgreSQL</button>
+                  <button type="button" class="seg" data-engine="mysql">MySQL / MariaDB</button>
                   <button type="button" class="seg" data-engine="sqlite">SQLite</button>
                 </div>
               </header>
@@ -95,8 +102,14 @@
                   <label class="w-port"><span data-i18n="field.port">Puerto</span><input name="port" type="number" value="1433" /></label>
                   <label><span data-i18n="field.database">Base de datos</span><input name="database" data-i18n-ph="ph.database" placeholder="ventas" /></label>
                 </div>
+                <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
+                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
+                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
+                <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
+                <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
               </div>
 
               <div class="fields f-sqlite" hidden>
@@ -132,6 +145,7 @@
                 <div class="segmented">
                   <button type="button" class="seg active" data-engine="sqlserver">SQL Server</button>
                   <button type="button" class="seg" data-engine="postgres">PostgreSQL</button>
+                  <button type="button" class="seg" data-engine="mysql">MySQL / MariaDB</button>
                   <button type="button" class="seg" data-engine="sqlite">SQLite</button>
                 </div>
               </header>
@@ -142,8 +156,14 @@
                   <label class="w-port"><span data-i18n="field.port">Puerto</span><input name="port" type="number" value="1433" /></label>
                   <label><span data-i18n="field.database">Base de datos</span><input name="database" data-i18n-ph="ph.database" placeholder="ventas" /></label>
                 </div>
+                <label class="check winauth-row"><input type="checkbox" name="windows_auth" /><span data-i18n="field.winAuth">Autenticación de Windows</span></label>
                 <label><span data-i18n="field.user">Usuario</span><input name="user" placeholder="sa" /></label>
                 <label><span data-i18n="field.password">Contraseña</span><input name="password" type="password" /></label>
+                <label class="check tls-row"><input type="checkbox" name="trust_cert" /><span data-i18n="field.trustCert">Confiar en cualquier certificado del servidor</span></label>
+                <p class="hint hint-tls" data-i18n="hint.tls">Sin tildar, Schemir comprueba que el certificado lo firme una autoridad de confianza y que el nombre sea el del servidor al que llamas. Tíldala solo para un servidor con certificado autofirmado —lo normal en un SQL Server recién instalado— sabiendo lo que significa: seguirá cifrando, pero ya no comprueba con quién habla. Para una CA propia de la empresa, mejor el archivo de abajo.</p>
+                <label class="ca-row"><span data-i18n="field.caFile">Certificado de CA (PEM)</span><input name="ca_file" data-i18n-ph="ph.caFile" placeholder="C:\certs\ca-empresa.pem" /></label>
+                <p class="hint hint-sqlserver" data-i18n="hint.sqlserver">Con el puerto por defecto, Schemir se conecta como SSMS (memoria compartida o canalizaciones si el servidor es local). Escribe otro puerto solo si quieres forzar TCP.</p>
+                <p class="hint hint-mysql" hidden data-i18n="hint.mysql">En MySQL / MariaDB el esquema ES la base de datos: se compara la que escribas aquí.</p>
               </div>
 
               <div class="fields f-sqlite" hidden>
@@ -189,47 +209,68 @@
                 <label><input type="checkbox" data-opt="checks" /><span data-i18n="opt.checks">Restricciones CHECK</span></label>
                 <label><input type="checkbox" data-opt="primary_keys" /><span data-i18n="opt.pks">Claves primarias</span></label>
                 <label><input type="checkbox" data-opt="triggers" /><span data-i18n="opt.triggers">Disparadores</span></label>
+                <label><input type="checkbox" data-opt="objects" /><span data-i18n="opt.objects">Secuencias y tipos</span></label>
+                <label><input type="checkbox" data-opt="grants" /><span data-i18n="opt.grants">Permisos</span></label>
+                <p class="hint" data-i18n="opt.grantsHelp">Apagado de serie: los usuarios de desarrollo y los de producción no son los mismos y no deben serlo. Los GRANT que falten se escriben; los REVOKE salen comentados, porque quitarle un permiso a alguien lo deja fuera de la base y eso no lo decide un generador.</p>
+                <label><input type="checkbox" data-opt="ignore_index_extras" /><span data-i18n="opt.ixExtras">Índices: no mirar INCLUDE, WHERE ni DESC</span></label>
+                <p class="hint" data-i18n="opt.ixExtrasHelp">Compara los índices solo por sus columnas y si son únicos. Útil con un modelo antiguo que todavía no tiene esos datos: sin esto, el script recrearía el índice sin ellos.</p>
+              </fieldset>
+              <fieldset>
+                <legend data-i18n="opt.safety">Seguridad</legend>
+                <label><input type="checkbox" data-opt="block_on_data_loss" /><span data-i18n="opt.blockDataLoss">Bloquear ante posible pérdida de datos</span></label>
+                <p class="hint" data-i18n="opt.blockDataLossHelp">Antepone al script una comprobación que lo detiene si la tabla tiene filas, antes de quitar una columna o una tabla o de cambiar un tipo.</p>
               </fieldset>
             </div>
           </details>
 
           <div class="compare-bar">
             <button id="compare-btn" class="btn primary" disabled data-i18n="btn.compare">Comparar objetos</button>
+            <!-- Barra indeterminada a propósito: el backend hace la comparación
+                 de una tacada y no sabemos por dónde va, así que un porcentaje
+                 sería inventado. Lo que hace falta enseñar es que sigue viva, y
+                 de eso se encargan los segundos que suben en el botón. -->
+            <div id="compare-wait" class="compare-wait" hidden>
+              <div class="cw-track"><div class="cw-fill"></div></div>
+              <p class="cw-text" data-i18n="compare.working">Leyendo el catálogo de las dos bases. En esquemas grandes puede tardar medio minuto.</p>
+            </div>
             <p id="compare-hint" class="compare-hint" data-i18n="compare.hint">Prueba las conexiones de A y B para habilitar la comparación.</p>
           </div>
         </section>
 
         <!-- ═══ Paso 2 · Comparación ═══ -->
         <section id="step-comparison" class="phase" hidden>
-          <div class="phase-head">
-            <button type="button" id="back-btn" class="btn ghost" data-i18n="btn.back">← Conexión</button>
-            <span class="phase-title" id="phase-dbs"></span>
-          </div>
-
           <div id="results" class="results">
-            <div class="summary" id="summary"></div>
-
-            <div class="tabs">
-              <button type="button" class="tab active" data-tab="diff" data-i18n="tab.diff">Diferencias</button>
-              <button type="button" class="tab" data-tab="script" data-i18n="tab.script">Script de sincronización</button>
-              <button type="button" class="tab" data-tab="data" data-i18n="tab.data">Datos de filas</button>
-              <button type="button" class="tab" data-tab="diagram" data-i18n="tab.diagram">Diagrama</button>
+            <!-- Una sola barra arriba: por dónde se vuelve, qué pestaña se mira y
+                 contra qué se compara. Antes eran tres bandas —la de fase, las
+                 cuatro tarjetas y las pestañas— y entre ellas se comían dos
+                 tercios del alto antes de la primera línea de la lista. -->
+            <div class="cmp-top">
+              <button type="button" id="back-btn" class="btn ghost" data-i18n="btn.back">← Conexión</button>
+              <div class="tabs">
+                <button type="button" class="tab active" data-tab="diff" data-i18n="tab.diff">Diferencias</button>
+                <button type="button" class="tab" data-tab="script" data-i18n="tab.script">Script de sincronización</button>
+                <button type="button" class="tab" data-tab="data" data-i18n="tab.data">Datos de filas</button>
+                <button type="button" class="tab" data-tab="diagram" data-i18n="tab.diagram">Diagrama</button>
+              </div>
+              <span class="phase-title" id="phase-dbs"></span>
             </div>
 
             <div id="tab-diff" class="tab-panel">
               <div class="toolbar">
                 <div class="filters" id="filters"></div>
                 <div class="diff-actions">
+                  <!-- «Sincronizar todo» tenía banda propia, setenta píxeles para
+                       una casilla y un contador. Cabe de sobra en esta fila. -->
+                  <div class="sel-bar" id="sel-bar" hidden>
+                    <label class="sel-master">
+                      <input type="checkbox" id="sel-all-cb" checked />
+                      <span data-i18n="sel.syncAll">Sincronizar todo</span>
+                    </label>
+                    <span class="sel-count" id="sel-count"></span>
+                  </div>
                   <input id="search" class="search" type="search" data-i18n-ph="search.ph" placeholder="Buscar objeto…" />
                   <button type="button" id="export-report" class="btn ghost" data-i18n="btn.report" data-i18n-title="report.hint">Exportar informe</button>
                 </div>
-              </div>
-              <div class="sel-bar" id="sel-bar" hidden>
-                <label class="sel-master">
-                  <input type="checkbox" id="sel-all-cb" checked />
-                  <span data-i18n="sel.syncAll">Sincronizar todo</span>
-                </label>
-                <span class="sel-count" id="sel-count"></span>
               </div>
               <div class="rows" id="rows"></div>
               <p id="empty" class="empty" hidden data-i18n="empty.filter">No hay objetos que coincidan con el filtro.</p>
@@ -272,6 +313,7 @@
                     <span id="apply-data-status" class="conn-status"></span>
                   </div>
                 </div>
+                <p id="data-cut" class="banner warn" hidden></p>
                 <pre id="data-box" class="sql-box"></pre>
               </div>
               <p id="data-empty" class="empty">Elige una tabla y pulsa «Comparar datos».</p>
@@ -299,34 +341,75 @@
 
         <!-- ═══ Diseñador de diagramas ER ═══ -->
         <section id="designer" class="phase" hidden>
+          <div class="designer-menubar" id="dz-menubar" role="menubar"></div>
+
           <div class="designer-bar">
-            <button type="button" id="add-table" class="btn primary" data-i18n="dz.addTable">+ Tabla</button>
+            <button type="button" id="add-table" class="dz-tool-btn" data-i18n-title="dz.tipTable" title="Tabla nueva" aria-label="Tabla nueva"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="1.5"/><path d="M2.5 8h15"/></svg></button>
+            <button type="button" id="add-schema" class="dz-tool-btn dz-schema-only" data-i18n-title="dz.tipSchema" title="Esquema nuevo" aria-label="Esquema nuevo"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.5a7.5 2.5 0 1 0 15 0a7.5 2.5 0 1 0 -15 0"/><path d="M2.5 6.5v7c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-7"/></svg></button>
+            <button type="button" id="auto-layout" class="dz-tool-btn" data-i18n-title="dz.tipLayout" title="Organizar automáticamente" aria-label="Organizar automáticamente"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="6" height="4" rx="1"/><rect x="2" y="13.5" width="6" height="4" rx="1"/><rect x="12" y="13.5" width="6" height="4" rx="1"/><path d="M10 6.5v3.5M5 13.5V10h10v3.5"/></svg></button>
+            <span class="dz-bar-sep"></span>
+            <div class="view-toggle" id="view-toggle">
+              <button type="button" id="view-logical" data-i18n="dz.viewLogical">Lógico</button>
+              <button type="button" id="view-physical" class="active" data-i18n="dz.viewPhysical">Físico</button>
+            </div>
+            <span class="lbl-inline" data-i18n="dz.area" hidden>Área</span>
+            <select id="design-area" class="recent-select" hidden></select>
+            <span class="dz-bar-sep"></span>
             <span class="lbl-inline" data-i18n="dz.dialect">Dialecto</span>
             <select id="design-dialect" class="recent-select">
               <option value="sqlserver">SQL Server</option>
               <option value="postgres">PostgreSQL</option>
+              <option value="mysql">MySQL / MariaDB</option>
               <option value="sqlite">SQLite</option>
             </select>
-            <button type="button" id="export-sql" class="btn ghost" data-i18n="dz.exportSql">Exportar SQL</button>
-            <button type="button" id="export-prisma" class="btn ghost" data-i18n="dz.exportPrisma">Exportar Prisma</button>
+            <span class="lbl-inline" data-i18n="dz.version">Versión objetivo</span>
+            <select id="design-version" class="recent-select"></select>
+            <span class="dz-bar-sep"></span>
+            <button type="button" id="export-menu" class="dz-tool-btn" data-i18n-title="dz.tipExport" title="Exportar" aria-label="Exportar" aria-haspopup="true"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v9"/><path d="M6.5 8.5l3.5 3.5 3.5-3.5"/><path d="M3 14v2.5h14V14"/></svg></button>
             <span class="spacer"></span>
-            <button type="button" id="clear-design" class="btn ghost" data-i18n="dz.clear">Limpiar</button>
+            <span class="script-info" id="dz-req"></span>
           </div>
 
-          <div class="designer-canvas" id="design-canvas"></div>
-          <p id="design-empty" class="empty" data-i18n="dz.empty">Añade una tabla para empezar tu modelo.</p>
+          <div class="dz-workspace">
+            <aside class="dz-tree">
+              <div class="dz-tree-head">
+                <span data-i18n="dz.treeHead">Modelo</span>
+                <span class="spacer"></span>
+                <button type="button" id="rel-add" class="dz-icon-btn" data-i18n-title="dz.addRel" title="Relacion nueva">+</button>
+              </div>
+              <input type="search" id="dz-find" class="dz-find" data-i18n-ph="dz.findPh"
+                     placeholder="Buscar en el modelo…" data-i18n-title="dz.findTitle"
+                     title="Ctrl+F. Busca por nombre de tabla, de columna, de relación o de dominio" />
+              <ul id="dz-tree-list" class="dz-tree-list"></ul>
+            </aside>
+            <div class="dz-tree-grip" id="dz-tree-grip" data-i18n-title="dz.treeResize" title="Arrastra para cambiar el ancho; doble clic para el de siempre"></div>
 
-          <div class="dz-relations">
-            <div class="dz-rel-head" data-i18n="dz.relations">Relaciones (claves foráneas)</div>
-            <div class="dz-rel-form">
-              <select id="rel-from-table" aria-label="tabla origen"></select>
-              <select id="rel-from-col" aria-label="columna origen"></select>
-              <span class="dz-arrow">→</span>
-              <select id="rel-to-table" aria-label="tabla destino"></select>
-              <select id="rel-to-col" aria-label="columna destino"></select>
-              <button type="button" id="rel-add" class="btn ghost" data-i18n="dz.addRel">Añadir relación</button>
+            <div class="dz-palette" id="dz-palette"></div>
+
+            <div class="designer-canvas" id="design-canvas"></div>
+
+            <!-- Flotando sobre el lienzo y no en la barra de arriba: el zoom
+                 estaba solo en Ver → Zoom, y con ochenta tablas delante nadie
+                 va a buscarlo a un menú. Mismo sitio y mismos iconos que los
+                 del diagrama del comparador, que es el mismo lienzo para quien
+                 lo usa. -->
+            <div class="dz-zoombar" id="dz-zoombar">
+              <button type="button" id="dz-zoom-pct" class="dz-zoom-pct" data-i18n-title="dz.mZoom100" title="Volver al 100 %">100%</button>
+              <button type="button" id="dz-zoom-in" data-i18n-title="zoom.in" title="Acercar">+</button>
+              <button type="button" id="dz-zoom-out" data-i18n-title="zoom.out" title="Alejar">−</button>
+              <button type="button" id="dz-zoom-fit" data-i18n-title="dz.mZoomFit" title="Ajustar">⤢</button>
+              <button type="button" id="dz-zoom-max" data-i18n-title="zoom.full" title="Pantalla completa">⛶</button>
+              <button type="button" id="dz-map-btn" data-i18n-title="dz.mMap" title="Mapa del modelo">▣</button>
             </div>
-            <ul id="rel-list" class="dz-rel-list"></ul>
+
+            <!-- El mapa del modelo entero, abajo a la izquierda: con ochenta
+                 tablas, desplazarse a ciegas es buscar algo que no sabes donde
+                 esta. Es lo que ERwin llama el «overview». -->
+            <div class="dz-map" id="dz-map" hidden>
+              <div class="dz-map-inner" id="dz-map-inner"></div>
+              <div class="dz-map-view" id="dz-map-view"></div>
+            </div>
+            <p id="design-empty" class="empty dz-empty-over" data-i18n="dz.empty">Añade una tabla para empezar tu modelo.</p>
           </div>
 
           <div id="design-output" hidden>
@@ -339,6 +422,8 @@
             </div>
             <pre id="design-box" class="sql-box"></pre>
           </div>
+
+          <div class="dz-status" id="dz-status"></div>
         </section>
       </main>
     </div>

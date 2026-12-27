@@ -27,3 +27,12 @@ src-tauri/icons/ios/
 .DS_Store
 .idea/
 .vscode/
+
+# El arnes de pruebas del navegador: se genera, nunca se versiona.
+src/_harness.html
+# Paginas de un solo uso para sacar las capturas del README.
+src/_captura*.html
+
+# Esquemas de fuera que se traen para probar el importador. Suelen ser de un
+# cliente y no tienen por que acabar en este repositorio ni por descuido.
+src/_*.prisma

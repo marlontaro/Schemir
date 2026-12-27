@@ -130,6 +130,8 @@ body {
 .lang-toggle button:hover, .theme-toggle button:hover, .mode-toggle button:hover { color: var(--text); }
 .lang-toggle button.active, .theme-toggle button.active, .mode-toggle button.active { background: var(--surface-3); color: var(--text); }
 .theme-toggle button { padding: 5px 8px; }
+.mode-toggle button { gap: 6px; }
+.mode-toggle svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .theme-toggle svg { width: 15px; height: 15px; }
 .chip-ver {
   font-size: 11px; color: var(--muted); font-weight: 600;
@@ -140,6 +142,9 @@ body {
 
 /* ---------- Stepper / fases ---------- */
 .stepper { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 26px; }
+/* `display: flex` gana a `[hidden]`, así que ocultarlo desde JS no bastaba: los
+   pasos 1 y 2 seguían saliendo en el diseñador, donde no significan nada. */
+.stepper[hidden] { display: none; }
 .step { display: inline-flex; align-items: center; gap: 9px; background: transparent; border: 0; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px 10px; border-radius: 9px; transition: color 0.15s ease; }
 .step:hover:not(:disabled) { color: var(--text); }
 .step:disabled { cursor: default; opacity: 0.5; }
@@ -183,7 +188,7 @@ body {
 .side-a { background: linear-gradient(135deg, #f5a623, #e8890b); }
 .side-b { background: linear-gradient(135deg, #46c4f5, #0ea5e9); }
 
-.segmented { display: flex; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+.segmented { display: flex; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
 .seg { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 6px 12px; border-radius: 7px; font-size: 12px; font-weight: 600; transition: all 0.15s ease; }
 .seg:hover { color: var(--text); }
 .seg.active { background: var(--surface-3); color: var(--text); box-shadow: var(--shadow-sm); }
@@ -193,6 +198,21 @@ body {
 .fields .row { display: flex; gap: 12px; }
 .fields .row > label { flex: 1; }
 .w-port { max-width: 116px; }
+/* Casilla dentro de un bloque de campos: en fila, no apilada como una etiqueta. */
+.fields label.check { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
+.fields label.check input { width: auto; accent-color: var(--accent); }
+.fields label.check[hidden] { display: none; }
+.fields label.off { opacity: 0.45; }
+/* El desplegable de bases de datos ocupa el sitio del campo de texto, así que
+   se viste igual que un input para que la tarjeta no dé un salto visual. */
+.db-select {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13px; outline: none;
+  width: 100%; cursor: pointer;
+}
+.db-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.16); }
+.db-select:disabled { color: var(--muted-2); cursor: default; }
+.db-select[hidden] { display: none; }
 .field-col { display: flex; flex-direction: column; gap: 6px; }
 .lbl, label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 500; }
 .path-row { display: flex; gap: 8px; align-items: stretch; }
@@ -242,6 +262,24 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .compare-bar { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 26px 0 8px; }
 .compare-bar .btn.primary { font-size: 15px; padding: 13px 34px; border-radius: 11px; }
 .compare-hint { margin: 0; color: var(--muted); font-size: 12px; }
+.compare-wait { display: flex; flex-direction: column; align-items: center; gap: 9px; width: 100%; max-width: 430px; }
+.compare-wait[hidden] { display: none; }
+.cw-track { width: 100%; height: 4px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.cw-fill { width: 34%; height: 100%; border-radius: 3px; background: var(--accent); animation: cw 1.4s ease-in-out infinite; }
+@keyframes cw { from { transform: translateX(-110%); } to { transform: translateX(320%); } }
+.cw-text { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.spin {
+  width: 13px; height: 13px; border-radius: 50%; display: inline-block; vertical-align: -2px;
+  border: 2px solid currentColor; border-top-color: transparent; margin-right: 9px;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* A quien le molesta el movimiento se le para la rueda y la barra; los
+   segundos del botón siguen subiendo, que es lo que de verdad informa. */
+@media (prefers-reduced-motion: reduce) {
+  .spin, .cw-fill { animation: none; }
+  .cw-fill { width: 100%; opacity: 0.45; }
+}
 
 /* ---------- Opciones de comparación ---------- */
 .options { margin-top: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -277,6 +315,20 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .stat.left .dot { background: var(--a); } .stat.right .dot { background: var(--b); }
 .stat.diff .dot { background: var(--diff); } .stat.equal .dot { background: var(--equal); }
 
+/* ---------- Barra de la comparación ---------- */
+.cmp-top {
+  position: sticky; top: var(--topbar-h, 63px); z-index: 6;
+  display: flex; align-items: center; gap: 16px;
+  margin: -10px -8px 0; padding: 6px 8px 0;
+  background: var(--bg);
+}
+.cmp-top .btn.ghost { flex: 0 0 auto; }
+.cmp-top .tabs { margin-bottom: 0; flex: 1 1 auto; }
+/* El nombre de las dos bases se encoge antes que las pestañas: saber en qué
+   pestaña se está importa más que leer entero un nombre de base que ya se
+   eligió en la pantalla anterior. */
+.cmp-top .phase-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- Tabs ---------- */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
 .tab { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 10px 16px; font-size: 13.5px; font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 0.15s ease; }
@@ -284,12 +336,21 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+/* Solo la de las diferencias: en las otras pestañas no hay lista larga por la
+   que bajar, así que pegarla no ganaría nada y sí quitaría sitio. */
+#tab-diff > .toolbar {
+  position: sticky; top: var(--cmp-top-h, 110px); z-index: 5;
+  margin: 0 -8px 10px; padding: 10px 8px;
+  background: var(--bg);
+}
 .filters { display: flex; gap: 7px; flex-wrap: wrap; }
 .chip {
   border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-  border-radius: 20px; padding: 6px 13px; font-size: 12px; cursor: pointer; font-weight: 600;
+  border-radius: 20px; padding: 6px 14px; font-size: 12px; cursor: pointer; font-weight: 600;
   display: inline-flex; align-items: center; gap: 7px; transition: all 0.15s ease;
 }
+/* Cifras tabulares: al cambiar de filtro los números no se mueven de sitio. */
+.chip-n { font-size: 14px; font-weight: 750; color: var(--text); font-variant-numeric: tabular-nums; }
 .chip:hover { border-color: var(--muted-2); }
 .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
 .chip.off { opacity: 0.38; }
@@ -321,11 +382,72 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .spacer { flex: 1; }
 .row-check, .row-check-spacer { flex: 0 0 auto; width: 16px; }
 .row-check { height: 16px; cursor: pointer; accent-color: var(--accent); }
-.sel-bar { display: flex; align-items: center; gap: 14px; margin: 2px 2px 12px; }
-.sel-master { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; }
+.sel-bar { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
+.sel-bar[hidden] { display: none; }
+/* Sin `nowrap`, «Sincronizar todo» se partía en dos líneas y se metía debajo
+   de su propia casilla. Son etiquetas de dos palabras al lado de un control:
+   o caben enteras o la fila entera se va abajo, pero partidas no valen. */
+.sel-master {
+  /* `flex-direction: row` es obligatorio: la regla global
+     `label { display: flex; flex-direction: column }` está para los campos
+     del formulario, donde el rótulo va encima, y aquí ponía la casilla sobre
+     su propio texto. Es la misma piedra que ya avisa el diseñador. */
+  display: inline-flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; white-space: nowrap; flex: 0 0 auto; }
 .sel-master input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
-.sel-count { font-size: 12px; color: var(--muted); }
+.sel-count { font-size: 12px; color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
 .chev { color: var(--muted-2); width: 14px; text-align: center; font-size: 12px; }
+
+/* Los grupos de la lista de diferencias. Quinientos objetos en una lista
+   plana son una barra de desplazamiento de kilometro y medio; por tipo son
+   trece lineas que se abren a voluntad. */
+.rows-g { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); margin-bottom: 8px; }
+.rows-g-head {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 12px; background: var(--surface-2); border: 0; border-radius: 9px;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.rows-g.open > .rows-g-head { border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border); }
+.rows-g-head:hover { background: var(--surface-3); }
+.rows-g-head .chev { color: var(--muted); font-size: 11px; width: 10px; }
+.rows-g-head .otype { display: grid; place-items: center; color: var(--muted); }
+.rows-g-head .otype svg { width: 16px; height: 16px; }
+.rows-g-t { font-weight: 700; font-size: 13px; }
+.rows-g-c {
+  font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted);
+  background: var(--surface-3); border-radius: 9px; padding: 1px 7px;
+}
+/* El desglose por estado: plegado, la cabecera es lo unico que se ve, y «42
+   tablas» sin decir cuantas cambian no dice nada. */
+.rows-g-n {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: 10px;
+  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.rows-g-n .dot { width: 7px; height: 7px; border-radius: 50%; }
+.rows-g-n.left { color: var(--a); } .rows-g-n.left .dot { background: var(--a); }
+.rows-g-n.right { color: var(--b); } .rows-g-n.right .dot { background: var(--b); }
+.rows-g-n.diff { color: var(--diff); } .rows-g-n.diff .dot { background: var(--diff); }
+.rows-g-n.equal { color: var(--equal); } .rows-g-n.equal .dot { background: var(--equal); }
+.rows-g-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+/* `display: flex` gana al atributo `hidden`, así que plegar el grupo desde JS
+   no bastaba: la flecha decía «plegado» y las quinientas filas seguían ahí
+   debajo, con la misma barra de desplazamiento de siempre. Es el mismo
+   escalón que ya tropezó el stepper unas líneas más arriba. */
+.rows-g-body[hidden] { display: none; }
+
+/* Con la comparacion delante se usa la pantalla entera. El limite de 1140 px
+   es para LEER —un formulario de conexion de dos metros de ancho es peor—,
+   pero una lista de quinientos objetos con nombre, tipo y estado agradece cada
+   pixel, y en un monitor de 1920 se desperdiciaban casi ochocientos.
+   Se mira la FASE, no `#results`: `#results` tambien existe mientras se elige
+   la base, y entonces el que manda en la pantalla es el formulario. */
+body:has(#step-comparison:not([hidden])) .content { max-width: none; }
+/* Ya comparando, «1 Conexión — 2 Comparación» no dice nada que no se sepa, y
+   para volver está el botón «← Conexión» justo debajo. En la pantalla de
+   conexión se queda, que ahí sí orienta sobre lo que falta. */
+body:has(#step-comparison:not([hidden])) .stepper { display: none; }
+/* Y el formulario conserva su ancho pase lo que pase: aunque alguna vez se
+   vean las dos fases a la vez, un campo de texto de dos metros no se lee. */
+#step-connection { max-width: 1140px; margin: 0 auto; }
 
 .badge { font-size: 11px; font-weight: 700; border-radius: 7px; padding: 4px 10px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .badge .dot { width: 7px; height: 7px; border-radius: 50%; }
@@ -437,38 +559,806 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .designer-bar .recent-select { margin-left: 0; max-width: 150px; }
 .designer-bar .spacer { flex: 1; }
 .designer-canvas {
-  position: relative; min-height: 420px; background: var(--diagram-bg);
+  /* El alto de una ventana menos lo que ocupan la cabecera y la barra: un
+     modelo de verdad son quince tablas y en 420 px no se ve ninguna. */
+  position: relative; min-height: min(72vh, 760px); background: var(--diagram-bg);
   border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; padding: 4px;
 }
 .dz-edges { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
-.dz-edges line { stroke: var(--accent); stroke-width: 1.6; opacity: 0.8; }
+.dz-edges line, .dz-edges polyline { stroke: var(--accent); stroke-width: 1.6; opacity: 0.8; fill: none; }
 .dz-table {
-  position: absolute; z-index: 1; width: 230px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: var(--shadow-sm); overflow: hidden;
+  position: absolute; z-index: 1; width: 330px; min-width: 180px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-sm); overflow: hidden;
+  /* En columna para que, cuando el usuario le fija un alto, la cabecera se
+     quede quieta y lo que se desplace sea la lista de columnas. */
+  display: flex; flex-direction: column;
 }
 .dz-head { display: flex; align-items: center; gap: 6px; padding: 7px 8px 7px 10px; background: var(--surface-2); cursor: grab; border-bottom: 1px solid var(--border); }
 .dz-head.dragging { cursor: grabbing; }
-.dz-name { flex: 1; width: auto; border: 1px solid transparent; background: transparent; color: var(--text); font-weight: 700; font-size: 13.5px; padding: 3px 6px; border-radius: 6px; }
+.dz-name { flex: 1; min-width: 0; width: auto; border: 1px solid transparent; background: transparent; color: var(--text); font-weight: 700; font-size: 13.5px; padding: 3px 6px; border-radius: 6px; }
 .dz-name:hover { border-color: var(--border); }
 .dz-name:focus { border-color: var(--accent); background: var(--bg); }
 .dz-icon-btn { border: 0; background: transparent; color: var(--muted); cursor: pointer; width: 22px; height: 22px; border-radius: 6px; font-size: 14px; line-height: 1; display: grid; place-items: center; }
 .dz-icon-btn:hover { background: var(--surface-3); color: var(--diff); }
 .dz-cols { list-style: none; margin: 0; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+/* Solo las listas de la TARJETA, no la del editor, que vive en un diálogo con
+   su propio desplazamiento. `min-height: 0` porque sin eso un hijo flexible no
+   se encoge por debajo de su contenido y el alto de la tarjeta no serviría de
+   nada. Sin alto fijado no hay desbordamiento y no aparece ninguna barra. */
+.dz-table > .dz-cols { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* La clave primaria no cede: es lo que dice de qué fila se habla, así que quien
+   se encoge es la lista de abajo. El tope de la mitad de la tarjeta es para que
+   una clave de ocho columnas no se quede ella con todo. */
+.dz-table > .dz-cols.dz-pk-box { flex: 0 0 auto; max-height: 50%; }
 .dz-col { display: flex; align-items: center; gap: 4px; padding: 2px 2px; }
 .dz-col input[type="text"] { width: auto; padding: 4px 6px; font-size: 12px; border-radius: 6px; }
-.dz-col .dz-c-name { flex: 1.3; min-width: 0; }
+.dz-col .dz-c-name { flex: 1.3; min-width: 52px; }
 .dz-col .dz-c-type { flex: 1; min-width: 0; color: var(--muted); }
-.dz-col label.dz-flag { display: inline-flex; align-items: center; gap: 2px; font-size: 10px; font-weight: 700; color: var(--muted); cursor: pointer; user-select: none; }
+/* `flex-direction: row` es obligatorio: la regla global `label { display: flex;
+   flex-direction: column }` de más arriba alcanza también a estas etiquetas, y
+   sin esto la casilla y su texto se apilan uno encima de otro (se leía «MAPK»
+   donde debía poner MAX y PK). */
+.dz-col label.dz-flag { display: inline-flex; flex-direction: row; flex: 0 0 auto; white-space: nowrap; align-items: center; gap: 2px; font-size: 10px; font-weight: 700; color: var(--muted); cursor: pointer; user-select: none; }
 .dz-col label.dz-flag input { width: 13px; height: 13px; accent-color: var(--accent); cursor: pointer; }
 .dz-add-col { width: calc(100% - 8px); margin: 2px 4px 6px; border: 1px dashed var(--border); background: transparent; color: var(--muted); border-radius: 7px; padding: 5px; font-size: 12px; cursor: pointer; }
 .dz-add-col:hover { border-color: var(--accent); color: var(--text); }
-.dz-relations { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
-.dz-rel-head { font-weight: 600; font-size: 14px; margin-bottom: 10px; }
-.dz-rel-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.dz-rel-form select { max-width: 180px; }
-.dz-arrow { color: var(--muted); }
-.dz-rel-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.dz-rel-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 8px; padding: 7px 12px; }
-.dz-rel-list .mono { font-family: var(--mono, ui-monospace, Menlo, monospace); color: var(--text); }
-.dz-rel-list .spacer { flex: 1; }
 #design-output { margin-top: 18px; }
+
+/* ── El armazón del diseñador ────────────────────────────────────────────────
+   Modo diseño: la ventana entera, con el árbol a un lado y el lienzo llenando
+   lo demás, como ERwin. Modo comparar: la página centrada de siempre, que es lo
+   que le va a un informe que se lee de arriba abajo. Por eso todo esto cuelga
+   de `body.dz-full` y no vale para la otra mitad del programa. */
+body.dz-full { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+/* `.app` está en medio y es un bloque: sin volverlo flexible también, el
+   `flex: 1` de `.content` no tiene a quién pedírselo y la cadena se queda a la
+   altura de su contenido en vez de llegar al borde de la ventana. */
+body.dz-full .app { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+body.dz-full .content {
+  max-width: none; margin: 0; padding: 0;
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
+body.dz-full #designer { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+body.dz-full .designer-bar {
+  flex: 0 0 auto; margin: 0; padding: 10px 16px;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+/* `min-height: 0` en los dos: sin eso un hijo flexible no se encoge por debajo
+   de su contenido y el lienzo empujaría la barra de estado fuera de la pantalla. */
+.dz-workspace { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
+/* Los mandos del lienzo del diseñador. Mismas medidas que los del diagrama del
+   comparador (`.er-controls`) a propósito: son el mismo gesto en los dos
+   sitios y no hay razón para que se vean distintos. */
+.dz-zoombar { position: absolute; top: 12px; right: 12px; z-index: 20; display: flex; flex-direction: column; gap: 5px; }
+.dz-zoombar button {
+  width: 30px; height: 30px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); border-radius: 7px; cursor: pointer; font-size: 15px; font-weight: 700;
+  display: grid; place-items: center; box-shadow: var(--shadow-sm);
+}
+.dz-zoombar button:hover { background: var(--surface-3); }
+.dz-zoombar button:disabled { opacity: 0.4; cursor: default; }
+/* El porcentaje necesita sitio para «100%» y no es un botón de un solo signo. */
+.dz-zoombar .dz-zoom-pct { width: auto; min-width: 46px; padding: 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* El mapa del modelo. Abajo a la DERECHA: el envoltorio incluye el arbol, asi
+   que su esquina inferior izquierda cae encima del arbol y no del lienzo. A la
+   derecha es lienzo con el arbol abierto y con el cerrado, y los mandos del
+   zoom estan arriba, lejos. */
+.dz-map {
+  position: absolute; right: 12px; bottom: 12px; z-index: 20;
+  width: 200px; height: 140px; overflow: hidden; cursor: crosshair;
+  /* Mas claro que el lienzo y con la sombra grande: tiene que leerse como una
+     ventanita POR ENCIMA del modelo, no como un trozo mas del diagrama. */
+  background: var(--surface-3); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: var(--shadow);
+}
+.dz-map-inner { position: absolute; inset: 0; }
+/* Cada tabla, un rectangulo. Sin texto: a esta escala no se leeria y lo unico
+   que se busca aqui es la FORMA del modelo, para saber hacia donde ir. */
+.dz-map-t { position: absolute; background: var(--accent); opacity: 0.45; border-radius: 1px; }
+.dz-map-t.sel { opacity: 1; }
+/* Lo que se esta viendo. Se arrastra para moverse. */
+.dz-map-view {
+  position: absolute; border: 1.5px solid var(--accent); border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none;
+}
+body.dz-map-drag .dz-map { cursor: grabbing; }
+/* Arrastrando el lienzo con el boton de en medio o con espacio. */
+/* La mano. El lienzo se arrastra, asi que lo dice el cursor sin que nadie
+   tenga que descubrirlo probando. Encima de una tarjeta no: alli se mueve la
+   tabla, y la cabecera es de donde se coge. */
+.designer-canvas { cursor: grab; }
+.designer-canvas .dz-table { cursor: default; }
+.designer-canvas .dz-head { cursor: move; }
+body.dz-pan .designer-canvas, body.dz-pan .dz-table, body.dz-pan .dz-head { cursor: grabbing !important; }
+body.dz-pan-ready .designer-canvas { cursor: grab; }
+/* Mientras se mueve, el recuadro del mapa se enciende. */
+.dz-map.moviendo { border-color: var(--accent); }
+.dz-map.moviendo .dz-map-view {
+  border-width: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  box-shadow: 0 0 0 1px var(--surface-3);
+}
+
+/* Pantalla completa: fuera la cabecera, los menús, la barra y el árbol. Queda
+   el lienzo, sus mandos y la barra de estado, que es la que dice el zoom y las
+   cuentas. Se sale con el mismo botón o con Esc. */
+body.dz-max .topbar,
+body.dz-max .designer-menubar,
+body.dz-max .designer-bar,
+body.dz-max .dz-tree,
+body.dz-max .dz-tree-grip { display: none; }
+body.dz-max .designer-canvas { border: 0; border-radius: 0; }
+
+body.dz-full .designer-canvas {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  border: 0; border-radius: 0; padding: 0;
+}
+body.dz-full #design-output {
+  flex: 0 0 auto; margin: 0; max-height: 38vh; overflow: auto;
+  border-top: 1px solid var(--border); background: var(--surface);
+}
+.dz-empty-over {
+  position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
+  margin: 0; pointer-events: none;
+}
+
+/* El conmutador Lógico / Físico, con el mismo aspecto que el de Comparar /
+   Diseñar: son los dos conmutadores de vista del programa y se parecen a
+   propósito, para que se reconozca qué hacen sin leerlos. */
+.view-toggle { display: flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+.view-toggle button {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 4px 12px; border-radius: 6px; font-size: 11px; font-weight: 700;
+}
+.view-toggle button:hover { color: var(--text); }
+.view-toggle button.active { background: var(--surface-3); color: var(--text); }
+
+/* ── El color de una tabla ───────────────────────────────────────────────────
+   Un solo juego de tonos para los dos temas. El tono se mezcla con
+   `--surface`, que ya cambia con el tema, así que en oscuro sale una
+   superficie oscura teñida y en claro una pálida: el texto se lee en los dos
+   sin escribir la paleta dos veces ni arriesgarse a un contraste imposible.
+   La cabecera lleva la carga y el cuerpo un velo, porque un relleno saturado
+   detrás de quince líneas de texto no se lee en ningún tema. */
+.dz-table[data-color="blue"],   .dz-swatch[data-color="blue"],   .dz-tr-dot[data-color="blue"]   { --tbl: #60a5fa; }
+.dz-table[data-color="cyan"],   .dz-swatch[data-color="cyan"],   .dz-tr-dot[data-color="cyan"]   { --tbl: #22d3ee; }
+.dz-table[data-color="green"],  .dz-swatch[data-color="green"],  .dz-tr-dot[data-color="green"]  { --tbl: #4ade80; }
+.dz-table[data-color="amber"],  .dz-swatch[data-color="amber"],  .dz-tr-dot[data-color="amber"]  { --tbl: #fbbf24; }
+.dz-table[data-color="red"],    .dz-swatch[data-color="red"],    .dz-tr-dot[data-color="red"]    { --tbl: #fb7185; }
+.dz-table[data-color="violet"], .dz-swatch[data-color="violet"], .dz-tr-dot[data-color="violet"] { --tbl: #a78bfa; }
+.dz-table[data-color="gray"],   .dz-swatch[data-color="gray"],   .dz-tr-dot[data-color="gray"]   { --tbl: #94a3b8; }
+
+.dz-table[data-color] {
+  background: color-mix(in oklab, var(--tbl) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--tbl) 50%, var(--border));
+}
+.dz-table[data-color] > .dz-head {
+  background: color-mix(in oklab, var(--tbl) 26%, var(--surface-2));
+  border-bottom-color: color-mix(in oklab, var(--tbl) 45%, var(--border));
+}
+.dz-table[data-color] > .dz-cols.dz-pk-box { border-bottom-color: color-mix(in oklab, var(--tbl) 40%, var(--border)); }
+
+.dz-color-pick { flex: 0 0 auto; }
+.dz-colors { display: flex; gap: 4px; align-items: center; }
+.dz-swatch {
+  width: 20px; height: 20px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--tbl, var(--surface-2)) 55%, var(--surface));
+}
+/* El «sin color» se dibuja tachado: un hueco vacío entre siete colores se lee
+   como un color más, y entonces no se sabe cuál quita el que hay puesto. */
+.dz-swatch[data-color=""] {
+  background:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--muted-2) calc(50% - 1px),
+      var(--muted-2) calc(50% + 1px), transparent calc(50% + 1px)),
+    var(--surface-2);
+}
+.dz-swatch:hover { border-color: var(--muted); }
+.dz-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface-3); }
+
+.dz-tr-dot {
+  flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-left: -11px; margin-right: 4px;
+  background: var(--tbl, transparent);
+}
+
+/* La paleta: se elige la herramienta y luego se arrastra, como en ERwin.
+   Vertical y pegada al lienzo porque no gasta alto, y la barra de arriba ya va
+   llena. */
+.dz-palette {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px;
+  padding: 6px 4px; background: var(--surface); border-right: 1px solid var(--border);
+}
+.dz-tool {
+  width: 28px; height: 28px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.dz-tool:hover { background: var(--surface-2); color: var(--text); }
+.dz-tool.active { background: var(--surface-3); border-color: var(--accent); color: var(--accent); }
+.dz-tool svg { width: 18px; height: 18px; }
+/* Con una herramienta armada el lienzo entero es zona de dibujo: la cruz lo
+   dice antes de que se pulse, que es cuando sirve saberlo. */
+.designer-canvas.dz-armed,
+.designer-canvas.dz-armed .dz-table,
+.designer-canvas.dz-armed .dz-head { cursor: crosshair; }
+
+/* El árbol de objetos: el Model Explorer. */
+/* `min-width: 0` no es un detalle: sin el, la regla automatica de los elementos
+   flexibles (`min-width: auto`) deja que el CONTENIDO empuje el panel, y basta
+   un problema de los largos —«serial esta desaconsejado; mejor integer
+   GENERATED BY DEFAULT AS IDENTITY»— para que el arbol se lleve media ventana y
+   el lienzo se quede sin sitio. Con el a cero manda el ancho que se le ha dado
+   y el texto que no cabe se corta con puntos suspensivos, que ya estaban
+   puestos y no llegaban a usarse nunca. */
+.dz-tree {
+  flex: 0 0 236px; display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: var(--surface); border-right: 1px solid var(--border);
+}
+/* La agarradera para cambiar el ancho. Mide 5px y no se ve: lo que se ve es el
+   borde del panel, que se enciende al pasar por encima. */
+/* La capa que se escala. `transform-origin` arriba a la izquierda para que las
+   coordenadas del modelo y las de la pantalla solo se diferencien en un factor,
+   sin un desplazamiento que habria que arrastrar por todas las cuentas. */
+/* El recuadro de seleccion. Va DENTRO de .dz-scale, en coordenadas del
+   modelo, para que al 50 % siga encima de lo que se esta barriendo. */
+.dz-banda { position: absolute; z-index: 5; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid var(--accent); border-radius: 3px; }
+
+.dz-zoom { position: relative; }
+.dz-scale { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+
+/* ── Cuanto se ve de cada tabla ────────────────────────────────────────────
+   Se esconde con CSS y no quitando filas: las agarraderas de las relaciones
+   cuelgan de la fila, y una tarjeta que pierde sus columnas pierde por donde
+   se tira para unirla con otra. Escondidas siguen ahi en cuanto se vuelve. */
+.designer-canvas.det-claves .dz-ro:not(.es-clave) { display: none; }
+/* Una lista que se ha quedado sin nada visible sigue ocupando su hueco. */
+.designer-canvas.det-claves .dz-cols:not(.dz-pk-box):not(:has(.es-clave)) { display: none; }
+.designer-canvas.det-nombre .dz-cols,
+.designer-canvas.det-nombre .dz-ro-empty { display: none; }
+
+/* ── La barra de menus ───────────────────────────────────────────── */
+.designer-menubar {
+  display: flex; gap: 1px; align-items: center; flex: 0 0 auto;
+  padding: 3px 10px 0; border-bottom: 1px solid var(--border);
+}
+.dz-mb-btn {
+  background: transparent; border: 0; border-radius: 6px 6px 0 0;
+  padding: 6px 11px; font-family: inherit; font-size: 13px; color: var(--text);
+  cursor: pointer;
+}
+.dz-mb-btn:hover { background: var(--surface-2); }
+.dz-mb-btn.abierto { background: var(--surface-3); }
+
+/* Un boton de la fila de iconos: solo el dibujo, y el nombre al posarse. */
+.dz-tool-btn {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto;
+  background: transparent; border: 1px solid transparent; border-radius: 7px;
+  color: var(--muted); cursor: pointer; padding: 0;
+}
+.dz-tool-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+.dz-tool-btn.abierto { background: var(--surface-3); color: var(--text); border-color: var(--border); }
+.dz-bar-sep { flex: 0 0 auto; width: 1px; height: 20px; background: var(--border); margin: 0 3px; }
+
+/* ── El desplegable de un boton de la barra ──────────────────────────────────
+   Va pegado al `body` y no dentro del boton: la barra recorta lo que se sale, y
+   un menu recortado no es un menu. La posicion se calcula al abrirlo. */
+.dz-menu {
+  position: fixed; z-index: 60; min-width: 230px; padding: 5px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.3);
+}
+.dz-menu-it {
+  display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left;
+  background: none; border: 0; border-radius: 7px; padding: 7px 10px; cursor: pointer;
+  color: var(--text); font-family: inherit;
+}
+.dz-menu-it:hover { background: var(--surface-2); }
+.dz-menu-it:disabled { opacity: 0.4; cursor: default; }
+.dz-menu-it:disabled:hover { background: none; }
+.dz-menu-t { font-size: 13px; font-weight: 600; }
+.dz-menu-h { font-size: 11.5px; color: var(--muted); }
+.dz-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+/* El submenu se cuelga de la caja del padre, que ya esta posicionada: asi su
+   sitio se calcula con `offsetTop` de la opcion y no hay que arrastrar las
+   coordenadas de la pantalla de un nivel al siguiente. */
+.dz-submenu { position: absolute; }
+.dz-menu-it { position: relative; }
+.dz-menu-it.marcado > .dz-menu-t::before { content: "\2713\00a0"; color: var(--accent); }
+.dz-menu-ch { position: absolute; right: 9px; top: 6px; color: var(--muted-2); font-size: 15px; }
+.dz-menu-it:has(.dz-menu-ch) { padding-right: 24px; }
+
+.dz-find {
+  flex: 0 0 auto; margin: 0 8px 6px; padding: 5px 9px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
+  color: var(--text); font-family: inherit; font-size: 12.5px; min-width: 0;
+}
+.dz-find:focus { outline: none; border-color: var(--accent); }
+.dz-tr-nada { padding: 10px 14px; color: var(--muted); font-size: 12.5px; }
+
+.dz-tree-grip {
+  flex: 0 0 5px; margin-left: -3px; z-index: 3;
+  cursor: col-resize; background: transparent;
+}
+.dz-tree-grip:hover, body.dz-tree-resizing .dz-tree-grip { background: var(--accent); opacity: 0.5; }
+body.dz-tree-resizing { user-select: none; cursor: col-resize; }
+.dz-tree-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+  padding: 8px 8px 8px 12px; font-size: 12px; font-weight: 700; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
+}
+.dz-tree-head .spacer { flex: 1; }
+.dz-tree-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* La fila y el grupo tienen que poder encogerse para que el corte con puntos
+   suspensivos de `.dz-tr-txt` llegue a ocurrir. */
+.dz-tr-item, .dz-tr-head { min-width: 0; }
+.dz-tree-list { flex: 1 1 auto; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 6px 0; }
+.dz-tr-sub { list-style: none; margin: 0; padding: 0; }
+.dz-tr-group.cerrado .dz-tr-sub { display: none; }
+.dz-tr-head {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+  padding: 4px 10px; font-size: 12px; font-weight: 600; color: var(--text);
+}
+.dz-tr-head:hover { background: var(--surface-2); }
+/* El triángulo sale del CSS y no del HTML: así girar al abrir es una línea y no
+   hay un carácter que traducir ni que alinear. */
+.dz-tr-head::before {
+  content: ""; flex: 0 0 auto; width: 0; height: 0;
+  border-left: 4px solid currentColor; border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent; transform: rotate(90deg);
+  transition: transform 0.12s ease; opacity: 0.6;
+}
+.dz-tr-group.cerrado .dz-tr-head::before { transform: rotate(0deg); }
+/* Los indices, debajo de las columnas en el editor de la tabla. Una fila por
+   indice y las columnas en linea: el indice corriente es de una sola columna y
+   no merece tres lineas de pantalla. Las de varias se parten solas. */
+.dz-ix-box { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+.dz-ix-tt { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+.dz-ix-tt > .btn { margin-left: auto; }
+.dz-ix-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.dz-ix-list > .empty { margin: 4px 0; font-size: 12px; }
+.dz-ix-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px;
+}
+.dz-ix-nm { flex: 0 1 200px; min-width: 120px; }
+
+/* Las comprobaciones: nombre corto y condicion larga. En rejilla y no en flex
+   porque la condicion tiene que llevarse TODO el ancho que sobre —`estado IN
+   ('A','B','C')` no cabe en una caja de 200px— y con flex cada fila salia de un
+   largo segun lo escrito. */
+.dz-chk-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.dz-chk-list > .empty { margin: 4px 0; font-size: 12px; }
+.dz-chk-row {
+  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 3fr) 26px;
+  gap: 8px; align-items: center;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px;
+}
+.dz-chk-row > input { width: 100%; min-width: 0; }
+.dz-chk-ex { font-family: var(--mono, ui-monospace, monospace); }
+/* `.dz-flag` solo esta vestido dentro de `.dz-col`, y aqui manda el
+   `.dz-modal-body label` del dialogo: columna, y la casilla al 100% de ancho.
+   Con eso «unico» caia debajo y la fila media el doble por una palabra de seis
+   letras. */
+.dz-modal-body label.dz-flag {
+  flex-direction: row; align-items: center; gap: 4px; flex: 0 0 auto;
+  white-space: nowrap; font-size: 11px; cursor: pointer; user-select: none;
+}
+.dz-modal-body label.dz-flag input[type="checkbox"] {
+  width: 13px; height: 13px; padding: 0; accent-color: var(--accent); cursor: pointer;
+}
+.dz-ix-cols { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1 1 auto; }
+.dz-ix-par { display: inline-flex; align-items: center; gap: 2px; }
+.dz-ix-sel { width: auto !important; min-width: 90px; padding: 4px 6px !important; font-size: 12px !important; }
+.dz-ix-del { margin-left: auto; }
+
+/* El sentido de la columna: una flecha pegada a su desplegable. Es un boton y
+   no una casilla porque en un indice de cuatro columnas lo que hace falta es
+   ver de un vistazo cual es la que baja, no leer cuatro etiquetas. */
+.dz-ix-ord {
+  flex: 0 0 auto; height: 20px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface); color: var(--muted);
+  font-size: 10px; letter-spacing: .3px; line-height: 1; cursor: pointer;
+}
+.dz-ix-ord:hover { border-color: var(--accent); color: var(--accent); }
+/* La que baja se marca: es la excepcion, y la excepcion es la que hay que ver. */
+.dz-ix-ord.baja { color: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+/* Las incluidas y el filtro, en su propia linea y sangrados bajo la fila del
+   indice: son detalles DE ese indice, y en la misma linea competirian por el
+   ancho con las columnas de la clave, que son lo primero que se lee. */
+.dz-ix-extra {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin: -2px 0 0 12px; padding: 4px 8px 6px;
+  border-left: 2px solid var(--border);
+}
+.dz-ix-et { font-size: 11px; color: var(--muted); text-transform: lowercase; }
+.dz-ix-filtro { flex: 1 1 160px; min-width: 120px; font-size: 12px !important; padding: 4px 6px !important; }
+
+/* El editor de la nomenclatura. Ancho porque lo que se lee aqui son dos
+   columnas de nombres enfrentadas, y estrecharlas obliga a cortarlos justo
+   donde se diferencian. */
+.dz-nm-ed { width: min(680px, 94vw); }
+.dz-nm-reglas { display: flex; gap: 14px; }
+/* Con la clase del cuerpo delante: `.dz-modal-body label` apila en columna y
+   gana por especificidad, asi que sin ella el titulillo salia encima y el
+   boton estirado debajo. */
+.dz-modal-body label.dz-nm-tt { flex-direction: row; align-items: center; gap: 10px; }
+.dz-nm-tt > span:first-child { flex: 0 0 auto; }
+.dz-nm-tt > .btn, .dz-nm-tt > .dz-area-count { margin-left: auto; margin-top: 0; width: auto; }
+.dz-nm-reglas > label { flex: 1 1 0; min-width: 0; }
+.dz-nm-glos {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  max-height: 24vh; overflow: auto;
+}
+.dz-nm-wrow {
+  display: grid; grid-template-columns: 1fr 1fr 26px; gap: 6px; align-items: center;
+  padding: 4px 8px; border-bottom: 1px solid var(--border);
+}
+.dz-nm-wrow:last-child { border-bottom: none; }
+.dz-nm-wrow.cab { font-size: 11px; color: var(--muted-2); padding: 4px 8px 3px; }
+.dz-nm-wrow input { width: 100%; min-width: 0; }
+.dz-nm-ambito { display: flex; gap: 12px; align-items: center; font-size: 12.5px; }
+.dz-nm-prev {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  max-height: 30vh; overflow: auto; margin-top: 6px;
+}
+.dz-nm-row {
+  display: grid; grid-template-columns: 1fr 18px 1fr; gap: 6px; align-items: center;
+  padding: 4px 10px; font-size: 12.5px; border-bottom: 1px solid var(--border);
+}
+.dz-nm-row:last-child { border-bottom: none; }
+.dz-nm-de, .dz-nm-a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dz-nm-de { color: var(--muted); }
+.dz-nm-fl { color: var(--muted-2); text-align: center; }
+.dz-nm-a { font-weight: 600; }
+/* El choque se marca en el nombre propuesto, que es el que no se va a poner. */
+.dz-nm-row.choca .dz-nm-a { color: var(--diff); font-weight: 400; }
+.dz-nm-vacio { margin: 0; padding: 12px 10px; font-size: 12.5px; color: var(--muted-2); }
+
+/* El editor del area: la lista entera del modelo con una casilla cada una, en
+   una caja que se desplaza. Alta y no ancha: lo que se lee de una tabla aqui es
+   su nombre, y lo que se compara es cuantas llevas marcadas. */
+.dz-area-ed { width: min(560px, 92vw); }
+.dz-area-bar { display: flex; gap: 8px; align-items: center; }
+.dz-area-filter { flex: 1 1 auto; min-width: 0; }
+.dz-area-list {
+  max-height: 46vh; overflow: auto; margin-top: 6px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+}
+.dz-area-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer;
+  font-size: 12.5px; border-bottom: 1px solid var(--border);
+}
+.dz-area-row:last-child { border-bottom: none; }
+.dz-area-row:hover { background: var(--surface-3); }
+.dz-area-row .dz-tr-dot { margin: 0; }
+.dz-area-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dz-area-count { margin: 6px 0 0; font-size: 11.5px; color: var(--muted-2); }
+
+/* Los problemas del modelo. Los dos colores que el resto de la pantalla ya usa
+   para lo roto y lo dudoso, y nada mas: la fila del arbol es estrecha y un
+   icono ahi dentro se convierte en un borron de ocho pixeles. */
+.dz-tr-item.dz-tr-error > .dz-tr-txt { color: var(--diff); }
+.dz-tr-item.dz-tr-aviso > .dz-tr-txt { color: #d97706; }
+.dz-tr-group.dz-tr-g-error > .dz-tr-head > .dz-tr-n { color: var(--diff); }
+.dz-tr-group.dz-tr-g-aviso > .dz-tr-head > .dz-tr-n { color: #d97706; }
+
+.dz-tr-n { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--muted-2); }
+.dz-tr-item {
+  display: flex; align-items: center; gap: 4px; cursor: default;
+  padding: 3px 8px 3px 26px; font-size: 12px; color: var(--muted);
+}
+.dz-tr-item:hover { background: var(--surface-2); color: var(--text); }
+.dz-tr-item.sel { background: var(--surface-3); color: var(--text); }
+.dz-tr-txt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* La papelera solo cuando el ratón está encima: una columna de aspas en una
+   lista de quince tablas pesa más que los nombres. */
+.dz-tr-del { flex: 0 0 auto; width: 18px; height: 18px; font-size: 11px; opacity: 0; }
+.dz-tr-item:hover .dz-tr-del, .dz-tr-item.sel .dz-tr-del { opacity: 1; }
+
+/* Lo seleccionado, señalado en las dos vistas. */
+.dz-table.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.dz-edges polyline.sel { stroke-width: 2.6; opacity: 1; }
+
+.dz-status {
+  flex: 0 0 auto; display: flex; align-items: center;
+  padding: 0 14px; height: 26px;
+  font-size: 11px; color: var(--muted); background: var(--surface);
+  border-top: 1px solid var(--border);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ── Diseñador: el tipo se elige, el esquema se ve, la relación se arrastra ── */
+.dz-type { display: flex; align-items: center; gap: 3px; flex: 1.7; min-width: 0; }
+.dz-c-sel {
+  flex: 1; min-width: 0; font-size: 11.5px; padding: 3px 4px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+}
+.dz-c-sel:focus { border-color: var(--accent); outline: none; }
+.dz-col input.dz-arg { width: 40px; flex: 0 0 auto; text-align: center; }
+.dz-col input.dz-other { width: 78px; flex: 0 0 auto; }
+.dz-comma { color: var(--muted); font-size: 12px; }
+.dz-flag.dz-max { font-size: 9px; }
+/* El `hidden` tiene que ganarle a `.dz-col label.dz-flag { display: inline-flex }`
+   de más arriba, que si no deja la casilla MAX a la vista cuando no toca. */
+.dz-arg[hidden], .dz-comma[hidden], .dz-other[hidden],
+.dz-col label.dz-flag[hidden], .dz-table select[hidden] { display: none !important; }
+
+/* Avisos: el tipo pide una versión más nueva, o la cifra se pasa del límite. */
+.dz-warn { border-color: #d97706 !important; color: #d97706 !important; }
+.dz-warn-text { color: #d97706; }
+
+/* La agarradera de la que se tira la relación, al estilo de ERwin. */
+.dz-grip {
+  width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent);
+  flex: 0 0 auto; cursor: crosshair; opacity: 0.4;
+}
+.dz-grip:hover { opacity: 1; background: var(--accent); }
+.designer-canvas.dz-linking, .designer-canvas.dz-linking .dz-table, .designer-canvas.dz-linking .dz-col { cursor: crosshair; }
+.dz-edges line.dz-rubber { stroke-dasharray: 5 4; stroke-width: 2; opacity: 1; }
+/* La frase verbal. El borde del color del lienzo por debajo del relleno la
+   deja legible cuando cruza una línea; sin él, en un modelo con tráfico no se
+   lee ninguna. */
+.dz-edges .dz-verb {
+  font-size: 10px; fill: var(--muted); stroke: var(--diagram-bg); stroke-width: 3;
+  paint-order: stroke fill; font-family: inherit;
+}
+.dz-edges polyline.dz-no-id { stroke-dasharray: 6 4; }
+.dz-edges marker path { fill: var(--accent); }
+
+.dz-schema-sel {
+  max-width: 96px; font-size: 11px; padding: 2px 4px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+}
+.dz-rel-txt { cursor: pointer; }
+.dz-rel-txt:hover { color: var(--accent); }
+.dz-rel-form .hint { margin: 0; font-size: 12px; color: var(--muted); }
+
+/* Diálogo propio: el nativo de Tauri solo sabe preguntar sí/no, y aquí hay que
+   pedir un nombre y unos desplegables. */
+.dz-modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: grid; place-items: center; z-index: 60; }
+.dz-modal {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  min-width: 360px; max-width: 480px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  /* El que se desplaza es el CUERPO, no el dialogo. Sin esto el dialogo crece
+     con su contenido —una tabla de quince columnas, sus indices y sus
+     comprobaciones— y el pie, que es donde esta Guardar, se sale por debajo de
+     la ventana: el dialogo parecia no tener boton de guardar. Va en la regla
+     de base y no en la del editor de tablas para que valga para todos. */
+  display: flex; flex-direction: column; max-height: 92vh;
+}
+.dz-modal-head { font-weight: 600; font-size: 14px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+/* `min-height: 0` hace falta de verdad: sin el, un hijo flexible se niega a
+   encoger por debajo de su contenido y el `overflow` no llega a entrar. */
+.dz-modal-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; overflow: auto; min-height: 0; flex: 1 1 auto; }
+.dz-modal-body label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.dz-modal-body input, .dz-modal-body select {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; outline: none; width: 100%;
+}
+.dz-modal-body input:focus, .dz-modal-body select:focus { border-color: var(--accent); }
+.dz-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); flex: 0 0 auto; background: var(--surface); border-radius: 0 0 var(--radius) var(--radius); }
+
+/* La agarradera de mover y el tirador del ancho. Las dos hacen falta porque el
+   encabezado se llenó de controles y la tarjeta trae un ancho fijo. */
+.dz-move {
+  flex: 0 0 auto; cursor: grab; color: var(--muted); font-size: 13px; line-height: 1;
+  padding: 2px 1px; user-select: none; letter-spacing: -1px;
+}
+.dz-move:hover { color: var(--accent); }
+.dz-head.dragging .dz-move { cursor: grabbing; }
+.dz-resize {
+  position: absolute; right: 0; bottom: 0; z-index: 2; width: 14px; height: 14px; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, var(--border) 50%, var(--border) 70%, transparent 70%);
+}
+.dz-resize:hover { background: linear-gradient(135deg, transparent 50%, var(--accent) 50%, var(--accent) 70%, transparent 70%); }
+.dz-table.resizing { user-select: none; }
+
+/* El desplegable del valor que pone el motor (contador / uuid). */
+.dz-auto { display: flex; align-items: center; flex: 0 0 auto; }
+.dz-auto-sel {
+  font-size: 10.5px; padding: 3px 2px; border-radius: 6px; max-width: 150px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+}
+.dz-auto-sel:focus { border-color: var(--accent); outline: none; }
+
+/* ── La entidad del lienzo: se lee, no se escribe (se edita con doble clic) ── */
+.dz-name-ro {
+  flex: 1; min-width: 0; font-weight: 700; font-size: 13.5px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dz-schema-ro { font-size: 10.5px; color: var(--muted-2); flex: 0 0 auto; }
+/* Apretada a propósito: una tabla de verdad trae quince columnas y el diagrama
+   se mira entero, no fila por fila. Lo que se lee de cerca es el editor. */
+.dz-ro { display: flex; align-items: center; gap: 5px; padding: 1px 6px; font-size: 10.5px; }
+/* La llave ocupa su hueco aunque la fila no sea clave: así los nombres de
+   todas las filas empiezan en la misma columna. */
+.dz-ro-key { flex: 0 0 auto; width: 10px; height: 10px; color: var(--accent); }
+
+.dz-dom-type { display: flex; gap: 6px; align-items: center; }
+.dz-dom-type .dz-type { flex: 1 1 auto; display: flex; gap: 4px; align-items: center; }
+.dz-dom-warn { margin: 0; font-size: 12px; color: var(--diff); }
+/* La pista de la regla, debajo de su caja y no al lado: «VALUE» hay que
+   explicarlo la primera vez y el dialogo del dominio es estrecho. */
+.dz-dom-hint { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); line-height: 1.4; }
+.dz-modal.dz-domain { min-width: 420px; }
+/* El «más» de crear un dominio solo cuando el ratón está en la rama, como la
+   papelera de las hojas: en reposo, el árbol son nombres y nada más. */
+.dz-tr-add { flex: 0 0 auto; width: 18px; height: 18px; font-size: 13px; opacity: 0; }
+.dz-tr-head:hover .dz-tr-add { opacity: 1; }
+
+.dz-ro-txt {
+  flex: 1 1 auto; min-width: 0; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dz-ro-empty { padding: 12px; text-align: center; font-size: 12px; color: var(--muted-2); }
+/* La línea que separa la clave primaria del resto, como en ERwin. */
+.dz-pk-box { border-bottom: 1px solid var(--border); }
+/* Esquinas redondeadas: la entidad depende de otra para identificarse. */
+.dz-table.dependiente { border-radius: 20px; }
+
+/* Pata de gallo, barra, y discontinua cuando la relación no identifica. */
+.dz-edges marker path { fill: none; stroke: var(--accent); stroke-width: 1.4; }
+.dz-edges line.dz-no-id { stroke-dasharray: 7 5; }
+
+/* El editor de la tabla, que es donde ahora se escribe. */
+/* El editor se queda con el ancho de la pantalla: con once controles por fila
+   —nombre, tipo, longitud, escala, MAX, generador, PK, NN y tres botones— en
+   920 px cada uno sale espachurrado. */
+/* Con la definicion son siete pistas y tres botones en la misma fila, asi que
+   el dialogo pide mas sitio del que pedia. */
+.dz-modal.dz-editor { min-width: 0; width: min(1420px, 96vw); max-width: none; }
+.dz-ed-head { display: flex; gap: 12px; }
+.dz-ed-head label { flex: 1; }
+/* Las pestanas del editor de tabla. */
+.dz-ed-tabs {
+  display: flex; gap: 4px; flex: 0 0 auto;
+  border-bottom: 1px solid var(--border); margin-top: 2px;
+}
+.dz-ed-tabs button {
+  display: flex; align-items: center; gap: 6px;
+  background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 7px 12px; margin-bottom: -1px;
+  font-size: 12.5px; font-weight: 600; cursor: pointer; border-radius: 6px 6px 0 0;
+}
+.dz-ed-tabs button:hover { background: var(--surface-2); color: var(--text); }
+.dz-ed-tabs button.sel { color: var(--accent); border-bottom-color: var(--accent); }
+/* El numero: es lo que se pierde al esconder una seccion detras de una
+   pestana, asi que se devuelve aqui. En cero va apagado, para que un cero no
+   pese lo mismo que un tres. */
+.dz-ed-tabn {
+  font-style: normal; font-size: 11px; font-variant-numeric: tabular-nums;
+  min-width: 18px; padding: 1px 5px; border-radius: 9px;
+  background: var(--surface-3); color: var(--muted);
+}
+.dz-ed-tabs button.sel .dz-ed-tabn { background: var(--accent); color: var(--bg); }
+.dz-ed-tabn.cero { opacity: 0.4; }
+
+/* El panel que se ve se queda con TODO el alto que sobra, y lo que se
+   desplaza es su lista, no el dialogo entero. */
+.dz-ed-panel { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+.dz-ed-panel[hidden] { display: none; }
+.dz-ix-box:not([hidden]) { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.dz-ed-cols { gap: 5px; margin-top: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+
+/* ── El editor es una REJILLA, no filas sueltas ──────────────────────────────
+   Cada tipo trae controles distintos —`varchar` tiene longitud y MAX,
+   `uniqueidentifier` no, `decimal` tiene precisión y escala— así que con filas
+   flexibles cada una salía de un ancho y nada quedaba en columna. Con pistas
+   fijas, lo que a una fila no le toca deja su hueco vacío y el resto no se
+   mueve: se lee como la tabla que es. */
+.dz-ed-th, .dz-ed-cols .dz-col {
+  display: grid;
+  grid-template-columns:
+    minmax(110px, 1.5fr)   /* nombre */
+    minmax(330px, 2.2fr)   /* tipo, con sus propias pistas dentro */
+    minmax(96px, 1fr)      /* valor automático */
+    minmax(96px, 1fr)      /* por defecto */
+    minmax(110px, 1.3fr)   /* definición */
+    40px 40px              /* PK  NN */
+    26px 26px 26px;        /* subir  bajar  quitar */
+  gap: 6px; align-items: center;
+}
+.dz-ed-th {
+  padding: 8px 6px 4px; font-size: 10px; font-weight: 700; color: var(--muted-2);
+  text-transform: uppercase; letter-spacing: 0.05em;
+  border-bottom: 1px solid var(--border);
+}
+.dz-ed-th > :nth-child(6), .dz-ed-th > :nth-child(7) { text-align: center; }
+/* En una rejilla las propiedades flex no pintan nada: el ancho lo manda la
+   pista, así que los controles la llenan y se les quita el mínimo que tenían. */
+/* En lógico no hay tipo ni generador: son cosas del motor. Se ocultan y la
+   rejilla se queda con tres pistas, así que lo que sigue cae en su sitio sin
+   necesidad de otra plantilla por fila. */
+/* En logico quedan el nombre de negocio y la definicion, que es justo el par
+   que se lee junto: como se llama esto y que es. */
+.dz-ed-th.logica, .dz-ed-cols.logica .dz-col {
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1.6fr) 40px 40px 26px 26px 26px;
+}
+.dz-ed-cols.logica .dz-col > .dz-type,
+.dz-ed-cols.logica .dz-col > .dz-def,
+.dz-ed-cols.logica .dz-col > .dz-auto { display: none; }
+
+.dz-ed-cols .dz-col input[type="text"],
+.dz-ed-cols .dz-col select { width: 100%; min-width: 0; }
+
+/* ── Un solo alto para todo lo que se escribe o se elige en los dialogos ─────
+   Un `select` nativo no mide lo mismo que un `input` con el mismo relleno: el
+   navegador le pone su propio alto minimo y no hay relleno que lo iguale. Con
+   cada control llevando su tipo de letra y su relleno, las filas salian
+   escalonadas, y en dos sentidos distintos: en la rejilla del editor la caja de
+   texto quedaba diez pixeles mas baja que el desplegable de al lado, y en la
+   fila del indice era al reves, porque ahi el desplegable si gana con
+   `!important` y la caja no. Se fija el alto y `box-sizing: border-box`, asi el
+   relleno vuelve a hacer lo unico que tiene que hacer —colocar el texto
+   dentro— y deja de decidir cuanto mide la caja. */
+.dz-editor .dz-ed-head input[type="text"],
+.dz-editor .dz-ed-head select,
+.dz-ed-cols .dz-col input[type="text"],
+.dz-ed-cols .dz-col select,
+.dz-ix-row input[type="text"],
+.dz-ix-row select,
+.dz-ix-extra input[type="text"],
+.dz-ix-extra select,
+.dz-chk-row input[type="text"],
+.dz-dom-type input[type="text"],
+.dz-dom-type select,
+.dz-def > input {
+  height: 32px; box-sizing: border-box;
+}
+.dz-ed-cols .dz-col > label.dz-flag { justify-content: center; }
+
+/* Dentro de la celda del tipo, otras tantas pistas fijas. Cada control dice en
+   qué columna va, de modo que el que esté oculto deja su hueco y no empuja a
+   los demás. El orden de los hijos lo fija `buildTypeCell`: desplegable, tipo
+   libre, primer argumento, la coma, segundo argumento y MAX. */
+.dz-ed-cols .dz-col .dz-type {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 7px 48px 52px;
+  gap: 4px; align-items: center; flex: none; min-width: 0;
+}
+.dz-ed-cols .dz-type > :nth-child(1),
+.dz-ed-cols .dz-type > :nth-child(2) { grid-area: 1 / 1; }
+.dz-ed-cols .dz-type > :nth-child(3) { grid-column: 2; }
+.dz-ed-cols .dz-type > :nth-child(4) { grid-column: 3; }
+.dz-ed-cols .dz-type > :nth-child(5) { grid-column: 4; }
+.dz-ed-cols .dz-type > :nth-child(6) { grid-column: 5; }
+.dz-ed-cols .dz-auto { min-width: 0; }
+/* La casilla del valor por defecto vale igual en la rejilla del editor que en la
+   linea suelta del dominio, asi que se viste una vez y no por sitio. De solo
+   lectura se apaga: lo que enseña es de quien manda —el generador o el
+   dominio—, no algo que ahi se pueda cambiar. */
+.dz-note { display: block; min-width: 0; }
+.dz-note > input { width: 100%; min-width: 0; }
+/* El recuadro de la definicion de la tabla: varias lineas, porque una
+   definicion de verdad es un parrafo y no una pista de rejilla. */
+.dz-note-box > textarea {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  border-radius: 7px; padding: 7px 8px; font-size: 12.5px; font-family: inherit;
+  width: 100%; min-width: 0; resize: vertical; min-height: 44px; outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.dz-note-box > textarea::placeholder { color: var(--muted-2); }
+.dz-note-box > textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.16); }
+.dz-def { display: block; min-width: 0; }
+.dz-def > input { width: 100%; min-width: 0; }
+.dz-def > input[readonly] { opacity: 0.55; cursor: default; }
+.dz-ed-cols .dz-auto > select { width: 100%; max-width: none; }
+.dz-ed-cols .dz-col { background: var(--surface-2); border-radius: 7px; padding: 4px 6px; }
+.dz-ed-cols .dz-icon-btn:disabled { opacity: 0.3; cursor: default; }
+.dz-editor .dz-add-col { width: 100%; margin: 10px 0 0; }
+
+/* La casilla del valor cuando la columna se calcula: ahi no va un valor sino una
+   expresion, y una expresion se lee mejor en monoespaciada —las columnas se
+   alinean y un parentesis sin cerrar se ve—. Es la misma casilla de siempre con
+   otro contenido, asi que solo cambia la letra: cambiarle tambien el color o el
+   borde la haria parecer otro control. */
+.dz-def-calc input { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12px; }

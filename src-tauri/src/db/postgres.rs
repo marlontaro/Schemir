@@ -2,19 +2,30 @@
 //!
 //! Lee los catálogos del sistema (`pg_catalog`): tablas con columnas (PK incluida),
 //! vistas, funciones/procedimientos, claves foráneas, índices y restricciones CHECK.
-//! Para el MVP conecta sin TLS (`NoTls`), suficiente para desarrollo local.
+//!
+//! Conecta por TLS y, de serie, validando el certificado del servidor. Este
+//! comentario decía hasta ahora que conectaba sin TLS «para el MVP»; eso dejó
+//! de ser verdad cuando se añadió el conector, y un comentario que miente
+//! sobre la seguridad es peor que no tener comentario, porque el que lo lee ya
+//! no va a mirar el código.
 
 use std::collections::BTreeMap;
 
-use schemir_core::{CheckConstraint, Column, ForeignKey, Index, Routine, RoutineKind, Schema, Table, Trigger};
+use schemir_core::{
+    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config};
 
 use super::{ConnectionConfig, DbResult};
 
-/// Abre una conexión y lanza la tarea que maneja el protocolo.
-async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
+/// Arma los datos de conexión, aparte de abrirla.
+///
+/// Aparte a propósito: el modo SSL es una decisión que no se ve en ninguna
+/// pantalla y que ya se quedó mal puesta una vez sin que nadie lo notara.
+/// Separada, se puede comprobar en una prueba sin tener delante un servidor.
+fn pg_config(cfg: &ConnectionConfig) -> Config {
     let mut config = Config::new();
     config
         .host(&cfg.host)
@@ -22,10 +33,42 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
         .dbname(&cfg.database)
         .user(&cfg.user)
         .password(&cfg.password);
-    // TLS que confía en el certificado del servidor (como trust_cert en SQL Server).
-    // Con sslmode=prefer (por defecto) usa TLS si el servidor lo soporta y texto plano si no,
-    // así funciona con Postgres local y con la nube (RDS, Supabase…) que exige SSL.
-    let tls = TlsConnector::builder().danger_accept_invalid_certs(true).build()?;
+    // El modo SSL, que hasta ahora no se fijaba en ninguna parte y se quedaba
+    // en el valor por omisión de `tokio-postgres`: `Prefer`. Eso intenta cifrar
+    // y, si el servidor contesta que no, SIGUE EN CLARO SIN DECIR NADA. O sea
+    // que se podía pedir «valida el certificado» y acabar en una conexión sin
+    // cifrar, sin certificado que validar y sin un solo aviso. La casilla
+    // prometía una cosa y pasaba otra.
+    //
+    // El trato es el mismo que en MySQL, que es la política de la casa:
+    // validando se exige cifrado y no hay vuelta atrás —si el servidor no
+    // puede, el error lo dice y `tls_hint` explica qué tildar—; confiando en
+    // cualquiera se acepta el retroceso a texto plano, que es lo que hace falta
+    // para un PostgreSQL local recién instalado, donde `ssl = off` viene de
+    // serie. Quien tilda esa casilla ya ha dicho que no le importa con quién
+    // habla; quien no la tilda no debería acabar en claro por accidente.
+    config.ssl_mode(if cfg.tls.trusts_anything() { SslMode::Prefer } else { SslMode::Require });
+    config
+}
+
+/// Abre una conexión y lanza la tarea que maneja el protocolo.
+async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
+    let config = pg_config(cfg);
+    // El certificado del servidor. De serie se VALIDA, y con `ca_file` se valida
+    // contra una CA propia: una base detrás de una CA interna no la valida el
+    // almacén del sistema, y sin eso la única salida sería confiar a ciegas.
+    let mut tb = TlsConnector::builder();
+    if !cfg.ca_file.trim().is_empty() {
+        let pem = std::fs::read(cfg.ca_file.trim())
+            .map_err(|e| -> super::DbError { format!("no se pudo leer el certificado de CA «{}»: {e}", cfg.ca_file.trim()).into() })?;
+        let ca = native_tls::Certificate::from_pem(&pem)
+            .map_err(|e| -> super::DbError { format!("el archivo «{}» no es un certificado PEM válido: {e}", cfg.ca_file.trim()).into() })?;
+        tb.add_root_certificate(ca);
+    }
+    if cfg.tls.trusts_anything() {
+        tb.danger_accept_invalid_certs(true);
+    }
+    let tls = tb.build()?;
     let (client, connection) = config.connect(MakeTlsConnector::new(tls)).await?;
     tokio::spawn(async move {
         let _ = connection.await;
@@ -34,6 +77,23 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
 }
 
 /// Prueba la conexión y devuelve la versión del servidor.
+/// Lista las bases del servidor. En PostgreSQL hay que estar conectado a
+/// ALGUNA base para poder preguntar, así que se usa la que haya escrita y, si no
+/// hay ninguna, `postgres`, que existe en toda instalación.
+pub async fn list_databases(cfg: &ConnectionConfig) -> DbResult<Vec<String>> {
+    let base = if cfg.database.is_empty() { "postgres".to_string() } else { cfg.database.clone() };
+    let client = connect(&ConnectionConfig { database: base, ..cfg.clone() }).await?;
+    let filas = client
+        .query(
+            "SELECT datname FROM pg_database \
+             WHERE datistemplate = false AND has_database_privilege(datname, 'CONNECT') \
+             ORDER BY datname",
+            &[],
+        )
+        .await?;
+    Ok(filas.iter().map(|r| r.get::<_, String>("datname")).collect())
+}
+
 pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     let client = connect(cfg).await?;
     let version: String = client.query_one("SELECT version()", &[]).await?.get(0);
@@ -50,6 +110,280 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
 }
 
 /// Lee el esquema completo.
+// ─────────────────────────── Datos de las filas ─────────────────────────────
+
+/// Un identificador entre comillas dobles. La comilla se escapa duplicandola.
+fn quote_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// Un texto como literal SQL. La comilla se escapa duplicandola.
+fn quote_literal(v: &str) -> String {
+    format!("'{}'", v.replace('\'', "''"))
+}
+
+/// Las columnas de UNA tabla, con su tipo y si forman la clave primaria.
+const DATA_COLS_SQL: &str = "\
+SELECT a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS data_type,
+       a.attnum AS ordinal,
+       COALESCE(pk.ord, 0) AS pk_order
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+  SELECT k.ord FROM pg_index i
+  JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+  WHERE i.indrelid = c.oid AND i.indisprimary AND k.attnum = a.attnum
+) pk ON true
+WHERE n.nspname = {ESQUEMA} AND c.relname = {TABLA}
+  AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY a.attnum";
+
+/// Como entrecomillar cada tipo al escribir el INSERT.
+fn postgres_kind(ty: &str) -> ColumnKind {
+    let t = ty.to_lowercase();
+    let base = t.split(['(', '[']).next().unwrap_or(&t).trim();
+    match base {
+        "boolean" | "bool" => ColumnKind::Bool,
+        "bytea" => ColumnKind::Blob,
+        "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "numeric" | "decimal"
+        | "real" | "double precision" | "float4" | "float8" | "money" => ColumnKind::Numeric,
+        _ => ColumnKind::Text,
+    }
+}
+
+/// Como pedirle a PostgreSQL esa columna YA convertida a texto.
+///
+/// Igual que en SQL Server, la conversion la hace el motor. Aqui el motivo no
+/// es que el driver no sepa decodificar, sino que son DECENAS de tipos —uno
+/// por cada `Type` de tokio-postgres, mas los array y los definidos por el
+/// usuario— y cualquiera que faltara se leeria mal o abortaria la lectura.
+/// Pidiendo texto, el lector no tiene que conocer ningun tipo.
+///
+/// El `bytea` es la excepcion: `::text` lo daria como `\x4142`, y el
+/// comparador guarda el hexadecimal PELADO porque el prefijo lo pone despues
+/// el generador segun el motor. De ahi el `encode`.
+fn data_cast(col: &str, ty: &str) -> String {
+    let q = quote_ident(col);
+    let base = ty.to_lowercase();
+    if base.starts_with("bytea") {
+        format!("upper(encode({q}, 'hex')) AS {q}")
+    } else {
+        format!("{q}::text AS {q}")
+    }
+}
+
+/// El SELECT que trae la tabla entera como texto.
+fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    format!("SELECT {lista} FROM {}.{}", quote_ident(schema), quote_ident(table))
+}
+
+/// Lee las filas de una tabla para compararlas.
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+
+    // Que el texto de las fechas y de los float no dependa de como este
+    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
+    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
+    // diria que todas las fechas son distintas. `extra_float_digits = 3`
+    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+
+    let meta_sql = DATA_COLS_SQL
+        .replace("{ESQUEMA}", &quote_literal(&esquema))
+        .replace("{TABLA}", &quote_literal(&tabla));
+    let meta = client.query(meta_sql.as_str(), &[]).await?;
+    if meta.is_empty() {
+        return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
+    }
+
+    let mut columns = Vec::with_capacity(meta.len());
+    let mut tipos: Vec<(String, String)> = Vec::with_capacity(meta.len());
+    let mut pk_order: Vec<(i64, String)> = Vec::new();
+    for r in &meta {
+        let nombre: String = r.get("column_name");
+        let ty: String = r.get("data_type");
+        columns.push(DataColumn { name: nombre.clone(), kind: postgres_kind(&ty) });
+        let ord: i64 = r.get::<_, Option<i64>>("pk_order").unwrap_or(0);
+        if ord > 0 {
+            pk_order.push((ord, nombre.clone()));
+        }
+        tipos.push((nombre, ty));
+    }
+    pk_order.sort();
+    let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+
+    // Demasiado grande: no se compara, que seria parcial y peligroso.
+    let cuenta = client
+        .query_one(
+            format!(
+                "SELECT COUNT(*) AS n FROM {}.{}",
+                quote_ident(&esquema),
+                quote_ident(&tabla)
+            )
+            .as_str(),
+            &[],
+        )
+        .await?;
+    let n: i64 = cuenta.get("n");
+    if n > DATA_ROW_CAP {
+        return Ok(DataTable::too_big(qualified, columns, pk));
+    }
+
+    let filas = client.query(data_select(&esquema, &tabla, &tipos).as_str(), &[]).await?;
+    let rows: Vec<Vec<Option<String>>> = filas
+        .iter()
+        .map(|r| (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect())
+        .collect();
+
+    Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
+}
+
+/// Las secuencias.
+///
+/// De `pg_sequences` y no de `pg_class`: la vista trae ya el inicio, el salto y
+/// los limites, que en `pg_class` estan repartidos. Existe desde la 10, y antes
+/// habia que leer la secuencia como si fuera una tabla; en una base mas vieja
+/// esto devuelve la lista vacia en vez de romper la lectura entera, que seria
+/// peor: una base del 2016 dejaria de poder compararse por algo que no usa.
+///
+/// `last_value` NO se lee. Es por donde va, no lo que la secuencia ES, y
+/// compararlo diria que dos bases identicas son distintas en cuanto alguien
+/// inserte una fila en una de ellas.
+const SEQ_SQL: &str = "\
+SELECT schemaname AS schema_name, sequencename AS seq_name, data_type::text AS data_type,
+       start_value::text AS start_value, increment_by::text AS increment_by,
+       min_value::text AS min_value, max_value::text AS max_value,
+       cycle AS cycle, cache_size::text AS cache_size
+FROM pg_sequences
+WHERE schemaname NOT IN ('pg_catalog','information_schema')
+ORDER BY schemaname, sequencename";
+
+async fn read_sequences(client: &Client) -> DbResult<Vec<Sequence>> {
+    let rows = match client.query(SEQ_SQL, &[]).await {
+        Ok(r) => r,
+        // Antes de la 10 no existe `pg_sequences`.
+        Err(_) => return Ok(Vec::new()),
+    };
+    Ok(rows
+        .iter()
+        .map(|r| Sequence {
+            schema: r.get("schema_name"),
+            name: r.get("seq_name"),
+            data_type: r.get("data_type"),
+            start: r.get("start_value"),
+            increment: r.get("increment_by"),
+            min_value: r.get("min_value"),
+            max_value: r.get("max_value"),
+            cycle: r.get("cycle"),
+            cache: r.get("cache_size"),
+        })
+        .collect())
+}
+
+/// Los tipos que creo alguien: dominios y enumeraciones.
+///
+/// Los compuestos tambien salen, pero marcados y sin cuerpo: su DDL no cabe en
+/// estos campos. Se leen igualmente para poder DECIR que existen, que es mas
+/// honesto que callarlos y dejar que el script falle al crear una columna de un
+/// tipo que el destino no tiene.
+///
+/// Los de las tablas quedan fuera: PostgreSQL le crea a cada tabla un tipo
+/// compuesto con su mismo nombre, y listarlos pondria una entrada «Tipo» por
+/// cada tabla del esquema. De ahi el `relkind` del filtro.
+const UTYPE_SQL: &str = "\
+SELECT n.nspname AS schema_name, t.typname AS type_name, t.typtype::text AS kind,
+       CASE WHEN t.typtype = 'd' THEN format_type(t.typbasetype, t.typtypmod) ELSE '' END AS base_type,
+       CASE WHEN t.typtype = 'd' THEN NOT t.typnotnull ELSE NULL END AS is_nullable,
+       (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+         WHERE c.contypid = t.oid AND c.contype = 'c' LIMIT 1) AS check_def,
+       t.typdefault AS default_value,
+       (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+          FROM pg_enum e WHERE e.enumtypid = t.oid) AS enum_values
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+LEFT JOIN pg_class c ON c.oid = t.typrelid
+WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+  AND t.typtype IN ('d','e','c')
+  AND (c.oid IS NULL OR c.relkind = 'c')
+  -- El tipo que PostgreSQL crea para cada array (`_pedido`) no es de nadie.
+  AND t.typcategory <> 'A'
+ORDER BY n.nspname, t.typname";
+
+async fn read_user_types(client: &Client) -> DbResult<Vec<UserType>> {
+    let rows = client.query(UTYPE_SQL, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let k: String = r.get("kind");
+            let valores: Option<Vec<String>> = r.get("enum_values");
+            UserType {
+                schema: r.get("schema_name"),
+                name: r.get("type_name"),
+                kind: match k.as_str() {
+                    "d" => UserTypeKind::Domain,
+                    "e" => UserTypeKind::Enum,
+                    _ => UserTypeKind::Composite,
+                },
+                base_type: r.get("base_type"),
+                is_nullable: r.get("is_nullable"),
+                check: r.get("check_def"),
+                default_value: r.get("default_value"),
+                values: valores.unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
+/// Los permisos de las tablas, vistas y secuencias del esquema.
+///
+/// De `information_schema.role_table_grants` y no de `table_privileges`: la
+/// primera trae tambien el permiso cuyo dueño no es quien consulta, que es
+/// justo el caso que interesa cuando se compara una base ajena.
+///
+/// Los del propio dueño del objeto quedan fuera: PostgreSQL se los da solos al
+/// crearlo, no los puso nadie, y listarlos pondria siete lineas por tabla que
+/// en el destino van a estar igual de todos modos.
+const GRANT_SQL: &str = "\
+SELECT g.grantee AS grantee, g.privilege_type AS privilege,
+       g.table_schema || '.' || g.table_name AS object_name,
+       'table' AS object_type,
+       (g.is_grantable = 'YES') AS with_grant
+FROM information_schema.role_table_grants g
+JOIN pg_class c ON c.relname = g.table_name
+JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = g.table_schema
+WHERE g.table_schema NOT IN ('pg_catalog','information_schema')
+  AND g.grantee <> 'PUBLIC'
+  AND g.grantee <> pg_get_userbyid(c.relowner)
+ORDER BY g.grantee, g.table_schema, g.table_name, g.privilege_type";
+
+async fn read_grants(client: &Client) -> DbResult<Vec<Grant>> {
+    let rows = match client.query(GRANT_SQL, &[]).await {
+        Ok(r) => r,
+        // Sin permiso para leer el catalogo de permisos, la lista queda vacia.
+        // Plantarse aqui dejaria sin comparar una base entera por algo que el
+        // usuario ni siquiera pidio mirar.
+        Err(_) => return Ok(Vec::new()),
+    };
+    Ok(rows
+        .iter()
+        .map(|r| Grant {
+            grantee: r.get("grantee"),
+            privilege: r.get("privilege"),
+            object: r.get("object_name"),
+            object_type: r.get("object_type"),
+            with_grant: r.get("with_grant"),
+        })
+        .collect())
+}
+
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
     let tables = read_tables(&client).await?;
@@ -58,6 +392,9 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let indexes = read_indexes(&client).await?;
     let checks = read_checks(&client).await?;
     let triggers = read_triggers(&client).await?;
+    let sequences = read_sequences(&client).await?;
+    let user_types = read_user_types(&client).await?;
+    let grants = read_grants(&client).await?;
     Ok(Schema {
         engine_label: format!("PostgreSQL · {}", cfg.database),
         tables,
@@ -68,6 +405,9 @@ pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
         indexes,
         checks,
         triggers,
+        sequences,
+        user_types,
+        grants,
     })
 }
 
@@ -88,7 +428,9 @@ SELECT
     (NOT a.attnotnull) AS is_nullable,
     pg_get_expr(d.adbin, d.adrelid) AS default_value,
     a.attnum::int AS ordinal,
-    COALESCE(pk.is_pk, false) AS is_primary_key
+    COALESCE(pk.is_pk, false) AS is_primary_key,
+    a.attidentity::text AS identity_kind,
+    a.attgenerated::text AS generated_kind
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid
@@ -103,6 +445,11 @@ WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
   AND n.nspname NOT IN ('pg_catalog','information_schema')
 ORDER BY n.nspname, c.relname, a.attnum";
 
+/// ¿Este valor por defecto es el `nextval(...)` de una columna `serial`?
+fn is_nextval(default: &str) -> bool {
+    default.trim_start().to_ascii_lowercase().starts_with("nextval(")
+}
+
 async fn read_tables(client: &Client) -> DbResult<Vec<Table>> {
     let rows = client.query(TABLES_SQL, &[]).await?;
     let mut order: Vec<String> = Vec::new();
@@ -114,21 +461,72 @@ async fn read_tables(client: &Client) -> DbResult<Vec<Table>> {
         let key = format!("{schema}.{table}");
         if !map.contains_key(&key) {
             order.push(key.clone());
-            map.insert(key.clone(), Table { schema: schema.clone(), name: table.clone(), columns: Vec::new() });
+            map.insert(key.clone(), Table { schema: schema.clone(), name: table.clone(), columns: Vec::new(), pk_name: None });
         }
         if let Some(t) = map.get_mut(&key) {
+            // PostgreSQL marca la identidad en `attidentity`: 'a' = GENERATED
+            // ALWAYS (no se puede escribir a mano), 'd' = GENERATED BY DEFAULT,
+            // '' = ninguna. El inicio y el incremento no están ahí (viven en la
+            // secuencia, que este modelo todavía no lee), así que van en 1.
+            let identity_kind: String = row.get("identity_kind");
+            let default_value: Option<String> = row.get("default_value");
+            // Una columna `serial` NO es una columna de identidad: es un
+            // `DEFAULT nextval(...)` apuntando a una secuencia aparte. Como las
+            // secuencias no se leen, el script copiaba ese DEFAULT y fallaba en
+            // el destino; traducirla a identidad deja una columna que se
+            // autogenera de verdad y sin secuencia suelta que crear.
+            // Una columna generada guarda su expresion en el MISMO sitio que
+            // un valor por defecto, `pg_attrdef`: lo que las distingue es
+            // `attgenerated`, que trae 's' cuando lo es. Sin mirarlo, la
+            // expresion saldria como un DEFAULT y el destino la rechazaria.
+            //
+            // PostgreSQL solo sabe hacerlas guardadas, de ahi el `true` fijo.
+            let generado: String = row.get("generated_kind");
+            let computed = (!generado.trim().is_empty()).then(|| Computed {
+                expression: default_value.clone().unwrap_or_default(),
+                persisted: true,
+            });
+            let default_value = if computed.is_some() { None } else { default_value };
+
+            let (identity, default_value) = match identity_kind.as_str() {
+                "a" => (Some(Identity { seed: 1, increment: 1, always: true }), None),
+                "d" => (Some(Identity::simple()), None),
+                _ if default_value.as_deref().is_some_and(is_nextval) => {
+                    (Some(Identity::simple()), None)
+                }
+                _ => (None, default_value),
+            };
             t.columns.push(Column {
                 name: row.get("column_name"),
                 data_type: row.get("data_type"),
                 is_nullable: row.get("is_nullable"),
-                default_value: row.get("default_value"),
+                default_value,
                 ordinal: row.get("ordinal"),
                 is_primary_key: row.get("is_primary_key"),
+                identity,
+                computed,
             });
         }
     }
+
+    // Nombre de la restricción de PK de cada tabla (hace falta para poder
+    // emitir el DROP CONSTRAINT cuando la clave primaria cambia).
+    for row in &client.query(PK_NAME_SQL, &[]).await? {
+        let key = format!("{}.{}", row.get::<_, String>("schema_name"), row.get::<_, String>("table_name"));
+        if let Some(t) = map.get_mut(&key) {
+            t.pk_name = Some(row.get("pk_name"));
+        }
+    }
+
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())
 }
+
+const PK_NAME_SQL: &str = "\
+SELECT ns.nspname AS schema_name, cl.relname AS table_name, con.conname AS pk_name
+FROM pg_constraint con
+JOIN pg_class cl ON cl.oid = con.conrelid
+JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+WHERE con.contype = 'p' AND ns.nspname NOT IN ('pg_catalog','information_schema')";
 
 const VIEWS_SQL: &str = "\
 SELECT schemaname AS schema_name, viewname AS view_name, definition
@@ -152,7 +550,9 @@ async fn read_routines(client: &Client) -> DbResult<(Vec<Routine>, Vec<Routine>,
         let name: String = row.get("view_name");
         let def: String = row.get("definition");
         let definition = format!("CREATE OR REPLACE VIEW \"{schema}\".\"{name}\" AS {def}");
-        views.push(Routine { schema, name, kind: RoutineKind::View, definition });
+        // PostgreSQL guarda las vistas ya resueltas y no deja quitar una columna
+        // que una vista usa, así que no hay metadatos viejos que refrescar.
+        views.push(Routine { schema, name, kind: RoutineKind::View, definition, references: vec![] });
     }
 
     let mut procedures = Vec::new();
@@ -163,9 +563,9 @@ async fn read_routines(client: &Client) -> DbResult<(Vec<Routine>, Vec<Routine>,
         let kind: String = row.get("kind");
         let definition: String = row.get("definition");
         if kind == "p" {
-            procedures.push(Routine { schema, name, kind: RoutineKind::Procedure, definition });
+            procedures.push(Routine { schema, name, kind: RoutineKind::Procedure, definition, references: vec![] });
         } else {
-            functions.push(Routine { schema, name, kind: RoutineKind::ScalarFunction, definition });
+            functions.push(Routine { schema, name, kind: RoutineKind::ScalarFunction, definition, references: vec![] });
         }
     }
 
@@ -197,7 +597,10 @@ async fn read_foreign_keys(client: &Client) -> DbResult<Vec<ForeignKey>> {
         let to_table = format!("{}.{}", row.get::<_, String>("to_schema"), row.get::<_, String>("to_table"));
         if !map.contains_key(&name) {
             order.push(name.clone());
-            map.insert(name.clone(), ForeignKey { name: name.clone(), from_table, from_columns: Vec::new(), to_table, to_columns: Vec::new() });
+            // PostgreSQL deriva el nombre automático de la tabla y las columnas
+            // (`pedidos_idcliente_fkey`), igual en las dos bases, así que el nombre
+            // sirve para emparejar y no hace falta marcar nada.
+            map.insert(name.clone(), ForeignKey { name: name.clone(), system_named: false, from_table, from_columns: Vec::new(), to_table, to_columns: Vec::new() });
         }
         if let Some(fk) = map.get_mut(&name) {
             fk.from_columns.push(row.get("from_col"));
@@ -209,13 +612,30 @@ async fn read_foreign_keys(client: &Client) -> DbResult<Vec<ForeignKey>> {
 
 const INDEX_SQL: &str = "\
 SELECT ns.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name,
-       ix.indisunique AS is_unique, a.attname AS col_name
+       ix.indisunique AS is_unique, a.attname AS col_name,
+       -- `indkey` trae la clave y DETRAS las columnas del INCLUDE, asi que sin
+       -- esto las incluidas se leian como si fueran parte de la clave.
+       -- `indnkeyatts` dice cuantas son de clave, pero no existe antes de la
+       -- 11; se pide por `to_jsonb` para que alli devuelva NULL en vez de
+       -- romper la lectura entera, y se cae a `indnatts`, que en esas
+       -- versiones es lo correcto porque INCLUDE todavia no existia.
+       (k.ord > COALESCE((to_jsonb(ix) ->> 'indnkeyatts')::int, ix.indnatts)) AS is_included,
+       pg_get_expr(ix.indpred, ix.indrelid) AS filter_def,
+       -- El bit 0 de `indoption` es DESC. El vector va indexado desde 0 y
+       -- `WITH ORDINALITY` cuenta desde 1, de ahi el -1.
+       ((ix.indoption[k.ord - 1] & 1) = 1) AS is_desc,
+       -- Una restriccion UNIQUE no se distingue en `pg_index`: alli es un
+       -- indice unico mas. Lo que la delata es tener fila en `pg_constraint`
+       -- con `contype = 'u'`, que es lo que PostgreSQL mira cuando le piden
+       -- soltarla con DROP CONSTRAINT.
+       (co.oid IS NOT NULL) AS is_unique_constraint
 FROM pg_index ix
 JOIN pg_class i ON i.oid = ix.indexrelid
 JOIN pg_class t ON t.oid = ix.indrelid
 JOIN pg_namespace ns ON ns.oid = t.relnamespace
 JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
 JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+LEFT JOIN pg_constraint co ON co.conindid = ix.indexrelid AND co.contype = 'u'
 WHERE NOT ix.indisprimary AND k.attnum > 0
   AND ns.nspname NOT IN ('pg_catalog','information_schema')
 ORDER BY ns.nspname, t.relname, i.relname, k.ord";
@@ -231,10 +651,30 @@ async fn read_indexes(client: &Client) -> DbResult<Vec<Index>> {
         let key = format!("{schema}.{table}.{iname}");
         if !map.contains_key(&key) {
             order.push(key.clone());
-            map.insert(key.clone(), Index { name: iname.clone(), table: format!("{schema}.{table}"), columns: Vec::new(), is_unique: row.get("is_unique") });
+            map.insert(
+                key.clone(),
+                Index {
+                    prefixes: Vec::new(),
+                    name: iname.clone(),
+                    system_named: false,
+                    table: format!("{schema}.{table}"),
+                    columns: Vec::new(),
+                    is_unique: row.get("is_unique"),
+                    is_constraint: row.get("is_unique_constraint"),
+                    include: Vec::new(),
+                    filter: row.get("filter_def"),
+                    descending: Vec::new(),
+                },
+            );
         }
         if let Some(ix) = map.get_mut(&key) {
-            ix.columns.push(row.get("col_name"));
+            if row.get::<_, Option<bool>>("is_included").unwrap_or(false) {
+                // Una columna INCLUDE no se ordena.
+                ix.include.push(row.get("col_name"));
+            } else {
+                ix.columns.push(row.get("col_name"));
+                ix.descending.push(row.get::<_, Option<bool>>("is_desc").unwrap_or(false));
+            }
         }
     }
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())
@@ -257,6 +697,7 @@ async fn read_checks(client: &Client) -> DbResult<Vec<CheckConstraint>> {
         let table: String = row.get("table_name");
         out.push(CheckConstraint {
             name: row.get("check_name"),
+            system_named: false,
             table: format!("{schema}.{table}"),
             definition: row.get("definition"),
         });
@@ -287,4 +728,89 @@ async fn read_triggers(client: &Client) -> DbResult<Vec<Trigger>> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_de(tls: crate::db::TlsMode) -> ConnectionConfig {
+        ConnectionConfig {
+            engine: crate::db::EngineKind::Postgres,
+            host: "ejemplo.postgres.database.azure.com".into(),
+            port: 5432,
+            database: "alinetwork".into(),
+            user: "lector".into(),
+            password: String::new(),
+            windows_auth: false,
+            tls,
+            ca_file: String::new(),
+            path: String::new(),
+        }
+    }
+
+    /// Contra un servidor no se puede probar aquí, pero el modo SSL que se pide
+    /// sí, y es donde está la decisión.
+    ///
+    /// Esta prueba existe porque esto ya se rompió en silencio: nadie lo fijaba
+    /// y `tokio-postgres` se quedaba en `Prefer`, que se conecta en claro si el
+    /// servidor rechaza el cifrado. Un fallo así no da error, no sale en
+    /// pantalla y no se nota nunca; la única forma de que no vuelva es que algo
+    /// lo mire por nosotros.
+    #[test]
+    fn validando_se_exige_el_cifrado_y_no_hay_vuelta_a_texto_plano() {
+        use crate::db::TlsMode;
+        assert_eq!(pg_config(&cfg_de(TlsMode::Verify)).get_ssl_mode(), SslMode::Require);
+        // Confiando en cualquiera sí se admite el retroceso, igual que en MySQL:
+        // es lo que hace falta para un PostgreSQL local con `ssl = off`.
+        assert_eq!(pg_config(&cfg_de(TlsMode::TrustServer)).get_ssl_mode(), SslMode::Prefer);
+    }
+
+    /// Comparar filas se apoya entero en que el SELECT pida los valores YA en
+    /// texto. Contra un servidor no se puede probar aqui, pero el SQL que se
+    /// arma si, y es donde esta la decision.
+    #[test]
+    fn el_select_de_datos_pide_el_texto_al_motor() {
+        let cols = vec![
+            ("id".to_string(), "integer".to_string()),
+            ("nombre".to_string(), "character varying(80)".to_string()),
+            ("alta".to_string(), "timestamp without time zone".to_string()),
+            ("foto".to_string(), "bytea".to_string()),
+        ];
+        let sql = data_select("public", "cliente", &cols);
+        assert!(sql.contains("\"id\"::text AS \"id\""), "{sql}");
+        assert!(sql.contains("\"nombre\"::text AS \"nombre\""), "{sql}");
+        assert!(sql.contains("\"alta\"::text AS \"alta\""), "{sql}");
+        // El bytea NO va por ::text: daria `\x4142`, y el comparador guarda el
+        // hexadecimal pelado porque el prefijo lo pone luego el generador.
+        assert!(sql.contains("upper(encode(\"foto\", 'hex')) AS \"foto\""), "{sql}");
+        assert!(!sql.contains("\"foto\"::text"), "{sql}");
+        assert!(sql.ends_with("FROM \"public\".\"cliente\""), "{sql}");
+    }
+
+    #[test]
+    fn el_tipo_dice_como_se_entrecomilla_al_escribir_el_insert() {
+        assert!(matches!(postgres_kind("integer"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("numeric(10,2)"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("double precision"), ColumnKind::Numeric));
+        assert!(matches!(postgres_kind("boolean"), ColumnKind::Bool));
+        assert!(matches!(postgres_kind("bytea"), ColumnKind::Blob));
+        assert!(matches!(postgres_kind("character varying(80)"), ColumnKind::Text));
+        assert!(matches!(postgres_kind("uuid"), ColumnKind::Text));
+        // Uno que no conocemos se trata como texto, que es lo que no rompe.
+        assert!(matches!(postgres_kind("jsonb"), ColumnKind::Text));
+    }
+
+    #[test]
+    fn los_nombres_raros_no_rompen_la_consulta() {
+        assert_eq!(quote_ident("cliente"), "\"cliente\"");
+        assert_eq!(quote_ident("con\"comilla"), "\"con\"\"comilla\"");
+        assert_eq!(quote_literal("O'Brien"), "'O''Brien'");
+        assert_eq!(quote_literal("'; DROP TABLE x --"), "'''; DROP TABLE x --'");
+        let sql = DATA_COLS_SQL
+            .replace("{ESQUEMA}", &quote_literal("public"))
+            .replace("{TABLA}", &quote_literal("o'hara"));
+        assert!(sql.contains("c.relname = 'o''hara'"), "{sql}");
+        assert!(!sql.contains('{'), "sin rellenar: {sql}");
+    }
 }

@@ -65,6 +65,36 @@ pub struct SampleRow {
 /// Cuántas filas de diferencia se incluyen en la muestra (para no cargar miles).
 const SAMPLE_CAP: usize = 200;
 
+/// Cuántas filas se leen como mucho de una tabla para comparar datos.
+///
+/// Vivía en el lector de SQLite, que es el único que hay escrito. Pero el tope
+/// no es un detalle de SQLite: es lo que impide que una tabla de millones de
+/// filas se cargue entera en memoria DOS VECES, una por cada lado. El día que
+/// se escriba el lector de PostgreSQL, quien lo escriba no tiene por qué saber
+/// que en otro fichero había un número; aquí lo encuentra.
+pub const DATA_ROW_CAP: i64 = 100_000;
+
+/// Cuántas sentencias del script se guardan en memoria.
+///
+/// Un comparador que encuentra un millón de diferencias no tiene por qué
+/// devolver un script de cientos de megas: ese texto se serializa entero para
+/// cruzar el puente hacia la interfaz, y ahí es donde el programa se cae. Las
+/// CUENTAS siguen siendo exactas —se cuentan todas las diferencias—; lo que se
+/// corta es el texto, y el propio script lo dice.
+pub const DML_STMT_CAP: usize = 20_000;
+
+impl DataTable {
+    /// La tabla que no se leyó porque no cabía.
+    ///
+    /// Se devuelve con las columnas y la clave puestas y SIN filas: la interfaz
+    /// quiere seguir sabiendo qué tabla es y qué forma tiene, y comparar con
+    /// cero filas diría que sobra todo lo del otro lado, que es peor que no
+    /// comparar. `truncated` es lo que hace que no se compare.
+    pub fn too_big(table: &str, columns: Vec<DataColumn>, pk: Vec<String>) -> Self {
+        DataTable { table: table.to_string(), columns, pk, rows: Vec::new(), truncated: true }
+    }
+}
+
 /// Resultado de comparar los datos de una tabla entre A y B.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DataComparison {
@@ -86,6 +116,10 @@ pub struct DataComparison {
     pub sample: Vec<SampleRow>,
     /// Script DML para dejar los datos de B iguales que los de A.
     pub dml: String,
+    /// El script se cortó en `DML_STMT_CAP` sentencias. Las cuentas de arriba
+    /// siguen siendo las de verdad; lo que no está entero es el texto.
+    #[serde(default)]
+    pub dml_truncated: bool,
     #[serde(default)]
     pub truncated: bool,
     /// Mensaje informativo cuando no se puede comparar (sin PK, tabla enorme…).
@@ -121,7 +155,8 @@ fn literal(d: Dialect, kind: ColumnKind, value: &Option<String>) -> String {
         ColumnKind::Blob => match d {
             Dialect::SqlServer => format!("0x{s}"),
             Dialect::Postgres => format!("'\\x{s}'"),
-            Dialect::Sqlite => format!("X'{s}'"),
+            // MySQL/MariaDB entienden la misma forma estándar que SQLite.
+            Dialect::Sqlite | Dialect::MySql => format!("X'{s}'"),
         },
         ColumnKind::Text => format!("'{}'", s.replace('\'', "''")),
     }
@@ -137,12 +172,81 @@ fn qname(d: Dialect, table: &str) -> String {
 }
 
 /// Clave de emparejamiento de una fila a partir de las columnas de la PK.
-fn row_key(row: &[Option<String>], pk_idx: &[usize]) -> String {
+/// El valor escrito de UNA sola manera, para poder compararlo entre motores.
+///
+/// Las filas se comparan como texto, y cada motor escribe el mismo valor a su
+/// manera: un booleano es `t` en PostgreSQL y `1` en los otros tres, y un
+/// `decimal(18,2)` sale `1.50` en unos y `1.5` en otros. Sin esto, comparar dos
+/// motores distintos decia que TODAS las filas eran diferentes, que es peor que
+/// no comparar: parece una respuesta.
+///
+/// Lo que NO se toca es el texto. Un espacio al final de un `varchar` es un
+/// dato, no un adorno, y recortarlo diria que dos filas distintas son iguales
+/// —que es el error grave aqui: el otro solo molesta con un UPDATE de mas—.
+fn normalized(kind: ColumnKind, v: &Option<String>) -> Option<String> {
+    let s = v.as_deref()?;
+    Some(match kind {
+        // `t`, `true`, `1`, `yes`: lo mismo dicho de cuatro maneras.
+        ColumnKind::Bool => {
+            let truthy = matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "t" | "yes" | "y");
+            if truthy { "1".into() } else { "0".into() }
+        }
+        // El hexadecimal, siempre en mayusculas. Los lectores ya lo piden asi,
+        // pero una comparacion guardada de antes puede traerlo en minusculas.
+        ColumnKind::Blob => s.trim().to_ascii_uppercase(),
+        ColumnKind::Numeric => normalized_number(s),
+        ColumnKind::Text => s.to_string(),
+    })
+}
+
+/// Un numero sin las diferencias que son solo de escritura.
+///
+/// `1.50` y `1.5` son el mismo numero, y `+7`, `7` y `007` tambien. Lo que NO se
+/// hace es convertirlo a `f64` para compararlo: un `decimal(38,10)` no cabe
+/// exacto en un flotante, y dos valores que el motor distingue acabarian siendo
+/// el mismo. Se limpia el TEXTO y nada mas; lo que no tenga esta forma se deja
+/// tal cual, que es lo seguro.
+fn normalized_number(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let (signo, resto) = match t.as_bytes()[0] {
+        b'-' => ("-", &t[1..]),
+        b'+' => ("", &t[1..]),
+        _ => ("", t),
+    };
+    // Solo digitos y como mucho un punto. Un `1e3`, un `NaN` o una fecha mal
+    // clasificada se quedan como estan.
+    if resto.is_empty() || !resto.bytes().all(|c| c.is_ascii_digit() || c == b'.') || resto.matches('.').count() > 1 {
+        return t.to_string();
+    }
+    let (mut ent, dec) = match resto.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (resto, ""),
+    };
+    // Ceros de delante: `007` es `7`. Pero no se deja vacio.
+    ent = ent.trim_start_matches('0');
+    let ent = if ent.is_empty() { "0" } else { ent };
+    // Ceros de detras de la coma: `1.50` es `1.5`, y `1.00` es `1`.
+    let dec = dec.trim_end_matches('0');
+    let n = if dec.is_empty() { ent.to_string() } else { format!("{ent}.{dec}") };
+    // `-0` es `0`: el signo de un cero no distingue nada.
+    if n == "0" {
+        return n;
+    }
+    format!("{signo}{n}")
+}
+
+fn row_key(columns: &[DataColumn], row: &[Option<String>], pk_idx: &[usize]) -> String {
     pk_idx
         .iter()
-        .map(|&i| match row.get(i) {
-            Some(Some(v)) => format!("v:{v}"),
-            _ => "NULL".to_string(),
+        .map(|&i| {
+            let kind = columns.get(i).map(|c| c.kind).unwrap_or(ColumnKind::Text);
+            match normalized(kind, row.get(i).unwrap_or(&None)) {
+                Some(v) => format!("v:{v}"),
+                None => "NULL".to_string(),
+            }
         })
         .collect::<Vec<_>>()
         .join("\u{1}")
@@ -228,19 +332,25 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
 
     out.columns = left.columns.iter().map(|c| c.name.clone()).collect();
 
-    let rmap: BTreeMap<String, &Vec<Option<String>>> = right.rows.iter().map(|r| (row_key(r, &rpk), r)).collect();
+    let rmap: BTreeMap<String, &Vec<Option<String>>> = right.rows.iter().map(|r| (row_key(&right.columns, r, &rpk), r)).collect();
 
     let mut left_keys: BTreeSet<String> = BTreeSet::new();
     let mut inserts = String::new();
     let mut updates = String::new();
+    // Una sola cuenta para los tres bloques: lo que se escribe es el PRINCIPIO
+    // del script entero, no un trozo de cada parte.
+    let mut escritas = 0usize;
 
     for lrow in &left.rows {
-        let k = row_key(lrow, &lpk);
+        let k = row_key(&left.columns, lrow, &lpk);
         left_keys.insert(k.clone());
         match rmap.get(&k) {
             None => {
                 out.only_in_left += 1;
-                let _ = writeln!(inserts, "{}", insert_stmt(d, left, lrow));
+                if escritas < DML_STMT_CAP {
+                    let _ = writeln!(inserts, "{}", insert_stmt(d, left, lrow));
+                    escritas += 1;
+                }
                 if out.sample.len() < SAMPLE_CAP {
                     out.sample.push(SampleRow { op: "insert".into(), cells: lrow.clone(), old_cells: None });
                 }
@@ -248,7 +358,10 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
             Some(rrow) => {
                 if row_values_differ(left, right, lrow, rrow, &ridx) {
                     out.different += 1;
-                    let _ = writeln!(updates, "{}", update_stmt(d, left, lrow, &lpk));
+                    if escritas < DML_STMT_CAP {
+                        let _ = writeln!(updates, "{}", update_stmt(d, left, lrow, &lpk));
+                        escritas += 1;
+                    }
                     if out.sample.len() < SAMPLE_CAP {
                         // Valores actuales de B, reordenados al orden de columnas de A.
                         let old = left
@@ -267,10 +380,13 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
 
     let mut deletes = String::new();
     for rrow in &right.rows {
-        let k = row_key(rrow, &rpk);
+        let k = row_key(&right.columns, rrow, &rpk);
         if !left_keys.contains(&k) {
             out.only_in_right += 1;
-            let _ = writeln!(deletes, "{}", delete_stmt_right(d, left, rrow, &rpk));
+            if escritas < DML_STMT_CAP {
+                let _ = writeln!(deletes, "{}", delete_stmt_right(d, left, rrow, &rpk));
+                escritas += 1;
+            }
             if out.sample.len() < SAMPLE_CAP {
                 // Reordenamos la fila de B al orden de columnas de A para la cuadrícula.
                 let cells = left
@@ -283,6 +399,7 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
         }
     }
 
+    out.dml_truncated = escritas < out.only_in_left + out.different + out.only_in_right;
     out.dml = assemble_dml(d, left, &inserts, &updates, &deletes, &out);
     out
 }
@@ -322,14 +439,19 @@ fn row_values_differ(left: &DataTable, right: &DataTable, lrow: &[Option<String>
         }
         match ridx.get(c.name.as_str()) {
             Some(&j) => {
-                if lrow.get(i).unwrap_or(&None) != rrow.get(j).unwrap_or(&None) {
+                // Normalizados los DOS, y cada uno con SU clase: la del destino
+                // puede no ser la misma —un booleano de PostgreSQL es un
+                // `tinyint(1)` en MySQL— y comparar `t` contra `1` a pelo diría
+                // que la fila cambió.
+                let kl = c.kind;
+                let kr = right.columns.get(j).map(|x| x.kind).unwrap_or(kl);
+                if normalized(kl, lrow.get(i).unwrap_or(&None)) != normalized(kr, rrow.get(j).unwrap_or(&None)) {
                     return true;
                 }
             }
             None => return true,
         }
     }
-    let _ = right; // sólo se usa right.columns vía ridx
     false
 }
 
@@ -338,13 +460,23 @@ fn assemble_dml(d: Dialect, dt: &DataTable, inserts: &str, updates: &str, delete
     let _ = writeln!(out, "-- ============================================================");
     let _ = writeln!(out, "-- Sincronización de DATOS generada por Schemir");
     let _ = writeln!(out, "-- Tabla: {}  ·  Motor destino: {}", dt.table, d.label());
-    let _ = writeln!(out, "-- Deja los datos del DESTINO (B) iguales que los del ORIGEN (A)");
+    let _ = writeln!(out, "-- Deja los datos del DESTINO iguales que los del ORIGEN");
     let _ = writeln!(out, "-- (!) Revísalo y respalda el destino antes de ejecutarlo.");
     let _ = writeln!(out, "-- ============================================================\n");
 
     if cmp.only_in_left == 0 && cmp.only_in_right == 0 && cmp.different == 0 {
         let _ = writeln!(out, "-- Sin diferencias de datos: las filas ya coinciden.");
         return out;
+    }
+    // Va en el SCRIPT y no solo en la pantalla: quien copie este texto y lo
+    // ejecute tiene que leer aquí mismo por qué su destino se quedó a medias,
+    // sin tener que volver al programa a preguntarlo.
+    if cmp.dml_truncated {
+        let total = cmp.only_in_left + cmp.different + cmp.only_in_right;
+        let _ = writeln!(out, "-- (!) CORTADO: aquí van {DML_STMT_CAP} sentencias de {total}.");
+        let _ = writeln!(out, "--     Las cuentas de arriba sí son las de verdad; el texto no.");
+        let _ = writeln!(out, "--     Ejecutarlo deja el destino A MEDIAS: vuelve a comparar");
+        let _ = writeln!(out, "--     después para generar lo que falte.\n");
     }
     if !inserts.is_empty() {
         let _ = write!(out, "-- ─── Filas nuevas (solo en A) ───\n{inserts}\n");
@@ -360,6 +492,128 @@ fn assemble_dml(d: Dialect, dt: &DataTable, inserts: &str, updates: &str, delete
 
 #[cfg(test)]
 mod tests {
+    /// Una tabla de datos con las clases dadas.
+    fn tabla(clases: &[(&str, ColumnKind)], pk: &[&str], filas: Vec<Vec<Option<String>>>) -> DataTable {
+        DataTable {
+            table: "dbo.pedido".into(),
+            columns: clases.iter().map(|(n, k)| DataColumn { name: n.to_string(), kind: *k }).collect(),
+            pk: pk.iter().map(|x| x.to_string()).collect(),
+            rows: filas,
+            truncated: false,
+        }
+    }
+
+    fn v(x: &str) -> Option<String> {
+        Some(x.to_string())
+    }
+
+    #[test]
+    fn un_booleano_dicho_de_cuatro_maneras_es_el_mismo() {
+        // `t` en PostgreSQL, `1` en los otros tres. Sin normalizar, comparar dos
+        // motores distintos decia que TODAS las filas eran diferentes.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Bool)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("t")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("1")]]);
+        let r = compare_table_data(&a, &b, Dialect::SqlServer);
+        assert_eq!(r.different, 0, "{r:?}");
+        assert!(r.dml.trim().is_empty() || !r.dml.contains("UPDATE"), "{}", r.dml);
+        // Y uno que de VERDAD cambia si sale.
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("f")]]);
+        let r2 = compare_table_data(&a, &c, Dialect::SqlServer);
+        assert_eq!(r2.different, 1, "{r2:?}");
+    }
+
+    #[test]
+    fn un_decimal_escrito_con_otros_ceros_es_el_mismo_numero() {
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("total", ColumnKind::Numeric)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("1.50")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("1.5")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 0);
+        // Y `1.00` contra `1`.
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("1.00")]]);
+        let dd = tabla(cols, &["id"], vec![vec![v("1"), v("1")]]);
+        assert_eq!(compare_table_data(&c, &dd, Dialect::SqlServer).different, 0);
+        // Pero `1.5` y `1.6` no.
+        let e = tabla(cols, &["id"], vec![vec![v("1"), v("1.6")]]);
+        assert_eq!(compare_table_data(&a, &e, Dialect::SqlServer).different, 1);
+    }
+
+    #[test]
+    fn la_clave_tambien_se_normaliza_para_emparejar() {
+        // Si no, una fila con la clave escrita distinto no se emparejaria: el
+        // script la insertaria otra vez y chocaria contra la que ya esta.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("nombre", ColumnKind::Text)];
+        let a = tabla(cols, &["id"], vec![vec![v("007"), v("Ana")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("7"), v("Ana")]]);
+        let r = compare_table_data(&a, &b, Dialect::SqlServer);
+        assert_eq!(r.only_in_left, 0, "la insertaria de nuevo: {r:?}");
+        assert_eq!(r.only_in_right, 0, "{r:?}");
+        assert_eq!(r.different, 0, "{r:?}");
+    }
+
+    #[test]
+    fn el_texto_no_se_toca() {
+        // Un espacio al final de un `varchar` es un dato, no un adorno.
+        // Recortarlo diria que dos filas DISTINTAS son iguales, que es el error
+        // grave: el otro solo molesta con un UPDATE de mas.
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("nombre", ColumnKind::Text)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("Ana ")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("Ana")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 1);
+    }
+
+    #[test]
+    fn un_binario_en_minusculas_es_el_mismo() {
+        let cols: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("foto", ColumnKind::Blob)];
+        let a = tabla(cols, &["id"], vec![vec![v("1"), v("4142")]]);
+        let b = tabla(cols, &["id"], vec![vec![v("1"), v("4142")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::SqlServer).different, 0);
+        let c = tabla(cols, &["id"], vec![vec![v("1"), v("4142ab")]]);
+        let dd = tabla(cols, &["id"], vec![vec![v("1"), v("4142AB")]]);
+        assert_eq!(compare_table_data(&c, &dd, Dialect::SqlServer).different, 0);
+    }
+
+    #[test]
+    fn la_clase_de_cada_lado_puede_ser_distinta() {
+        // Un booleano de PostgreSQL es un `tinyint(1)` en MySQL, que el lector
+        // de alli clasifica como Bool igual; pero si un lado lo trajera como
+        // numero, comparar `t` contra `1` a pelo diria que la fila cambio.
+        let izq: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Bool)];
+        let der: &[(&str, ColumnKind)] = &[("id", ColumnKind::Numeric), ("activo", ColumnKind::Numeric)];
+        let a = tabla(izq, &["id"], vec![vec![v("1"), v("true")]]);
+        let b = tabla(der, &["id"], vec![vec![v("1"), v("1")]]);
+        assert_eq!(compare_table_data(&a, &b, Dialect::MySql).different, 0);
+    }
+
+    #[test]
+    fn lo_que_no_parece_un_numero_se_deja_como_esta() {
+        // Un `1e3`, un `NaN` o una fecha mal clasificada: tocarlos seria
+        // arriesgarse a decir que dos valores distintos son el mismo.
+        assert_eq!(normalized_number("1e3"), "1e3");
+        assert_eq!(normalized_number("NaN"), "NaN");
+        assert_eq!(normalized_number("2024-01-15"), "2024-01-15");
+        assert_eq!(normalized_number("1.2.3"), "1.2.3");
+        assert_eq!(normalized_number(""), "");
+        // Y los que si lo parecen.
+        assert_eq!(normalized_number("007"), "7");
+        assert_eq!(normalized_number("+7"), "7");
+        assert_eq!(normalized_number("-0"), "0");
+        assert_eq!(normalized_number("-0.00"), "0");
+        assert_eq!(normalized_number("0.50"), "0.5");
+        assert_eq!(normalized_number("-1.250"), "-1.25");
+        assert_eq!(normalized_number(".5"), "0.5");
+    }
+
+    #[test]
+    fn un_decimal_grande_no_pasa_por_coma_flotante() {
+        // Un `decimal(38,10)` no cabe exacto en un flotante: convertirlo para
+        // compararlo haria que dos valores que el motor DISTINGUE acabaran
+        // siendo el mismo.
+        let a = "12345678901234567890.1234567891";
+        let b = "12345678901234567890.1234567892";
+        assert_ne!(normalized_number(a), normalized_number(b));
+    }
+
     use super::*;
 
     fn num(n: &str) -> Option<String> {
@@ -446,5 +700,70 @@ mod tests {
         let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
         assert!(c.dml.contains("'O''Brien'"), "{}", c.dml);
+    }
+
+    #[test]
+    fn el_script_se_corta_pero_las_cuentas_no() {
+        // Mas diferencias de las que caben en el texto: lo que se recorta es el
+        // script, nunca el recuento, porque el recuento es la respuesta a «¿que
+        // hay distinto?» y el script solo una de las formas de arreglarlo.
+        let de_mas = 37;
+        let filas: Vec<Vec<Option<String>>> = (0..DML_STMT_CAP + de_mas)
+            .map(|i| vec![num(&i.to_string()), txt("Ana")])
+            .collect();
+        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let c = compare_table_data(&a, &b, Dialect::Sqlite);
+
+        assert_eq!(c.only_in_left, DML_STMT_CAP + de_mas, "la cuenta es la de verdad");
+        assert!(c.dml_truncated);
+        let sentencias = c.dml.matches("INSERT INTO").count();
+        assert_eq!(sentencias, DML_STMT_CAP, "el texto se queda en el tope");
+        assert!(c.dml.contains("CORTADO"), "el script tiene que decirlo el mismo");
+        // Y lo que hay escrito son sentencias ENTERAS: cortar a mitad de un
+        // INSERT daria un script que el motor rechaza en la ultima linea.
+        assert_eq!(c.dml.matches(");").count(), DML_STMT_CAP);
+    }
+
+    #[test]
+    fn el_script_entero_no_avisa_de_nada() {
+        let filas: Vec<Vec<Option<String>>> = (0..5).map(|i| vec![num(&i.to_string()), txt("Ana")]).collect();
+        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let c = compare_table_data(&a, &b, Dialect::Sqlite);
+        assert!(!c.dml_truncated);
+        assert!(!c.dml.contains("CORTADO"));
+        assert_eq!(c.dml.matches("INSERT INTO").count(), 5);
+    }
+
+    #[test]
+    fn la_tabla_que_no_cabe_no_se_compara() {
+        // `too_big` conserva columnas y clave: la interfaz sigue sabiendo que
+        // tabla es. Lo que no puede pasar es que se compare contra cero filas,
+        // porque entonces diria que sobra TODO lo del otro lado.
+        let grande = DataTable::too_big("main.t", cols(), vec!["id".into()]);
+        assert!(grande.truncated);
+        assert_eq!(grande.pk, vec!["id".to_string()]);
+        assert!(grande.rows.is_empty());
+
+        let b = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: vec![vec![num("1"), txt("Ana")]],
+            truncated: false,
+        };
+        let c = compare_table_data(&grande, &b, Dialect::Sqlite);
+        assert!(c.truncated);
+        assert_eq!(c.only_in_right, 0, "no puede decir que sobra lo que no ha leido");
+        assert!(!c.note.is_empty());
+    }
+
+    #[test]
+    fn el_tope_de_filas_es_del_nucleo_y_no_de_un_motor() {
+        // Si alguien lo baja a cero o lo quita, esta prueba lo dice: el tope es
+        // lo unico que impide cargar dos tablas enteras en memoria.
+        assert!(DATA_ROW_CAP > 0);
+        assert!(DATA_ROW_CAP <= 1_000_000, "un tope que no acota no es un tope");
     }
 }
