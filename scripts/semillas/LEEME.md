@@ -28,6 +28,16 @@ docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<c
 docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres.sql
 ```
 
+## Las pruebas se siembran solas
+
+No hace falta sembrar a mano para correrlas: las pruebas de filas **leen estos
+mismos archivos** y los aplican, y las del guardia y la identidad se preparan su
+escenario en cada pasada. Eso último hace falta justamente por lo que
+descubrieron: en MySQL no hay vuelta atrás, así que una prueba que dependiera de
+una siembra hecha fuera solo valdría la primera vez.
+
+Los comandos de arriba siguen sirviendo para mirar los datos a mano.
+
 ## Correr las pruebas
 
 Van marcadas `#[ignore]`, así que `cargo test` normal no las toca. El servidor

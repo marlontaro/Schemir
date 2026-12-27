@@ -844,6 +844,204 @@ mod tests {
 
     const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::MySql;
 
+    fn cfg_del_guardia() -> Option<ConnectionConfig> {
+        let mut c = cfg_del_entorno()?;
+        // En MySQL el «esquema» ES la base.
+        c.database = "guardia".into();
+        Some(c)
+    }
+
+    async fn cuenta_filas(cfg: &ConnectionConfig, tabla: &str) -> i64 {
+        let mut conn = connect(cfg).await.expect("no se pudo conectar");
+        conn.query_first::<i64, _>(format!("SELECT COUNT(*) FROM guardia.{tabla}"))
+            .await.expect("no se pudo contar").unwrap_or(-1)
+    }
+
+    // MySQL hace COMMIT implicito en cada DDL, asi que lo anterior NO se
+    // revierte: `apply_script` manda las sentencias una a una y no hay
+    // transaccion que deshacer. Queda fijado para que, si algun dia se envuelve
+    // en una transaccion, esta prueba avise de que la promesa cambio.
+    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = Some(false); }
+
+    /// Inserta dando solo el nombre y devuelve el id que puso el motor.
+    async fn inserta_sin_id(cfg: &ConnectionConfig, tabla: &str) -> i64 {
+        let mut conn = connect(cfg).await.expect("no se pudo conectar");
+        conn.query_drop(format!("INSERT INTO guardia.{tabla} (nombre) VALUES ('sin id')"))
+            .await.expect("el INSERT sin id falló: la identidad no quedó puesta");
+        conn.query_first::<i64, _>(format!("SELECT MAX(id) FROM guardia.{tabla}"))
+            .await.expect("no se pudo leer el id").unwrap_or(-1)
+    }
+
+    /// El DDL de identidad, APLICADO de verdad.
+    ///
+    /// Que el SQL se genere bien ya estaba cubierto por pruebas de mesa. Lo que
+    /// no se había visto nunca es que el motor lo ACEPTE y que, después, numere
+    /// solo. Eso último es la prueba de verdad: una columna puede quedar
+    /// marcada como identidad en el catálogo y aun así no servir para nada si
+    /// el DDL se aplicó a medias.
+    ///
+    /// La tabla se la prepara ella misma: `sin_identidad`, vacía y con un `id`
+    /// que NO se autogenera.
+    #[tokio::test]
+    #[ignore]
+    async fn el_ddl_de_identidad_se_aplica_y_el_motor_numera_solo() {
+        let cfg = match cfg_del_guardia() {
+            Some(c) => c,
+            None => { println!("sin servidor: no se hace nada"); return; }
+        };
+        prepara_escenario(&cfg).await;
+
+        let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+        let mut origen = destino.clone();
+        let mut encontrada = false;
+        for t in origen.tables.iter_mut().filter(|t| t.name == "sin_identidad") {
+            for c in t.columns.iter_mut().filter(|c| c.name == "id") {
+                c.identity = Some(schemir_core::Identity { seed: 1, increment: 1, always: false });
+                encontrada = true;
+            }
+        }
+        assert!(encontrada, "falta la tabla sin_identidad tras preparar el escenario");
+
+        let o = schemir_core::CompareOptions { block_on_data_loss: true, ..Default::default() };
+        let script = schemir_core::generate_sync_script_opts(&origen, &destino, DIALECTO, &o);
+        println!("--- script ---\n{}\n--------------", script.trim());
+
+        apply_script(&cfg, &script).await.expect("el motor RECHAZO el DDL de identidad");
+
+        // 1) El catálogo lo ve.
+        let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
+        let id = despues.tables.iter().find(|t| t.name == "sin_identidad")
+            .expect("falta sin_identidad")
+            .columns.iter().find(|c| c.name == "id").expect("falta id").clone();
+        assert!(id.identity.is_some(), "el DDL se aplicó pero la columna no quedó como identidad");
+
+        // 2) Y, que es lo que de verdad importa, el motor numera solo.
+        let n = inserta_sin_id(&cfg, "sin_identidad").await;
+        assert!(n > 0, "la identidad no numera: el id salió {n}");
+        println!("insertada sin dar el id → quedó id={n}");
+    }
+
+    /// Deja el escenario como lo necesitan las dos pruebas de abajo.
+    ///
+    /// Se rehace en cada pasada a proposito: en MySQL no hay vuelta atras, asi
+    /// que una prueba que dependiera de una siembra hecha fuera solo valdria la
+    /// primera vez. Que una prueba se pueda repetir no es un lujo; si no, lo
+    /// que dice la segunda vez no significa nada.
+    async fn prepara_escenario(cfg: &ConnectionConfig) {
+        let mut sin_base = cfg.clone();
+        sin_base.database = String::new();
+        let mut conn = connect(&sin_base).await.expect("no se pudo conectar");
+        for sql in ["DROP DATABASE IF EXISTS guardia", "CREATE DATABASE guardia"] {
+            conn.query_drop(sql).await.unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
+        }
+        for sql in [
+            "DROP TABLE IF EXISTS guardia.con_filas",
+            "DROP TABLE IF EXISTS guardia.antes",
+            "DROP TABLE IF EXISTS guardia.sin_identidad",
+            "CREATE TABLE guardia.con_filas (id INT NOT NULL PRIMARY KEY, sobra VARCHAR(60))",
+            "INSERT INTO guardia.con_filas VALUES (1, 'dato que no se puede perder')",
+            "CREATE TABLE guardia.antes (n INT)",
+            "CREATE TABLE guardia.sin_identidad (id INT NOT NULL PRIMARY KEY, nombre VARCHAR(40))",
+        ] {
+            conn.query_drop(sql).await.unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
+        }
+    }
+
+    /// El guardia de pérdida de datos, APLICADO de verdad.
+    ///
+    /// Hasta ahora solo estaba comprobado el SQL que se genera, que es como
+    /// comprobar que el freno está puesto sin pisarlo nunca. Aquí se pisa: se
+    /// lee el esquema del servidor, se le pide a Schemir el script que quitaría
+    /// una columna CON DATOS, y se aplica. Tiene que fallar, y la columna tiene
+    /// que seguir ahí.
+    ///
+    /// El escenario se lo prepara ella misma: `con_filas` con una fila y una
+    /// columna `sobra` que sobra, y `antes` vacía, que sirve para la segunda
+    /// pregunta —si lo que el script hizo ANTES de toparse con el guardia se
+    /// revierte o se queda—.
+    #[tokio::test]
+    #[ignore]
+    async fn el_guardia_de_perdida_de_datos_para_el_script_de_verdad() {
+        let cfg = match cfg_del_guardia() {
+            Some(c) => c,
+            None => { println!("sin servidor: no se hace nada"); return; }
+        };
+        prepara_escenario(&cfg).await;
+
+        // El destino es lo que hay en el servidor. El origen es lo que
+        // queremos: `con_filas` sin `sobra`, y `antes` con una columna nueva
+        // que no pone en riesgo nada.
+        let destino = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+        let mut origen = destino.clone();
+        for t in origen.tables.iter_mut() {
+            if t.name == "con_filas" {
+                t.columns.retain(|c| c.name != "sobra");
+            } else if t.name == "antes" {
+                let mut nueva = t.columns[0].clone();
+                nueva.name = "marca".into();
+                nueva.ordinal = 900;
+                nueva.is_nullable = true;
+                t.columns.push(nueva);
+            }
+        }
+
+        let o = schemir_core::CompareOptions { block_on_data_loss: true, ..Default::default() };
+        let script = schemir_core::generate_sync_script_opts(&origen, &destino, DIALECTO, &o);
+        assert!(script.contains("DROP COLUMN"), "el script no trae el DROP:\n{script}");
+        assert!(script.to_lowercase().contains("marca"), "el script no trae el ADD:\n{script}");
+
+        // Que el inofensivo vaya ANTES del guardia es lo que hace que la
+        // segunda pregunta tenga sentido.
+        let i_add = script.to_lowercase().find("marca").unwrap_or(usize::MAX);
+        let i_drop = script.find("DROP COLUMN").unwrap_or(0);
+        println!("el ADD va {} del DROP", if i_add < i_drop { "ANTES" } else { "DESPUES" });
+
+        let r = apply_script(&cfg, &script).await;
+        assert!(r.is_err(), "EL GUARDIA NO PARO EL SCRIPT, se aplicó entero: {r:?}");
+        println!("paró con: {}", r.unwrap_err().to_string().lines().next().unwrap_or(""));
+
+        // Lo que de verdad importa: el dato sigue ahí.
+        let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
+        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n)
+            .unwrap_or_else(|| panic!("falta la tabla {n}")).clone();
+        assert!(tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
+                "el guardia no frenó el DROP: la columna con datos se perdió");
+        let filas = cuenta_filas(&cfg, "con_filas").await;
+        assert_eq!(filas, 1, "la fila no está: se perdieron datos");
+
+        // Y la segunda pregunta, que se reporta en vez de afirmarse: lo que
+        // pasó antes del guardia, ¿se revirtió?
+        let se_quedo = tabla("antes").columns.iter().any(|c| c.name == "marca");
+        println!("lo de ANTES del guardia: la columna «marca» {}",
+                 if se_quedo { "SE QUEDO APLICADA (no hubo vuelta atras)" } else { "se revirtio" });
+        REVIERTE_LO_ANTERIOR.with(|esperado| {
+            if let Some(esp) = *esperado {
+                assert_eq!(!se_quedo, esp,
+                    "cambió si este motor revierte lo anterior o no; estaba documentado al revés");
+            }
+        });
+    }
+
+    /// Aplica la semilla del repositorio, para que la prueba de abajo no
+    /// dependa de que alguien la haya corrido a mano.
+    ///
+    /// Se lee del archivo en vez de copiarla aqui para que haya UNA sola
+    /// definicion del escenario: la que esta en `scripts/semillas/` y que el
+    /// LEEME explica. Dos copias se separan, y la que se separa en silencio es
+    /// siempre la que no estas mirando.
+    async fn siembra_las_filas(cfg: &ConnectionConfig) {
+        let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql.sql");
+        let sql = std::fs::read_to_string(ruta)
+            .unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        let mut sin_base = cfg.clone();
+        sin_base.database = String::new();
+        let mut conn = connect(&sin_base).await.expect("no se pudo conectar");
+        for stmt in split_statements(&sql) {
+            conn.query_drop(stmt.as_str()).await
+                .unwrap_or_else(|e| panic!("sembrando «{}»: {e}", &stmt[..stmt.len().min(60)]));
+        }
+    }
+
     /// Lo que un servidor de verdad devuelve al leer FILAS.
     ///
     /// `prueba_a` y `prueba_b` son identicas a proposito: cualquier diferencia
@@ -857,6 +1055,7 @@ mod tests {
             Some(c) => c,
             None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
         };
+        siembra_las_filas(&cfg).await;
         cfg.database = "prueba_a".into();
         let a = read_table_data(&cfg, "prueba_a.tipos").await.expect("no se pudo leer A");
         cfg.database = "prueba_b".into();
@@ -907,6 +1106,18 @@ mod tests {
             None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
         };
         let e = read_schema(&cfg).await.expect("no se pudo leer el esquema");
+        // Esta prueba necesita el escenario «tienda», que se sembró a mano en su
+        // día y NUNCA entró al repositorio: dos bases, columna generada, foráneas
+        // cruzadas, índice por prefijo, disparador, procedimiento con IN/OUT. Sin
+        // él la prueba revienta en cualquier servidor que no sea aquel, o sea en
+        // todos menos uno, y una prueba que solo corre en una máquina no es una
+        // prueba: es un recuerdo. Mientras la semilla no esté en
+        // `scripts/semillas/`, se avisa y se sale, que es lo único honesto que
+        // se puede hacer aquí sin inventarse el escenario.
+        if !e.tables.iter().any(|t| t.qualified_name() == "tienda.cliente") {
+            println!("falta el escenario «tienda», que no está en scripts/semillas/: no se comprueba nada");
+            return;
+        }
         let tabla = |q: &str| e.tables.iter().find(|t| t.qualified_name() == q)
             .unwrap_or_else(|| panic!("falta la tabla {q}")).clone();
         let col = |t: &Table, n: &str| t.columns.iter().find(|c| c.name == n)
