@@ -320,7 +320,7 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
   position: sticky; top: var(--topbar-h, 63px); z-index: 6;
   display: flex; align-items: center; gap: 16px;
   margin: -10px -8px 0; padding: 6px 8px 0;
-  background: var(--topbar-bg); backdrop-filter: blur(14px);
+  background: var(--bg);
 }
 .cmp-top .btn.ghost { flex: 0 0 auto; }
 .cmp-top .tabs { margin-bottom: 0; flex: 1 1 auto; }
@@ -341,7 +341,7 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 #tab-diff > .toolbar {
   position: sticky; top: var(--cmp-top-h, 110px); z-index: 5;
   margin: 0 -8px 10px; padding: 10px 8px;
-  background: var(--topbar-bg); backdrop-filter: blur(14px);
+  background: var(--bg);
 }
 .filters { display: flex; gap: 7px; flex-wrap: wrap; }
 .chip {
@@ -382,11 +382,19 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .spacer { flex: 1; }
 .row-check, .row-check-spacer { flex: 0 0 auto; width: 16px; }
 .row-check { height: 16px; cursor: pointer; accent-color: var(--accent); }
-.sel-bar { display: flex; align-items: center; gap: 9px; }
+.sel-bar { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
 .sel-bar[hidden] { display: none; }
-.sel-master { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; }
+/* Sin `nowrap`, «Sincronizar todo» se partía en dos líneas y se metía debajo
+   de su propia casilla. Son etiquetas de dos palabras al lado de un control:
+   o caben enteras o la fila entera se va abajo, pero partidas no valen. */
+.sel-master {
+  /* `flex-direction: row` es obligatorio: la regla global
+     `label { display: flex; flex-direction: column }` está para los campos
+     del formulario, donde el rótulo va encima, y aquí ponía la casilla sobre
+     su propio texto. Es la misma piedra que ya avisa el diseñador. */
+  display: inline-flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; white-space: nowrap; flex: 0 0 auto; }
 .sel-master input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
-.sel-count { font-size: 12px; color: var(--muted); }
+.sel-count { font-size: 12px; color: var(--muted); white-space: nowrap; flex: 0 0 auto; }
 .chev { color: var(--muted-2); width: 14px; text-align: center; font-size: 12px; }
 
 /* Los grupos de la lista de diferencias. Quinientos objetos en una lista
@@ -420,6 +428,11 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 1
 .rows-g-n.diff { color: var(--diff); } .rows-g-n.diff .dot { background: var(--diff); }
 .rows-g-n.equal { color: var(--equal); } .rows-g-n.equal .dot { background: var(--equal); }
 .rows-g-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+/* `display: flex` gana al atributo `hidden`, así que plegar el grupo desde JS
+   no bastaba: la flecha decía «plegado» y las quinientas filas seguían ahí
+   debajo, con la misma barra de desplazamiento de siempre. Es el mismo
+   escalón que ya tropezó el stepper unas líneas más arriba. */
+.rows-g-body[hidden] { display: none; }
 
 /* Con la comparacion delante se usa la pantalla entera. El limite de 1140 px
    es para LEER —un formulario de conexion de dos metros de ancho es peor—,
