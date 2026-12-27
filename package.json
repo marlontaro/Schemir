@@ -1,6 +1,6 @@
 {
   "name": "schemir",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Schemir — cross-platform database schema and data comparator for SQL Server, PostgreSQL, MySQL/MariaDB and SQLite",
   "scripts": {

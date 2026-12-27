@@ -1,6 +1,6 @@
 [package]
 name = "schemir"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Schemir — cross-platform database schema and data comparator"
 authors = ["SOEN"]
