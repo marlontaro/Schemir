@@ -1165,20 +1165,73 @@ mod odbc {
             nombres.push(cursor.col_name(i)?);
         }
         let mut out = Vec::new();
-        // El buffer se reserva grande y se reutiliza: `get_text` pide el valor
-        // en trozos del tamaño que le quepa, y un cuerpo de vista o de
-        // procedimiento puede ser de decenas de miles de caracteres. Con un
-        // buffer pequeño eso son cientos de viajes al controlador por celda.
-        let mut buf = Vec::with_capacity(64 * 1024);
+        // Se pide UTF-16 y no texto estrecho. Las dos cosas que se arreglan
+        // aquí salieron de medir y de mirar una base con acentos, y las dos
+        // estaban en esta misma línea.
+        //
+        // 1) `get_text` pide la celda como SQL_C_CHAR, o sea que el
+        //    controlador convierte el `nvarchar` a la página de códigos ANSI
+        //    del cliente. En Windows en español eso es Windows-1252, donde
+        //    «ñ» es el byte 0xF1, que NO es UTF-8 válido; `from_utf8_lossy` lo
+        //    cambiaba luego por el carácter de reemplazo. Resultado: Schemir
+        //    leía «a?adido» donde el servidor tenía «añadido», en los nombres,
+        //    en los comentarios de los procedimientos, en los DEFAULT de texto
+        //    y en las filas. Un carácter por cada carácter, así que el LARGO
+        //    cuadraba y nada chillaba. Y como el camino TCP (`tiberius`) sí
+        //    sabe UTF-16, los dos transportes leían cosas distintas de la
+        //    misma base: comparar una base consigo misma podía dar diferencias
+        //    según por dónde se hubiera entrado.
+        //
+        //    `get_wide_text` la pide como SQL_C_WCHAR, que es lo que un
+        //    `nvarchar` es por dentro, y no hay ninguna conversión que perder.
+        //    `from_utf16_lossy` solo degrada si el servidor guarda UTF-16 roto
+        //    —un sustituto suelto, que `nvarchar` admite—, y eso ya venía roto
+        //    de origen: no es daño que hagamos nosotros.
+        //
+        // 2) `get_wide_text` empieza por `buf.resize(buf.capacity(), 0)`: pone
+        //    a cero TODA la capacidad reservada, no el valor que va a leer.
+        //    Así que la capacidad del buffer no es «lo que cabe», es «lo que
+        //    se borra en cada celda». Aquí se reservaban 64 KiB, y leer una
+        //    base de 2482 filas por 17 columnas eran cuarenta y dos mil celdas
+        //    por 64 KiB = 2,7 GiB de ceros escritos para traer unos pocos
+        //    megabytes de catálogo. Medido contra un SQL Server de verdad:
+        //    27,7 s la lectura entera, de los que 13,8 s eran la consulta de
+        //    tablas. Con el buffer corto, 1,3 s.
+        //
+        //    El comentario que había aquí decía justo lo contrario —que el
+        //    buffer grande ahorraba viajes al controlador— y era verdad a
+        //    medias: ahorra viajes en la celda larga, que es una de cada mil,
+        //    y cobra el borrado en las otras novecientas noventa y nueve. La
+        //    función crece sola, doblando, así que un buffer corto no pierde
+        //    el valor largo: le cuesta unos cuantos viajes más, esa vez.
+        const TRABAJO: usize = 256;
+        let mut buf: Vec<u16> = Vec::with_capacity(TRABAJO);
         while let Some(mut fila) = cursor.next_row()? {
             let mut r = Row::new();
             for (i, nombre) in nombres.iter().enumerate() {
                 let col = (i + 1) as u16;
-                let v = if fila.get_text(col, &mut buf)? {
-                    Value::Text(String::from_utf8_lossy(&buf).to_string())
+                let v = if fila.get_wide_text(col, &mut buf)? {
+                    Value::Text(String::from_utf16_lossy(&buf))
                 } else {
                     Value::Null
                 };
+                // Un `Vec` no encoge nunca por su cuenta, así que el primer
+                // cuerpo de procedimiento de 200 KiB dejaría el buffer en
+                // 200 KiB y TODAS las celdas de detrás pagarían ese borrado.
+                // Por eso se devuelve al tamaño de trabajo aquí dentro, y solo
+                // cuando de verdad creció: la reserva se paga una vez por
+                // celda larga, no una por celda.
+                if buf.capacity() > TRABAJO {
+                    // `clear` antes de encoger, y no `shrink_to` a secas: el
+                    // valor ya está copiado, y con el buffer lleno `shrink_to`
+                    // deja la capacidad pegada al largo del valor. Entonces la
+                    // siguiente lectura no tiene dónde escribir el cero del
+                    // final y odbc-api entra en pánico —«Truncated value must
+                    // be terminated with zero»—, que es justo lo que pasó la
+                    // primera vez que se escribió esto.
+                    buf.clear();
+                    buf.shrink_to(TRABAJO);
+                }
                 r.put(nombre, v);
             }
             out.push(r);
@@ -1452,5 +1505,260 @@ mod tests {
     fn el_nombre_de_instancia_viaja_entero() {
         let cs = odbc::connection_string(&cfg("EQUIPO\\SQLEXPRESS", 1433, true), "D");
         assert!(cs.contains("Server=EQUIPO\\SQLEXPRESS;"), "{cs}");
+    }
+
+    // =======================================================================
+    // Pruebas CONTRA UN SQL SERVER DE VERDAD.
+    //
+    // Van marcadas `#[ignore]`: `cargo test` normal no las toca. Se piden a
+    // propósito con `cargo test -- --ignored`, y el servidor se dice por
+    // variables de entorno, así que aquí no hay ninguna contraseña escrita.
+    //
+    //   SCHEMIR_MSSQL_HOST / _PORT / _USER / _PASS
+    //
+    // Sin `_USER` entra por autenticación de Windows, que es como entra SSDT
+    // y como se prueba en la máquina de desarrollo: no hay clave que guardar.
+    // =======================================================================
+
+    /// Cada prueba pide su PROPIA base. No es manía de limpieza: `cargo test`
+    /// corre las pruebas a la vez, y con una sola base compartida la segunda
+    /// prueba tiraba la base mientras la primera la estaba sembrando. Pedir
+    /// `--test-threads=1` lo taparía, pero eso es una instrucción de uso que
+    /// nadie recuerda; un nombre por prueba lo arregla de verdad.
+    fn cfg_del_entorno(base: &str) -> Option<ConnectionConfig> {
+        let host = std::env::var("SCHEMIR_MSSQL_HOST").ok()?;
+        let user = std::env::var("SCHEMIR_MSSQL_USER").unwrap_or_default();
+        Some(ConnectionConfig {
+            engine: EngineKind::SqlServer,
+            host,
+            port: std::env::var("SCHEMIR_MSSQL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(1433),
+            database: base.into(),
+            windows_auth: user.is_empty(),
+            password: std::env::var("SCHEMIR_MSSQL_PASS").unwrap_or_default(),
+            user,
+            tls: crate::db::TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        })
+    }
+
+    /// Rehace el escenario desde cero en cada pasada.
+    ///
+    /// La primera versión de estas pruebas daba por hecho que el escenario ya
+    /// estaba, y entonces solo corría en la máquina donde se sembró a mano:
+    /// una prueba que solo corre en un sitio no es una prueba, es un recuerdo.
+    fn prepara_escenario(cfg: &ConnectionConfig) {
+        let base = quote_ident(&cfg.database);
+        let mut maestra = cfg.clone();
+        maestra.database = "master".into();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // Crear y tirar la base va por `consulta` y no por `apply_script`:
+        // `apply_script` envuelve el guion en una transacción —que es lo que
+        // quieres al sincronizar— y SQL Server no admite `CREATE DATABASE`
+        // dentro de una.
+        let existe = format!("IF DB_ID({}) IS NOT NULL ", quote_literal(&cfg.database));
+        for sql in [
+            format!("{existe}ALTER DATABASE {base} SET SINGLE_USER WITH ROLLBACK IMMEDIATE"),
+            format!("{existe}DROP DATABASE {base}"),
+            format!("CREATE DATABASE {base}"),
+        ] {
+            rt.block_on(consulta(&maestra, &sql))
+                .unwrap_or_else(|e| panic!("no se pudo rehacer «{}»: {e}\n{sql}", cfg.database));
+        }
+
+        // El cuerpo se arma en el servidor y no aquí: así el largo que la
+        // prueba comprueba es el que SQL Server tiene guardado, no el que este
+        // fichero cree haber escrito.
+        rt.block_on(apply_script(
+            cfg,
+            "\
+CREATE TABLE dbo.largo (
+    id      int NOT NULL CONSTRAINT PK_largo PRIMARY KEY,
+    texto   nvarchar(max) NULL
+)
+GO
+INSERT INTO dbo.largo (id, texto) VALUES
+    (1, REPLICATE(CAST(N'ñandú ácido — 😀 ' AS nvarchar(max)), 4000)),
+    (2, N'corto'),
+    (3, NULL)
+GO
+DECLARE @relleno nvarchar(max) = REPLICATE(CAST(N'    -- comentario con acentos: añadido, línea, ¿qué?' + CHAR(13) + CHAR(10) AS nvarchar(max)), 3000);
+DECLARE @sql nvarchar(max) = N'CREATE PROCEDURE dbo.muy_largo AS
+BEGIN
+    SET NOCOUNT ON;
+' + @relleno + N'    SELECT id FROM dbo.largo;
+END';
+EXEC sp_executesql @sql;
+GO
+",
+        ))
+        .unwrap_or_else(|e| panic!("no se pudo sembrar «{}»: {e}", cfg.database));
+    }
+
+    /// Las dos mitades del lector de ODBC, a la vez.
+    ///
+    /// Los ACENTOS: el catálogo se pide en UTF-16, no en texto estrecho, porque
+    /// estrecho pasa por la página ANSI del cliente y «añadido» volvía como
+    /// «a?adido». El largo cuadraba —un carácter por carácter— así que nada
+    /// chillaba; por eso aquí se mira el contenido y no solo la cuenta.
+    ///
+    /// El BUFFER: es corto a propósito (256 elementos) porque odbc-api pone a
+    /// cero toda su capacidad en cada celda. Lo que esta prueba fija es la otra
+    /// mitad del trato: que un valor que NO cabe siga llegando entero, porque
+    /// se trae en varios viajes. Un cuerpo de procedimiento de 150 000
+    /// caracteres y una celda de datos de 68 000 son los dos sitios donde se
+    /// rompería, y con acentos y emoji para que un corte a mitad de carácter
+    /// se note.
+    #[test]
+    #[ignore]
+    fn un_valor_largo_llega_entero_aunque_el_buffer_sea_corto() {
+        let cfg = match cfg_del_entorno("schemir_buffer") {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada"); return; }
+        };
+        prepara_escenario(&cfg);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // Cuánto mide de verdad, según el propio servidor.
+        //
+        // `DATALENGTH / 2` y no `LEN`: `LEN` se come los espacios del final y
+        // cuenta «caracteres», que en una intercalación sin _SC no es lo mismo
+        // que unidades UTF-16 —un emoji cuenta dos—. `DATALENGTH` son bytes
+        // exactos de `nvarchar`, o sea unidades UTF-16 al dividir entre dos,
+        // que es justo lo que `encode_utf16().count()` cuenta en Rust.
+        // Comparar caracteres de Rust contra `LEN` daba una diferencia que no
+        // era un fallo de lectura sino de unidades, y esta prueba está
+        // precisamente para distinguir una cosa de la otra.
+        let medidas = rt
+            .block_on(consulta(
+                &cfg,
+                "SELECT (SELECT DATALENGTH(definition) / 2 FROM sys.sql_modules m \
+                         JOIN sys.objects o ON o.object_id = m.object_id WHERE o.name = 'muy_largo') AS proc_len, \
+                        (SELECT DATALENGTH(texto) / 2 FROM dbo.largo WHERE id = 1) AS celda_len",
+            ))
+            .expect("no se pudieron pedir los largos");
+        let proc_len = medidas[0].int("proc_len", 0) as usize;
+        let celda_len = medidas[0].int("celda_len", 0) as usize;
+        assert!(proc_len > 100_000, "el escenario no se sembró: proc_len = {proc_len}");
+        assert!(celda_len > 60_000, "el escenario no se sembró: celda_len = {celda_len}");
+
+        // 1) El cuerpo del procedimiento, por el camino del ESQUEMA.
+        let esquema = rt.block_on(read_schema(&cfg)).expect("no se pudo leer el esquema");
+        let p = esquema
+            .procedures
+            .iter()
+            .find(|p| p.name.ends_with("muy_largo"))
+            .expect("falta «muy_largo» en el esquema");
+        assert_eq!(
+            p.definition.encode_utf16().count(),
+            proc_len,
+            "el cuerpo llegó cortado: {} unidades de {proc_len}",
+            p.definition.encode_utf16().count()
+        );
+        assert!(p.definition.contains("añadido"), "acentos perdidos en el cuerpo");
+        assert!(p.definition.trim_end().ends_with("END"), "el final del cuerpo no llegó");
+
+        // 2) Una celda larga, por el camino de los DATOS, que es otro recorrido
+        //    distinto aunque use el mismo lector.
+        let datos = rt
+            .block_on(read_table_data(&cfg, "dbo.largo"))
+            .expect("no se pudieron leer las filas");
+        let i = datos
+            .columns
+            .iter()
+            .position(|c| c.name == "texto")
+            .expect("falta la columna «texto»");
+        let celda = datos.rows[0][i].clone().expect("la celda larga llegó nula");
+        assert_eq!(
+            celda.encode_utf16().count(),
+            celda_len,
+            "la celda llegó cortada: {} unidades de {celda_len}",
+            celda.encode_utf16().count()
+        );
+        assert!(celda.contains('\u{1F600}'), "emoji perdido");
+        assert!(celda.contains("ñandú"), "acentos perdidos");
+        // Un corte a mitad de carácter multibyte deja el reemplazo de Unicode.
+        assert!(!celda.contains('\u{FFFD}'), "hay un carácter partido por la mitad");
+
+        // 3) Lo corto y lo nulo siguen siendo lo que eran: un buffer que crece
+        //    y encoge no puede dejar restos de la celda anterior.
+        assert_eq!(datos.rows[1][i].as_deref(), Some("corto"));
+        assert_eq!(datos.rows[2][i], None, "un NULL tiene que seguir siendo NULL");
+    }
+
+    /// Los dos transportes tienen que leer LO MISMO.
+    ///
+    /// Es la prueba que habría pillado lo de los acentos sin que nadie tuviera
+    /// que sospechar de los acentos. Schemir entra por ODBC cuando hay
+    /// controlador —como SSMS, y así funciona aunque el servidor tenga TCP/IP
+    /// deshabilitado— y por TCP cuando no lo hay. Son dos lectores distintos
+    /// contra la misma base, y si no coinciden, comparar una base consigo misma
+    /// puede dar diferencias según por dónde se haya entrado: el peor fallo
+    /// posible en un comparador, porque la respuesta parece una respuesta.
+    #[test]
+    #[ignore]
+    fn los_dos_transportes_leen_lo_mismo() {
+        let cfg = match cfg_del_entorno("schemir_transporte") {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada"); return; }
+        };
+        if !odbc::available() {
+            println!("sin controlador ODBC: no hay dos caminos que comparar");
+            return;
+        }
+        prepara_escenario(&cfg);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let por_odbc = odbc::fetch(&cfg).expect("no se pudo leer por ODBC");
+        // Si el TCP no contesta no hay dos caminos que comparar, y eso NO es un
+        // fallo de esta prueba: es la razón de que ODBC sea el camino por
+        // defecto. La máquina donde se escribió esto tiene TCP/IP deshabilitado
+        // en la instancia —lo normal en un SQL Server recién instalado— y
+        // devuelve «conexión rechazada» en el 1433 mientras SSMS entra sin
+        // problema. Se dice el motivo y se sale, en vez de teñir el informe de
+        // rojo por algo que el servidor hace a propósito.
+        let por_tcp = match rt.block_on(tds::fetch(&cfg)) {
+            Ok(e) => e,
+            Err(e) => {
+                println!("el servidor no admite TCP, que es justo por lo que se prefiere ODBC: {e}");
+                return;
+            }
+        };
+
+        let cuerpo = |crudo: &RawSchema| -> String {
+            crudo
+                .routines
+                .iter()
+                .find(|r| r.text("object_name") == "muy_largo")
+                .unwrap_or_else(|| panic!("falta «muy_largo»"))
+                .text("definition")
+                .to_string()
+        };
+        let a = cuerpo(&por_odbc);
+        let b = cuerpo(&por_tcp);
+
+        assert_eq!(
+            a.encode_utf16().count(),
+            b.encode_utf16().count(),
+            "los dos transportes traen largos distintos: ODBC {} y TCP {}",
+            a.encode_utf16().count(),
+            b.encode_utf16().count()
+        );
+        // El `assert_eq!` de las cadenas enteras volcaría 150 000 caracteres a
+        // la consola al fallar, así que se dice DÓNDE se separan y se enseña un
+        // trozo alrededor, que es lo que sirve para entenderlo.
+        if a != b {
+            let corte = a.char_indices().zip(b.char_indices())
+                .find(|((_, x), (_, y))| x != y)
+                .map(|((i, _), _)| i)
+                .unwrap_or_else(|| a.len().min(b.len()));
+            let desde = corte.saturating_sub(40);
+            panic!(
+                "los dos transportes se separan en el carácter {corte}:\n  ODBC: {:?}\n   TCP: {:?}",
+                &a[desde..(corte + 40).min(a.len())],
+                &b[desde..(corte + 40).min(b.len())]
+            );
+        }
+        assert!(a.contains("añadido"), "ninguno de los dos trajo los acentos");
     }
 }
