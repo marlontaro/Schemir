@@ -748,24 +748,26 @@ fn alter_table(
                             }
                         }
                     }
-                    // MySQL/MariaDB redefinen la columna entera con MODIFY COLUMN:
-                    // hay que repetir el tipo, la nulabilidad Y el AUTO_INCREMENT,
-                    // porque lo que no se escribe vuelve a su valor por defecto.
+                    // MySQL/MariaDB redefinen la columna ENTERA con MODIFY
+                    // COLUMN: lo que no se vuelve a escribir se pierde. Por eso
+                    // la definicion se arma con `column_ddl`, el mismo que
+                    // escribe la columna dentro del CREATE TABLE, en vez de a
+                    // mano aqui.
+                    //
+                    // Escrita a mano estaba el tipo, la nulabilidad y el
+                    // AUTO_INCREMENT, y faltaba el DEFAULT. El ALTER ensanchaba
+                    // la columna y de paso le borraba el valor por defecto que
+                    // las dos bases tenian bien, sin decir nada; y cuando la
+                    // unica diferencia ERA el valor por defecto, emitia un
+                    // MODIFY que no lo ponia, asi que decia que lo arreglaba y
+                    // no lo arreglaba. Son dos sitios que tienen que decir lo
+                    // mismo, y mientras se escribieran por separado se iban a
+                    // volver a separar.
                     Dialect::MySql => {
-                        let auto = c
-                            .identity
-                            .as_ref()
-                            .and_then(|id| identity_clause(d, id))
-                            .map(|cl| format!(" {cl}"))
-                            .unwrap_or_default();
                         if let Some(note) = identity_note(d, src, c) {
                             out.push_str(&note);
                         }
-                        let _ = writeln!(
-                            out,
-                            "ALTER TABLE {qn} MODIFY COLUMN {col} {tipo_nuevo} {}{auto};",
-                            null_kw(c)
-                        );
+                        let _ = writeln!(out, "ALTER TABLE {qn} MODIFY COLUMN {};", column_ddl(d, c, o));
                     }
                 }
                 *changes += 1;
@@ -3131,6 +3133,57 @@ mod tests {
         let s = generate_sync_script(&a, &b, Dialect::MySql);
         assert!(s.contains("ALTER TABLE `dbo`.`c` MODIFY COLUMN `email` varchar(100) NOT NULL;"), "{s}");
         assert!(!s.contains("ALTER COLUMN"), "{s}");
+    }
+
+    /// `MODIFY COLUMN` redefine la columna entera, asi que el ALTER tiene que
+    /// repetir TAMBIEN el valor por defecto. Sin esto, ensanchar una columna le
+    /// borraba de paso un DEFAULT que estaba bien en las dos bases.
+    #[test]
+    fn mysql_al_modificar_la_columna_conserva_el_valor_por_defecto() {
+        let mut ca = col("estado", "varchar(20)", false);
+        ca.default_value = Some("'alta'".into());
+        let mut cb = col("estado", "varchar(10)", false);
+        cb.default_value = Some("'alta'".into());
+        let a = Schema { tables: vec![table("c", vec![ca])], ..Default::default() };
+        let b = Schema { tables: vec![table("c", vec![cb])], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(
+            s.contains("ALTER TABLE `dbo`.`c` MODIFY COLUMN `estado` varchar(20) NOT NULL DEFAULT 'alta';"),
+            "{s}"
+        );
+    }
+
+    /// Y al reves: si el origen NO tiene valor por defecto, no escribirlo es
+    /// justo lo que lo quita del destino. Aqui el silencio si es la respuesta
+    /// correcta, y conviene fijarlo para que nadie lo "arregle" al reves.
+    #[test]
+    fn mysql_si_el_origen_no_tiene_valor_por_defecto_el_destino_lo_pierde() {
+        let mut cb = col("estado", "varchar(20)", false);
+        cb.default_value = Some("'alta'".into());
+        let a = Schema { tables: vec![table("c", vec![col("estado", "varchar(20)", false)])], ..Default::default() };
+        let b = Schema { tables: vec![table("c", vec![cb])], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(s.contains("ALTER TABLE `dbo`.`c` MODIFY COLUMN `estado` varchar(20) NOT NULL;"), "{s}");
+        assert!(!s.contains("DEFAULT"), "no debe inventarse un DEFAULT:\n{s}");
+    }
+
+    /// Una columna que se autogenera no lleva DEFAULT —son dos formas de decir
+    /// de donde sale el valor y MySQL no admite las dos—, y el AUTO_INCREMENT
+    /// tiene que seguir saliendo despues de la nulabilidad.
+    #[test]
+    fn mysql_la_columna_que_se_autogenera_no_gana_un_valor_por_defecto() {
+        let mut ca = col("Id", "bigint", false);
+        ca.identity = Some(Identity::simple());
+        ca.is_primary_key = true;
+        ca.default_value = Some("0".into());
+        let mut cb = col("Id", "int", false);
+        cb.identity = Some(Identity::simple());
+        cb.is_primary_key = true;
+        let a = Schema { tables: vec![table("c", vec![ca])], ..Default::default() };
+        let b = Schema { tables: vec![table("c", vec![cb])], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(s.contains("MODIFY COLUMN `Id` bigint NOT NULL AUTO_INCREMENT;"), "{s}");
+        assert!(!s.contains("DEFAULT"), "{s}");
     }
 
     #[test]
