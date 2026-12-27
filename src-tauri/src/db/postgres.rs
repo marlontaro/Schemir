@@ -2,7 +2,12 @@
 //!
 //! Lee los catálogos del sistema (`pg_catalog`): tablas con columnas (PK incluida),
 //! vistas, funciones/procedimientos, claves foráneas, índices y restricciones CHECK.
-//! Para el MVP conecta sin TLS (`NoTls`), suficiente para desarrollo local.
+//!
+//! Conecta por TLS y, de serie, validando el certificado del servidor. Este
+//! comentario decía hasta ahora que conectaba sin TLS «para el MVP»; eso dejó
+//! de ser verdad cuando se añadió el conector, y un comentario que miente
+//! sobre la seguridad es peor que no tener comentario, porque el que lo lee ya
+//! no va a mirar el código.
 
 use std::collections::BTreeMap;
 
@@ -10,12 +15,17 @@ use schemir_core::{
     ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config};
 
 use super::{ConnectionConfig, DbResult};
 
-/// Abre una conexión y lanza la tarea que maneja el protocolo.
-async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
+/// Arma los datos de conexión, aparte de abrirla.
+///
+/// Aparte a propósito: el modo SSL es una decisión que no se ve en ninguna
+/// pantalla y que ya se quedó mal puesta una vez sin que nadie lo notara.
+/// Separada, se puede comprobar en una prueba sin tener delante un servidor.
+fn pg_config(cfg: &ConnectionConfig) -> Config {
     let mut config = Config::new();
     config
         .host(&cfg.host)
@@ -23,6 +33,27 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
         .dbname(&cfg.database)
         .user(&cfg.user)
         .password(&cfg.password);
+    // El modo SSL, que hasta ahora no se fijaba en ninguna parte y se quedaba
+    // en el valor por omisión de `tokio-postgres`: `Prefer`. Eso intenta cifrar
+    // y, si el servidor contesta que no, SIGUE EN CLARO SIN DECIR NADA. O sea
+    // que se podía pedir «valida el certificado» y acabar en una conexión sin
+    // cifrar, sin certificado que validar y sin un solo aviso. La casilla
+    // prometía una cosa y pasaba otra.
+    //
+    // El trato es el mismo que en MySQL, que es la política de la casa:
+    // validando se exige cifrado y no hay vuelta atrás —si el servidor no
+    // puede, el error lo dice y `tls_hint` explica qué tildar—; confiando en
+    // cualquiera se acepta el retroceso a texto plano, que es lo que hace falta
+    // para un PostgreSQL local recién instalado, donde `ssl = off` viene de
+    // serie. Quien tilda esa casilla ya ha dicho que no le importa con quién
+    // habla; quien no la tilda no debería acabar en claro por accidente.
+    config.ssl_mode(if cfg.tls.trusts_anything() { SslMode::Prefer } else { SslMode::Require });
+    config
+}
+
+/// Abre una conexión y lanza la tarea que maneja el protocolo.
+async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
+    let config = pg_config(cfg);
     // El certificado del servidor. De serie se VALIDA, y con `ca_file` se valida
     // contra una CA propia: una base detrás de una CA interna no la valida el
     // almacén del sistema, y sin eso la única salida sería confiar a ciegas.
@@ -701,6 +732,38 @@ async fn read_triggers(client: &Client) -> DbResult<Vec<Trigger>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_de(tls: crate::db::TlsMode) -> ConnectionConfig {
+        ConnectionConfig {
+            engine: crate::db::EngineKind::Postgres,
+            host: "ejemplo.postgres.database.azure.com".into(),
+            port: 5432,
+            database: "alinetwork".into(),
+            user: "lector".into(),
+            password: String::new(),
+            windows_auth: false,
+            tls,
+            ca_file: String::new(),
+            path: String::new(),
+        }
+    }
+
+    /// Contra un servidor no se puede probar aquí, pero el modo SSL que se pide
+    /// sí, y es donde está la decisión.
+    ///
+    /// Esta prueba existe porque esto ya se rompió en silencio: nadie lo fijaba
+    /// y `tokio-postgres` se quedaba en `Prefer`, que se conecta en claro si el
+    /// servidor rechaza el cifrado. Un fallo así no da error, no sale en
+    /// pantalla y no se nota nunca; la única forma de que no vuelva es que algo
+    /// lo mire por nosotros.
+    #[test]
+    fn validando_se_exige_el_cifrado_y_no_hay_vuelta_a_texto_plano() {
+        use crate::db::TlsMode;
+        assert_eq!(pg_config(&cfg_de(TlsMode::Verify)).get_ssl_mode(), SslMode::Require);
+        // Confiando en cualquiera sí se admite el retroceso, igual que en MySQL:
+        // es lo que hace falta para un PostgreSQL local con `ssl = off`.
+        assert_eq!(pg_config(&cfg_de(TlsMode::TrustServer)).get_ssl_mode(), SslMode::Prefer);
+    }
 
     /// Comparar filas se apoya entero en que el SELECT pida los valores YA en
     /// texto. Contra un servidor no se puede probar aqui, pero el SQL que se
