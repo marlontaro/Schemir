@@ -317,6 +317,33 @@ fn data_loss_guard(d: Dialect, schema: &str, name: &str, reasons: &[String]) -> 
         s,
         "-- El script se detiene si la tabla tiene filas (opción «bloquear ante posible pérdida de datos»)."
     );
+    // Lo de arriba es cierto cuando el script lo aplica Schemir, que para al
+    // primer error y revierte. Ejecutandolo a mano NO basta con que el motor
+    // se queje: casi todos los clientes siguen con la sentencia siguiente, y
+    // la siguiente es justo la destructiva. Asi que se dice, cliente por
+    // cliente, en vez de dar por hecho que el aviso frena algo.
+    //
+    // La alternativa era que el SQL cortara solo. No la hay buena: en SQL
+    // Server, `THROW` termina el lote pero no los que vienen tras el `GO`, y
+    // `SET NOEXEC ON` si corta el resto pero tambien se tragaria el ROLLBACK
+    // que manda la aplicacion, que es justo el camino donde mas importa.
+    let aviso_cliente = match d {
+        Dialect::SqlServer => Some(
+            "-- (!) Ejecutandolo a mano: `RAISERROR` no corta los lotes que siguen al `GO`. Enciende «detener al primer error» (sqlcmd `-b`) o ejecuta el script desde Schemir.",
+        ),
+        Dialect::Sqlite => Some(
+            "-- (!) Ejecutandolo a mano: el cliente `sqlite3` sigue tras un error salvo que le pongas `.bail on`.",
+        ),
+        Dialect::MySql => Some(
+            "-- (!) Ejecutandolo a mano: el cliente `mysql` para al primer error, pero no con `--force`.",
+        ),
+        // PostgreSQL es el unico que no necesita nota: `RAISE EXCEPTION` aborta
+        // la transaccion y psql no tiene nada que seguir ejecutando.
+        Dialect::Postgres => None,
+    };
+    if let Some(a) = aviso_cliente {
+        let _ = writeln!(s, "{a}");
+    }
     let msg = format!("Schemir: {plain} tiene filas; se detiene por posible perdida de datos.");
     match d {
         Dialect::SqlServer => {
@@ -462,7 +489,26 @@ fn primary_key_change(d: Dialect, src: &Table, tgt: &Table) -> Option<String> {
         let _ = match (d, &tgt.pk_name) {
             // MySQL/MariaDB no tienen `DROP CONSTRAINT` para la PK: siempre se
             // llama «PRIMARY» y se suelta con su propia sintaxis.
-            (Dialect::MySql, _) => writeln!(sql, "ALTER TABLE {qn} DROP PRIMARY KEY;"),
+            (Dialect::MySql, _) => {
+                // Y la rechazan mientras la columna sea AUTO_INCREMENT: el
+                // motor exige que una columna que se autogenera sea clave, asi
+                // que soltar la clave la dejaria sin serlo. Es el caso normal
+                // —una tabla con `id` autonumerico— y el error que devuelve
+                // («there can be only one auto column and it must be defined
+                // as a key») no se parece en nada a lo que pasa, asi que se
+                // dice antes. Va aparte del aviso de las foraneas de arriba
+                // porque se arregla de otra manera: alli se sueltan las
+                // foraneas, aqui se quita el AUTO_INCREMENT y se vuelve a
+                // poner despues.
+                if let Some(c) = tgt.columns.iter().find(|c| c.is_primary_key && c.identity.is_some()) {
+                    let _ = writeln!(
+                        sql,
+                        "-- (!) «{}» es AUTO_INCREMENT y MySQL / MariaDB no sueltan la PK mientras lo sea: quitaselo antes del DROP y devuelveselo despues del ADD.",
+                        c.name
+                    );
+                }
+                writeln!(sql, "ALTER TABLE {qn} DROP PRIMARY KEY;")
+            }
             (_, Some(n)) => writeln!(sql, "ALTER TABLE {qn} DROP CONSTRAINT {};", d.quote(n)),
             (_, None) => writeln!(sql, "-- (!) No se conoce el nombre de la PK actual de {qn}: suéltala a mano antes de crear la nueva."),
         };
@@ -1798,6 +1844,27 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                 Some(t) if t.with_grant != g.with_grant && g.with_grant => {
                     units.push(ScriptUnit::new("Permiso", g.key(), Different, "Permisos", add_grant(d, g)));
                 }
+                // Al reves no se puede sin revocar, y revocar no lo decide un
+                // generador: quitarle a alguien el permiso de conceder puede
+                // llevarse por delante, en cascada, todo lo que esa persona
+                // hubiera concedido. Pero callarse tampoco vale: la pantalla
+                // SI ensena la diferencia, y un script que no la arregla ni la
+                // menciona deja creyendo que la arreglo.
+                Some(t) if t.with_grant != g.with_grant => {
+                    units.push(ScriptUnit::new(
+                        "Permiso",
+                        g.key(),
+                        Different,
+                        "Permisos",
+                        format!(
+                            "-- (!) En el destino, {} puede conceder este permiso a otros y en el origen no.\n-- Schemir no lo quita: hace falta un REVOKE GRANT OPTION, que en cascada puede\n-- retirar todo lo que esa cuenta haya concedido. Si lo quieres, a mano:\n-- REVOKE GRANT OPTION FOR {}{} FROM {};",
+                            grantee(d, &t.grantee),
+                            g.privilege.to_uppercase(),
+                            grant_target(d, g),
+                            grantee(d, &g.grantee)
+                        ),
+                    ));
+                }
                 _ => {}
             }
         }
@@ -1919,6 +1986,28 @@ mod tests {
         let sql = generate_sync_script_opts(&Schema::default(), &b, Dialect::SqlServer, &opts_permisos());
         assert!(sql.contains("-- REVOKE SELECT ON [dbo].[pedido] FROM [ventas_app];"), "{sql}");
         // Comentado de verdad: ni una linea viva lo revoca.
+        assert!(!sql.lines().any(|l| l.trim_start().starts_with("REVOKE")), "{sql}");
+    }
+
+    /// Quitar WITH GRANT OPTION no se puede sin revocar, y revocar en cascada
+    /// puede llevarse por delante todo lo que esa cuenta haya concedido. Asi
+    /// que no se hace — pero se DICE, que es la regla de la casa: la pantalla
+    /// ensena la diferencia, y un script que no la arregla ni la menciona deja
+    /// creyendo que la arreglo.
+    #[test]
+    fn quitar_la_opcion_de_conceder_no_se_hace_pero_se_dice() {
+        let origen = permiso("ventas_app", "SELECT", "dbo.pedido");
+        let mut destino = permiso("ventas_app", "SELECT", "dbo.pedido");
+        destino.with_grant = true;
+        let sql = generate_sync_script_opts(
+            &con_permisos(vec![origen]),
+            &con_permisos(vec![destino]),
+            Dialect::SqlServer,
+            &opts_permisos(),
+        );
+        assert!(sql.contains("puede conceder este permiso a otros y en el origen no"), "{sql}");
+        assert!(sql.contains("-- REVOKE GRANT OPTION FOR SELECT ON [dbo].[pedido] FROM [ventas_app];"), "{sql}");
+        // Comentado, como todos los REVOKE: ninguna linea viva lo ejecuta.
         assert!(!sql.lines().any(|l| l.trim_start().starts_with("REVOKE")), "{sql}");
     }
 
@@ -3052,6 +3141,32 @@ mod tests {
         assert!(s.contains("se elimina la tabla completa"), "{s}");
     }
 
+    /// El guardia dice que el script se detiene. Es verdad aplicandolo desde
+    /// Schemir, que para al primer error y revierte; ejecutandolo a mano casi
+    /// ningun cliente lo hace solo. Prometerlo sin mas era la peor version:
+    /// lees que estas protegido y la sentencia destructiva corre igual.
+    #[test]
+    fn el_guardia_dice_lo_que_hace_falta_para_que_pare_de_verdad() {
+        let a = Schema::default();
+        let b = Schema { tables: vec![table("Vieja", vec![col("Id", "int", false)])], ..Default::default() };
+
+        let ss = generate_sync_script(&a, &b, Dialect::SqlServer);
+        assert!(ss.contains("no corta los lotes que siguen al `GO`"), "{ss}");
+        assert!(ss.contains("sqlcmd `-b`"), "{ss}");
+
+        let sl = generate_sync_script(&a, &b, Dialect::Sqlite);
+        assert!(sl.contains(".bail on"), "{sl}");
+
+        let my = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(my.contains("--force"), "{my}");
+
+        // PostgreSQL no lleva nota porque no le hace falta: `RAISE EXCEPTION`
+        // aborta la transaccion y no queda nada que siga corriendo. Una nota de
+        // mas aqui seria ruido, y el guardia ya tiene dos lineas de texto.
+        let pg = generate_sync_script(&a, &b, Dialect::Postgres);
+        assert!(!pg.contains("Ejecutandolo a mano"), "{pg}");
+    }
+
     #[test]
     fn en_sqlite_el_guardia_usa_un_check() {
         let a = Schema::default();
@@ -3184,6 +3299,43 @@ mod tests {
         let s = generate_sync_script(&a, &b, Dialect::MySql);
         assert!(s.contains("MODIFY COLUMN `Id` bigint NOT NULL AUTO_INCREMENT;"), "{s}");
         assert!(!s.contains("DEFAULT"), "{s}");
+    }
+
+    /// MySQL no suelta la PK mientras la columna sea AUTO_INCREMENT, y es el
+    /// caso normal: una tabla con `id` autonumerico. El error que devuelve el
+    /// motor habla de columnas automaticas y no de la clave primaria, asi que
+    /// sin la nota hay que adivinar que tiene que ver con lo que pediste.
+    #[test]
+    fn mysql_avisa_de_que_el_auto_increment_estorba_al_soltar_la_pk() {
+        let mut vieja = col("id", "int", false);
+        vieja.is_primary_key = true;
+        vieja.identity = Some(Identity::simple());
+        let mut nueva = col("codigo", "varchar(10)", false);
+        nueva.is_primary_key = true;
+
+        let a = Schema { tables: vec![table("t", vec![nueva])], ..Default::default() };
+        let b = Schema { tables: vec![table("t", vec![vieja])], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(s.contains("«id» es AUTO_INCREMENT"), "{s}");
+        // La nota va ANTES del DROP, que es donde sirve de algo.
+        let nota = s.find("es AUTO_INCREMENT").expect("sin nota");
+        let drop = s.find("DROP PRIMARY KEY").expect("sin drop");
+        assert!(nota < drop, "la nota va detras del DROP:\n{s}");
+    }
+
+    /// Y si la columna que se suelta no se autogenera, no hay nada que avisar:
+    /// una nota que sale siempre deja de leerse.
+    #[test]
+    fn mysql_no_avisa_del_auto_increment_cuando_no_lo_hay() {
+        let mut vieja = col("id", "int", false);
+        vieja.is_primary_key = true;
+        let mut nueva = col("codigo", "varchar(10)", false);
+        nueva.is_primary_key = true;
+        let a = Schema { tables: vec![table("t", vec![nueva])], ..Default::default() };
+        let b = Schema { tables: vec![table("t", vec![vieja])], ..Default::default() };
+        let s = generate_sync_script(&a, &b, Dialect::MySql);
+        assert!(s.contains("DROP PRIMARY KEY"), "{s}");
+        assert!(!s.contains("AUTO_INCREMENT"), "{s}");
     }
 
     #[test]
