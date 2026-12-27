@@ -619,8 +619,19 @@ al mismo tiempo. Ese primer contacto destapó cuatro fallos que ninguna prueba d
 pillar, porque todas parten de filas escritas a mano: PostgreSQL caía en claro sin avisar;
 dos bases con la misma foránea se fundían en una sola y salía SQL inválido; el prefijo de
 un índice se perdía, y dos esquemas que solo se diferenciaban en él salían **iguales**; y el
-índice que MySQL se crea solo para cubrir una foránea contaba como tuyo. Lo que sigue sin
-ver es todo lo que lee o escribe **filas** en esos dos motores. La **lista de diferencias**
+índice que MySQL se crea solo para cubrir una foránea contaba como tuyo.
+
+**Leer filas también está ya probado**, contra PostgreSQL 17, MySQL 8.4 y MariaDB 11.8, con
+una tabla de los tipos que peor pasan a texto duplicada en dos copias idénticas: comparar
+una copia con la otra tiene que decir «todo igual», así que cualquier diferencia delata la
+lectura y no los datos. Salieron otros dos fallos. Un `BIT` de MySQL volvía como los bytes
+crudos en vez del número, y cada motor lo perdía distinto —NULL en MySQL, `?` en MariaDB—,
+así que la misma tabla en los dos se reportaba entera como diferente; peor aún, un error de
+conversión se convertía en NULL en silencio, que en un comparador acaba en un
+`SET columna = NULL` encima de un dato bueno. Y el `money` y los arrays de PostgreSQL
+entraban como numéricos, o sea sin comillas en el INSERT, donde `$12` no es un precio sino
+un parámetro posicional. Lo que sigue sin ver es lo que **escribe** filas en esos dos
+motores. La **lista de diferencias**
 va ahora agrupada por tipo y plegable —con 593 objetos delante, 676 de los 1031 píxeles de
 alto se gastaban antes de la primera línea— y el botón de comparar **cuenta los segundos**,
 porque tarda medio minuto y parecía colgado.
