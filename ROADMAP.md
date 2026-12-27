@@ -886,6 +886,63 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+- **PostgreSQL exige el cifrado en vez de caer en claro sin avisar.** El modo SSL no se
+  fijaba en ninguna parte, así que se quedaba en el valor por omisión de `tokio-postgres`,
+  que es `Prefer`: intenta cifrar y, si el servidor contesta que no, **sigue en claro sin
+  decir nada**. O sea que se podía dejar la casilla sin tildar —pidiendo expresamente que se
+  validara el certificado— y acabar en una conexión sin cifrar, sin certificado que validar
+  y sin un solo aviso. Es la peor forma de fallar en seguridad: no da error, no sale en
+  pantalla y no se nota nunca. Ahora el trato es el mismo que en MySQL: validando se exige
+  cifrado y no hay vuelta atrás; confiando en cualquiera se admite el retroceso a texto
+  plano, que es lo que hace falta para un PostgreSQL local con `ssl = off`. El armado de la
+  `Config` salió a su propia función para poder mirarlo sin un servidor delante, con una
+  prueba que fija las dos correspondencias: un valor por omisión que nadie toca no se
+  arregla teniendo cuidado, se arregla con que algo lo compruebe. De paso, el comentario de
+  cabecera del módulo decía que «para el MVP conecta sin TLS», cosa que dejó de ser verdad
+  cuando se añadió el conector; un comentario que miente sobre seguridad es peor que no
+  tener ninguno, porque el que lo lee ya no mira el código.
+
+- **Dos fallos que solo salieron con la aplicación delante.** El primero es feo y era
+  reciente: `.rows-g-body` lleva `display: flex`, y eso gana al atributo `hidden`, así que
+  plegar un grupo desde JS no ocultaba nada. La flecha decía «plegado» y las quinientas
+  filas seguían debajo —**la lista medía 27161 píxeles en vez de 684**—, de modo que el
+  agrupado recién hecho no estaba plegando nada. Lo grave no es el fallo sino que se dio
+  por comprobado: en el banco se midió la propiedad `hidden`, que sí cambiaba, en lugar del
+  alto que ocupa en pantalla. Se comprobó la intención en vez del resultado, que es
+  justamente lo que un banco de pruebas no debe dejar pasar. Ahora la comprobación barre el
+  documento entero buscando elementos con `hidden` cuyo `display` calculado no sea `none`:
+  antes del arreglo salían trece, después ninguno.
+
+  El segundo venía de mucho antes. `.sel-master` es un `<label>`, y la regla global
+  `label { display: flex; flex-direction: column }` —puesta para los campos del formulario,
+  donde el rótulo va encima— le ponía la casilla de «Sincronizar todo» sobre su propio
+  texto. En su banda antigua pasaba desapercibido; al meterla en la fila de herramientas
+  quedó a la vista. El diseñador ya tenía un comentario avisando de esa trampa y aun así
+  quedaba este sitio sin cubrir.
+
+- **La pantalla de comparación, mirada con una comparación de verdad.** Con 593 objetos
+  delante, de los 1031 píxeles de alto de la ventana **676 se gastaban antes de la primera
+  línea de la lista**: el 66 % era cabecera y quedaban cinco filas a la vista. Cuatro
+  recortes. El stepper «1 Conexión — 2 Comparación» se esconde una vez comparado, que ahí
+  ya no dice nada y para volver está el botón. Las cuatro tarjetas grandes y los cuatro
+  chips de filtro eran lo mismo dos veces —los mismos nombres y los mismos números, a
+  ciento treinta píxeles uno de otro—, así que el número se metió dentro del chip, que
+  además es lo que uno quiere hacer al leerlo: ves 142 diferentes y pulsas ahí. La cabecera
+  de fase se fue a la fila de las pestañas y «Sincronizar todo» junto al buscador. Y esas
+  dos barras se quedan pegadas al desplazar, con el `top` de la segunda **medido** y no
+  escrito a mano: la cabecera cambia de alto con el idioma y con el ancho, y un número fijo
+  dejaría una rendija por la que se ven pasar las filas. La primera línea de grupo sube de
+  676 a 231 píxeles.
+
+- **El botón de comparar dice que sigue vivo.** La comparación contra dos servidores en la
+  nube tardó medio minuto y parecía colgada: el botón se deshabilitaba, cambiaba el texto a
+  «Comparando…» y ahí se quedaba, gris y quieto. Ahora lleva los segundos subiendo. Lo que
+  desmiente un cuelgue no es la ruedecilla girando —una animación CSS gira igual aunque el
+  programa haya muerto— sino un número que avanza, porque para avanzar hace falta que el
+  reloj siga atendiendo a la página. La barra de debajo es indeterminada a propósito: el
+  backend hace la comparación de una tacada y no sabemos por dónde va, así que un porcentaje
+  sería inventado.
+
 - **El editor de tabla, por pestañas.** Columnas, índices y comprobaciones estaban
   apilados y se repartían el alto del diálogo, con un reparto al revés de lo que uno
   quiere: con quince columnas se veían **cinco** —240 píxeles de los 678 que ocupa la
@@ -1133,9 +1190,21 @@ _Última actualización: diciembre 2026._
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
   funciones, 31 foráneas, 30 índices) con autenticación de Windows, en ~1,1 s por los dos
   lados, y el comparador reportó los 17 cambios que se le habían metido a propósito a una
-  copia, con el detalle columna por columna. **PostgreSQL y MySQL / MariaDB siguen sin
-  verificar**: el código compila y la parte que no necesita servidor está cubierta por tests,
-  pero sus consultas a los catálogos no se han ejecutado nunca contra un servidor real.
+  copia, con el detalle columna por columna.
+
+  **PostgreSQL ya tiene la LECTURA DEL ESQUEMA verificada contra servidores reales**, y
+  contra dos proveedores distintos a la vez: un Azure Database for PostgreSQL comparado
+  con un Amazon RDS, por TLS en los dos lados. Salieron 593 objetos —94 solo en el origen,
+  251 solo en el destino, 142 diferentes y 106 iguales— y el comparador los repartió en sus
+  trece tipos sin romperse. Que fueran dos nubes distintas no es un detalle: son dos
+  certificados y dos redes, así que el TLS quedó probado contra algo que no es localhost.
+  Lo que sigue SIN ver en PostgreSQL es todo lo que escribe o lee filas: el lector de datos,
+  el guardia de pérdida de datos, el DDL de identidad aplicado de verdad y la comparación
+  con un servidor anterior a la versión 10.
+
+  **MySQL / MariaDB sigue sin verificar**: el código compila y la parte que no necesita
+  servidor está cubierta por tests, pero sus consultas a los catálogos no se han ejecutado
+  nunca contra un servidor real.
 - **El `INCLUDE`, los índices filtrados y el sentido `DESC` tampoco se han probado contra
   SQL Server, PostgreSQL ni MySQL reales.** El reparto entre clave e incluidas está cubierto por pruebas a
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
