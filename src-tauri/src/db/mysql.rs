@@ -1050,6 +1050,66 @@ mod tests {
         aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql.sql")).await;
     }
 
+    /// Siembra el escenario de SINCRONIZACIÓN: dos copias que se diferencian.
+    async fn siembra_la_sincronizacion(cfg: &ConnectionConfig) {
+        aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-sincro.sql")).await;
+    }
+
+    /// El script de DATOS, **aplicado**. La otra mitad de leer filas.
+    ///
+    /// Hasta ahora de esto solo estaba comprobado el SQL que sale, que es la
+    /// misma frase que se usó del guardia antes de probarlo —«comprobar que el
+    /// freno está puesto sin pisarlo»—, y allí aparecieron dos fallos. Aquí se
+    /// pisa: dos tablas que se diferencian en una fila de cada clase, se le pide
+    /// a Schemir el script que las iguala, se APLICA, y después las dos tienen
+    /// que salir idénticas.
+    ///
+    /// Es donde más duele equivocarse, porque escribe encima de datos buenos: un
+    /// literal mal entrecomillado aquí no da un error, da un dato cambiado.
+    #[tokio::test]
+    #[ignore]
+    async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
+        let mut cfg = match cfg_del_entorno() {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+        };
+        siembra_la_sincronizacion(&cfg).await;
+        // En MySQL el «esquema» ES la base, así que para aplicar en `sincro_b`
+        // hay que entrar por ella.
+        cfg.database = "sincro_b".into();
+
+        let a = read_table_data(&cfg, "sincro_a.sincro").await.expect("no se pudo leer A");
+        let b = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo leer B");
+
+        // Primero, que el escenario sea el que se cree que es. Si esto falla, lo
+        // que está mal es la semilla, y conviene saberlo antes de culpar al
+        // script: una de cada clase —igual, distinta, solo en A, solo en B—.
+        let antes = schemir_core::compare_table_data(&a, &b, DIALECTO);
+        assert_eq!(
+            (antes.equal, antes.different, antes.only_in_left, antes.only_in_right),
+            (2, 1, 1, 1),
+            "el escenario no es el esperado: {antes:?}"
+        );
+        assert!(!antes.dml.trim().is_empty(), "no se generó ningún script de datos");
+        assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
+        println!("--- script de datos ---\n{}\n-----------------------", antes.dml.trim());
+
+        apply_script(&cfg, &antes.dml).await
+            .unwrap_or_else(|e| panic!("el motor RECHAZÓ el script de datos: {e}\n{}", antes.dml));
+
+        // Y ahora lo que de verdad se quería saber. Se relee del servidor: dar
+        // por bueno lo que el script decía que iba a hacer sería volver a
+        // comprobar el freno sin pisarlo.
+        let b2 = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo releer B");
+        let despues = schemir_core::compare_table_data(&a, &b2, DIALECTO);
+        assert_eq!(
+            (despues.equal, despues.different, despues.only_in_left, despues.only_in_right),
+            (4, 0, 0, 0),
+            "aplicar el script NO dejó las dos tablas iguales: {despues:?}\nel script fue:\n{}",
+            antes.dml
+        );
+    }
+
     /// Siembra el escenario de ESQUEMA, el que la prueba de abajo recorre.
     async fn siembra_la_tienda(cfg: &ConnectionConfig) {
         aplica_semilla(cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-tienda.sql")).await;

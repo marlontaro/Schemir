@@ -19,6 +19,20 @@ Que las dos bases traigan las mismas foráneas no es relleno: ahí apareció que
 comparador las emparejaba solo por el nombre de la restricción, así que comparar
 un esquema **consigo mismo** devolvía un `ADD` y un `DROP` de la misma foránea.
 
+`postgres-sincro.sql` y `mysql-sincro.sql` son la otra mitad de las de filas. En
+vez de dos copias idénticas montan dos que se diferencian **a propósito**, con
+una fila de cada clase: igual, distinta, solo en A y solo en B. La prueba le pide
+a Schemir el script que las iguala, lo **aplica**, y vuelve a leer: si después no
+salen idénticas, el script miente. Mirar solo el SQL generado es comprobar que el
+freno está puesto sin pisarlo, y aquí también aparecieron dos fallos al pisarlo
+—uno escribía en la tabla de origen, y el otro guardaba un tabulador donde había
+una contrabarra sin dar ningún error—.
+
+El texto de esos escenarios lleva una contrabarra y una comilla simple a
+propósito. No es un adorno: son los dos caracteres que un generador de literales
+puede escribir mal, y el de la contrabarra en MySQL **no da error**, solo deja
+otro dato encima del bueno.
+
 ## Levantar los tres motores
 
 ```
@@ -40,12 +54,21 @@ docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres.sql
 
 docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
 docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-tienda.sql
+
+docker exec -i schemir-mysql mysql  --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
+docker exec -i schemir-maria mariadb --default-character-set=utf8mb4 -uroot -p<clave> < mysql-sincro.sql
+docker exec -i schemir-pg    psql -U postgres -v ON_ERROR_STOP=1 < postgres-sincro.sql
 ```
+
+Ojo si se siembran a mano para mirarlos: las de `sincro` quedan **ya aplicadas**
+en cuanto corre la prueba, porque la prueba escribe en ellas. Para volver a ver
+las diferencias hay que sembrar otra vez.
 
 ## Las pruebas se siembran solas
 
 No hace falta sembrar a mano para correrlas: **todas** se siembran solas. Las de
-filas y la del esquema leen estos mismos archivos y los aplican; las del guardia
+filas, la del esquema y las de sincronización leen estos mismos archivos y los
+aplican; las del guardia
 y la identidad se arman el suyo en cada pasada. Eso hace falta justamente por lo
 que descubrieron: en MySQL no hay vuelta atrás, así que una prueba que dependiera
 de una siembra hecha fuera solo valdría la primera vez.
