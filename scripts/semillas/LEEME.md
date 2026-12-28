@@ -51,7 +51,8 @@ En MariaDB no existen —allí se hace una columna virtual y se indexa esa—, a
 prueba se lo pregunta al catálogo y, si no está, **se salta diciéndolo**, que no
 es lo mismo que pasar sin mirar.
 
-`postgres-sincro.sql` y `mysql-sincro.sql` son la otra mitad de las de filas. En
+`postgres-sincro.sql`, `mysql-sincro.sql` y `sqlserver-sincro.sql` son la otra
+mitad de las de filas. En
 vez de dos copias idénticas montan dos que se diferencian **a propósito**, con
 una fila de cada clase: igual, distinta, solo en A y solo en B. La prueba le pide
 a Schemir el script que las iguala, lo **aplica**, y vuelve a leer: si después no
@@ -60,10 +61,33 @@ freno está puesto sin pisarlo, y aquí también aparecieron dos fallos al pisar
 —uno escribía en la tabla de origen, y el otro guardaba un tabulador donde había
 una contrabarra sin dar ningún error—.
 
-El texto de esos escenarios lleva una contrabarra y una comilla simple a
-propósito. No es un adorno: son los dos caracteres que un generador de literales
-puede escribir mal, y el de la contrabarra en MySQL **no da error**, solo deja
-otro dato encima del bueno.
+El texto de esos escenarios lleva una contrabarra, una comilla simple **y un
+emoji** a propósito. No es un adorno: son los caracteres que un generador de
+literales puede escribir mal, y ninguno de los tres fallos que han aparecido aquí
+daba error, solo dejaba otro dato encima del bueno.
+
+El emoji es el último en llegar y el que más tardó en delatarse. En SQL Server un
+literal sin el prefijo `N` es `varchar`, o sea la página de códigos de la base:
+con la de fábrica, la `ñ` pasa y el emoji se queda en `??`. La prueba de SQL
+Server no existía hasta ahora —PostgreSQL y MySQL la tenían desde hace tiempo— y
+en cuanto se escribió, falló a la primera:
+
+```
+en A                 ... — ñ 😀
+en B, tras aplicar   ... — ñ ??
+```
+
+Por eso `sqlserver-sincro.sql` trae los tipos que peor pasan a texto **en ese
+motor**: `money`, `datetimeoffset`, `float`, `uniqueidentifier`, `varbinary`,
+`bit` y un `nvarchar(max)` con comillas, saltos de línea y el emoji. El
+`rowversion` se queda fuera a propósito: no se puede escribir, lo pone el motor, y
+un INSERT que lo incluyera fallaría por un motivo que no es el que se busca.
+
+Una cosa que esa prueba enseña y conviene saber: al pasar un `datetimeoffset` por
+el guion, el desfase guardado se normaliza a **UTC**. La fila que copia la semilla
+conserva su `+05:30`; la que escribe Schemir pasa de `-08:00` a `+00:00`. Es el
+mismo instante y el motor las considera iguales, pero el desfase cambia. Está
+contado entero, con su compromiso, en el ROADMAP.
 
 `postgres-viejo.sql` va a los **dos** PostgreSQL, y esa es toda la gracia. No usa
 nada posterior a la 9.x —ni identidad (10), ni columnas generadas (12), ni

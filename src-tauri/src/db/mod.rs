@@ -561,6 +561,12 @@ mod tests {
                 &Esperado { tabla: "public.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
             )
             .await;
+            // Y ahora se APLICA, que es la otra mitad. Va al final del bloque a
+            // propósito: aplicar deja B igual que A, así que cualquier
+            // comprobación de cuentas que viniera después ya no vería las
+            // diferencias que espera.
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "public.movimiento", Dialect::Postgres).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "public.etiqueta", Dialect::Postgres).await;
         } else {
             println!("sin SCHEMIR_PG_HOST: no hay PostgreSQL sembrado, se salta");
         }
@@ -598,6 +604,8 @@ mod tests {
                 &Esperado { tabla: "etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
             )
             .await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "movimiento", Dialect::MySql).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "etiqueta", Dialect::MySql).await;
         } else {
             println!("sin SCHEMIR_MYSQL_HOST: no hay MySQL sembrado, se salta esa parte");
         }
@@ -650,6 +658,8 @@ mod tests {
             // escrito se ve aqui: o el motor rechaza el guion, o al volver a
             // comparar siguen saliendo diferencias.
             aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.huella", Dialect::SqlServer).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.movimiento", Dialect::SqlServer).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.etiqueta", Dialect::SqlServer).await;
         } else {
             println!("sin SCHEMIR_MSSQL_HOST: no hay SQL Server sembrado, se salta esa parte");
         }
