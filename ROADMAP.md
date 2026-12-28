@@ -922,6 +922,37 @@ orden de clave, que exige que los dos servidores ordenen IGUAL, y no lo hacen: e
 texto depende de la intercalación, y un `uniqueidentifier` de SQL Server no ordena por sus
 bytes en el orden en que se escriben.
 
+**Medido, contra servidores de verdad.** Hay una prueba que siembra dos bases con una tabla
+de millones de filas y diferencias contadas a mano —cinco que faltan, tres de más, siete
+cambiadas— y exige las cuentas al número exacto: si el corte entre dos páginas se saltara o
+repitiera **una sola fila**, no cuadrarían.
+
+| | filas | resultado | tiempo |
+|---|---|---|---|
+| PostgreSQL 17 | 3 000 000 | 5 / 3 / 7 / 2 999 988, exacto | 93 s |
+| MySQL 8.4 | 1 000 000 | 5 / 3 / 7 / 999 988, exacto | 95 s |
+| Claves que solo cambian en mayúsculas | 150 000 | exacto en los dos | 1 s |
+
+Memoria máxima del proceso: **700 MB** para los tres millones, unos 230 bytes por fila del
+lado B. Se guardan dos copias de la clave —la normalizada, que empareja, y el texto crudo, que
+es lo que se escribe en el `DELETE`—, y eso no se puede ahorrar sin dejar de poder generar el
+`DELETE`.
+
+**Y una pega de rendimiento que conviene decir entera, porque es de diseño.** Ordenar por el
+TEXTO de la clave es lo que hace que no haya que acertar con el tipo, pero tiene un precio: un
+`ORDER BY id::text` no puede usar el índice de la clave primaria. El `EXPLAIN` de una página
+lo enseña sin disimulo —`Sort` sobre un recorrido completo de la tabla, 350 ms— y eso ocurre
+**una vez por página**: el coste no crece con el número de filas, crece con filas × páginas.
+Por eso MySQL tarda lo mismo con un tercio de las filas: no paraleliza el recorrido. Para tres
+millones son 93 s, que se aguanta; para treinta serían minutos.
+
+Hay dos arreglos y ninguno está hecho. El barato es agrandar la página: con 200 000 filas en
+vez de 20 000 hay diez veces menos recorridos, a cambio de diez veces más memoria por página
+(unos 40 MB, que se pueden pagar). El bueno es ordenar por la clave en su TIPO, que sí usa el
+índice, escribiendo el corte como `CAST('<texto>' AS <tipo de la columna>)`: el texto salió del
+propio motor, así que el propio motor sabe volver a leerlo. Eso es tocar los tres motores que
+paginan y volver a probarlo todo.
+
 Y una pérdida que se nota en la pantalla: de una fila que cambió, la cuadrícula no puede
 enseñar los valores ANTERIORES, porque de ese lado solo se guardó el resumen. Por eso las
 tablas que caben siguen yendo por el camino de siempre, que sí los tiene; lo que cambia es
@@ -1767,12 +1798,10 @@ corregir, solo algo que saber.
 
 ## ⚠️ Pendiente de verificar
 
-- **La comparación por pasadas, contra una tabla grande de verdad.** Lo que está probado es la
-  EQUIVALENCIA: una prueba de tabla exige que el camino por pasadas dé las mismas cuentas y el
-  mismo script que el de siempre, en los cuatro dialectos. Lo que NO se ha probado es el
-  camino entero contra un servidor con millones de filas: que el corte entre páginas no se
-  salte ni repita ninguna, que la memoria se quede donde se espera, y cuánto tarda. Hasta que
-  eso se haga contra PostgreSQL, MySQL y SQL Server, esto está escrito pero no medido.
+- **La comparación por pasadas contra SQL Server y SQLite.** Contra PostgreSQL 17 y MySQL 8.4
+  ya está medida y las cuentas salen exactas (está arriba). Contra SQL Server no se ha podido
+  probar porque la instancia local no acepta TCP, y el `COLLATE Latin1_General_BIN2` de su
+  paginación no ha corrido nunca; contra SQLite tampoco, que no pagina pero sí recorre.
 - **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
   columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
   columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
@@ -1893,6 +1922,15 @@ corregir, solo algo que saber.
   entonces da igual lo bien escrito que esté el resto.
 
 ## 🔜 Próximo
+
+- **Que la paginación use el índice de la clave.** Hoy ordena por el texto de la clave, que es
+  lo que evita tener que acertar con el tipo, pero un `ORDER BY id::text` no puede usar el
+  índice: cada página se lleva un recorrido completo de la tabla. Medido: 350 ms por página,
+  y 93 s para tres millones de filas. El arreglo es ordenar por la clave en su tipo y escribir
+  el corte como `CAST('<texto>' AS <tipo>)` —el texto lo escribió el propio motor, así que el
+  propio motor sabe leerlo—, en PostgreSQL, MySQL y SQL Server. Mientras tanto hay un apaño de
+  una línea: agrandar la página, que divide los recorridos por diez a cambio de diez veces más
+  memoria por página.
 
 > Lo que ocupaba este sitio era **probarlo contra un PostgreSQL y un MySQL de verdad**,
 > porque buena parte de lo escrito no había corrido nunca contra un servidor. Ya corrió:

@@ -1452,8 +1452,15 @@ mod tests {
         };
         // La misma pregunta que se hace el lector, y por lo mismo: si el
         // servidor no publica expresiones es que no las tiene.
+        //
+        // Se pregunta SIN base, y eso importa: es una pregunta sobre el SERVIDOR,
+        // no sobre una base, y atarla a `SCHEMIR_MYSQL_DB` hacía que la prueba se
+        // cayera con «Unknown database» en un servidor recién levantado, donde esa
+        // base aún no existe porque la crea otra prueba. El rojo decía «no se pudo
+        // conectar» y no tenía nada que ver con los índices por expresión.
         {
-            let mut conn = connect(&cfg).await.expect("no se pudo conectar");
+            let sin_base = ConnectionConfig { database: String::new(), ..cfg.clone() };
+            let mut conn = connect(&sin_base).await.expect("no se pudo conectar");
             if !publica_expresiones(&mut conn).await {
                 println!("este servidor no tiene índices por expresión (MariaDB): no se hace nada");
                 return;

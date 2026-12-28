@@ -323,3 +323,198 @@ where
         // Sin pista de TLS: SQLite no tiene servidor, la base es un archivo.
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dos configuraciones contra el MISMO servidor y bases distintas.
+    ///
+    /// Es el escenario real más barato de montar: comparar dos bases del mismo
+    /// motor. Lo que se quiere probar aquí no es la conexión —eso ya está
+    /// probado— sino el recorrido por páginas, y para eso da igual que los dos
+    /// lados vivan en el mismo sitio.
+    fn dos_bases(prefijo: &str, engine: EngineKind, a: &str, b: &str) -> Option<(ConnectionConfig, ConnectionConfig)> {
+        let host = std::env::var(format!("{prefijo}_HOST")).ok()?;
+        let port: u16 = std::env::var(format!("{prefijo}_PORT")).ok()?.parse().ok()?;
+        let uno = |db: &str| ConnectionConfig {
+            engine,
+            host: host.clone(),
+            port,
+            database: db.to_string(),
+            user: std::env::var(format!("{prefijo}_USER")).unwrap_or_default(),
+            password: std::env::var(format!("{prefijo}_PASS")).unwrap_or_default(),
+            windows_auth: false,
+            tls: TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        };
+        Some((uno(a), uno(b)))
+    }
+
+    /// Siembra las dos bases grandes desde la semilla del repositorio.
+    ///
+    /// **Por qué siembra la prueba y no se siembra a mano.** Es la regla de todas
+    /// las demás, y está escrita en `scripts/semillas/LEEME.md` con su razón: una
+    /// prueba que dependa de una siembra hecha fuera solo vale la primera vez. Y
+    /// aquí además la siembra es lo que define lo que se exige —cinco filas que
+    /// faltan, tres de más y siete cambiadas—, así que si se hiciera fuera, las
+    /// cuentas del final serían un número mágico que nadie podría comprobar.
+    ///
+    /// La semilla lleva una marca, `SOLO EN B`: el lado A se siembra hasta ahí y
+    /// el B entero. Así los dos lados salen de un mismo archivo y es imposible que
+    /// se desincronicen.
+    async fn siembra(a: &ConnectionConfig, b: &ConnectionConfig, ruta: &str) {
+        const MARCA: &str = "-- ===== SOLO EN B =====";
+        let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        let (hasta_la_marca, _) = sql
+            .split_once(MARCA)
+            .unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
+
+        // Las bases se crean desde una conexión que NO sea a ellas: no se puede
+        // tirar una base a la que se está conectado. Y cada sentencia va en su
+        // propia llamada porque PostgreSQL no deja un DROP DATABASE dentro de un
+        // bloque de transacción, y varias sentencias juntas son justo eso.
+        let mut raiz = a.clone();
+        raiz.database = match a.engine {
+            EngineKind::Postgres => "postgres".to_string(),
+            _ => String::new(),
+        };
+        for base in [&a.database, &b.database] {
+            for stmt in [format!("DROP DATABASE IF EXISTS {base}"), format!("CREATE DATABASE {base}")] {
+                apply_script(&raiz, &stmt).await.unwrap_or_else(|e| panic!("«{stmt}»: {e}"));
+            }
+        }
+        apply_script(a, hasta_la_marca).await.expect("sembrando el lado A");
+        apply_script(b, &sql).await.expect("sembrando el lado B");
+    }
+
+    /// Las cuentas que se esperan de una tabla sembrada a propósito.
+    struct Esperado {
+        tabla: &'static str,
+        solo_a: usize,
+        solo_b: usize,
+        distintas: usize,
+        iguales: usize,
+    }
+
+    /// Comprueba una tabla grande de verdad, de punta a punta.
+    ///
+    /// **Por qué esta prueba existe aparte de la de equivalencia.** En el núcleo
+    /// hay una prueba que exige que el camino por pasadas dé lo mismo que el de
+    /// siempre; esa prueba alimenta el comparador a mano y no toca ningún
+    /// servidor. Lo que NO puede ver es lo único que de verdad da miedo aquí: que
+    /// el corte entre dos páginas se salte una fila o la devuelva dos veces. Eso
+    /// solo se ve contra una tabla que no quepa en una página, y por eso las
+    /// cuentas van exigidas al número exacto: si una sola fila se perdiera, las
+    /// «iguales» bajarían y «solo en A» subiría.
+    async fn comprueba(izq: &ConnectionConfig, der: &ConnectionConfig, d: Dialect, e: &Esperado) {
+        let (forma_izq, n_izq) = read_table_shape(izq, e.tabla).await.expect("la forma de A");
+        let (forma_der, n_der) = read_table_shape(der, e.tabla).await.expect("la forma de B");
+        println!("  {} -> A: {n_izq} filas, B: {n_der} filas", e.tabla);
+        assert!(
+            n_izq > schemir_core::DATA_ROW_CAP || n_der > schemir_core::DATA_ROW_CAP,
+            "«{}» cabe en memoria, así que esta prueba no estaría probando las pasadas",
+            e.tabla
+        );
+
+        let t = std::time::Instant::now();
+        let cmp = compare_table_data_paged(izq, der, e.tabla, forma_izq, forma_der, d)
+            .await
+            .expect("la comparación por pasadas");
+        println!(
+            "  {} -> solo A {}, solo B {}, distintas {}, iguales {} ({:.1} s)",
+            e.tabla,
+            cmp.only_in_left,
+            cmp.only_in_right,
+            cmp.different,
+            cmp.equal,
+            t.elapsed().as_secs_f64()
+        );
+
+        assert!(cmp.paged, "tenía que venir marcada como comparada por pasadas");
+        assert_eq!(cmp.note, "", "no tenía que negarse a comparar");
+        assert_eq!(cmp.only_in_left, e.solo_a, "filas que sobran en A");
+        assert_eq!(cmp.only_in_right, e.solo_b, "filas que sobran en B");
+        assert_eq!(cmp.different, e.distintas, "filas que cambiaron");
+        // La de verdad: si una fila se perdiera o se repitiera en el corte entre
+        // dos paginas, esta cuenta no cuadraria.
+        assert_eq!(cmp.equal, e.iguales, "filas iguales");
+    }
+
+    /// Una tabla de millones de filas se compara entera y sin saltarse ninguna.
+    ///
+    /// Se salta sola, diciendo por qué, si no hay servidor sembrado. Lo que hace
+    /// falta está en `scripts/semillas/LEEME.md`.
+    #[tokio::test]
+    #[ignore]
+    async fn una_tabla_de_millones_de_filas_se_compara_entera() {
+        let Some((a, b)) = dos_bases(
+            "SCHEMIR_PG",
+            EngineKind::Postgres,
+            &std::env::var("SCHEMIR_PG_GRANDE_A").unwrap_or_else(|_| "grande_a".into()),
+            &std::env::var("SCHEMIR_PG_GRANDE_B").unwrap_or_else(|_| "grande_b".into()),
+        ) else {
+            println!("sin SCHEMIR_PG_HOST: no hay PostgreSQL sembrado, se salta");
+            return;
+        };
+
+        siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-tabla-grande.sql")).await;
+        println!("PostgreSQL:");
+        comprueba(
+            &a,
+            &b,
+            Dialect::Postgres,
+            &Esperado { tabla: "public.movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 2_999_988 },
+        )
+        .await;
+        // La de las mayusculas va aparte: lo que prueba no es el tamano, es que
+        // el orden no empate. 'COD1' y 'cod1' son la misma clave para una
+        // intercalacion que ignore mayusculas, y hay 75 000 parejas repartidas
+        // por todas las paginas.
+        comprueba(
+            &a,
+            &b,
+            Dialect::Postgres,
+            &Esperado { tabla: "public.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+        )
+        .await;
+
+        let Some((a, b)) = dos_bases(
+            "SCHEMIR_MYSQL",
+            EngineKind::MySql,
+            &std::env::var("SCHEMIR_MYSQL_GRANDE_A").unwrap_or_else(|_| "grande_a".into()),
+            &std::env::var("SCHEMIR_MYSQL_GRANDE_B").unwrap_or_else(|_| "grande_b".into()),
+        ) else {
+            println!("sin SCHEMIR_MYSQL_HOST: no hay MySQL sembrado, se salta esa parte");
+            return;
+        };
+
+        // Sin calificar a proposito. En MySQL el «esquema» ES la base, asi que
+        // «grande_a.movimiento» haria que los DOS lados leyeran de grande_a y la
+        // comparacion no compararia nada. Sin prefijo, cada lector usa la base de
+        // SU conexion, que es lo que aqui hace falta.
+        siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-tabla-grande.sql")).await;
+        println!("MySQL:");
+        comprueba(
+            &a,
+            &b,
+            Dialect::MySql,
+            &Esperado { tabla: "movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 999_988 },
+        )
+        .await;
+        // Y aqui la clave va declarada `COLLATE utf8mb4_bin` a proposito. Con la
+        // intercalacion por defecto de MySQL, 'COD1' y 'cod1' son la MISMA clave y
+        // la propia PRIMARY KEY rechaza la pareja, asi que el empate no podria
+        // existir. Declarada binaria, las dos filas conviven; y si la paginacion
+        // ordenara por la intercalacion de la conexion, empatarian y el corte
+        // entre dos paginas podria saltarse o repetir una fila.
+        comprueba(
+            &a,
+            &b,
+            Dialect::MySql,
+            &Esperado { tabla: "etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+        )
+        .await;
+    }
+}
