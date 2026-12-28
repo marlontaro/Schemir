@@ -204,6 +204,23 @@ fn literal(d: Dialect, kind: ColumnKind, value: &Option<String>) -> String {
                 // desde la 9.1— así que doblarla ALLÍ sería el mismo fallo al
                 // revés: guardaría dos donde había una.
                 Dialect::MySql => format!("'{}'", q.replace('\\', "\\\\")),
+                // SQL Server lleva `N` delante, y es por lo MISMO que la
+                // contrabarra de arriba: sin ella el SQL es valido, el motor lo
+                // acepta y encima del dato bueno queda otra cosa.
+                //
+                // Un literal sin `N` es `varchar`, o sea la pagina de codigos de
+                // la base. Lo que no quepa en ella se convierte en `?` sin una
+                // queja: con la de fabrica (CP1252), una `ñ` pasa y un emoji se
+                // queda en `??`. Se vio aplicando el script contra un servidor de
+                // verdad, que es la unica forma de verlo; leyendo el SQL no se ve.
+                //
+                // Esto NO vale para el corte de pagina del lector de SQL Server,
+                // que escribe sus literales aparte y a proposito SIN `N`: alli lo
+                // que se compara es una clave contra su columna, y un literal
+                // `nvarchar` obliga a convertir la COLUMNA —precedencia de
+                // tipos— y tira el indice a la basura. Son dos sitios con dos
+                // necesidades opuestas, y por eso son dos funciones.
+                Dialect::SqlServer => format!("N'{}'", q),
                 _ => format!("'{}'", q),
             }
         }
@@ -1252,6 +1269,57 @@ mod tests {
             assert!(otro.contains(r"'C:\tmp\n'"), "{d:?} cambió la contrabarra:\n{otro}");
             assert!(!otro.contains(r"\\tmp"), "{d:?} dobló una contrabarra normal:\n{otro}");
         }
+    }
+
+    /// En SQL Server el literal de texto lleva `N` delante, o pierde caracteres.
+    ///
+    /// Tercer fallo de esta misma familia, y los tres aparecieron igual: no
+    /// leyendo el SQL generado, sino APLICÁNDOLO contra un servidor de verdad.
+    /// Un literal sin `N` es `varchar`, o sea la página de códigos de la base, y
+    /// lo que no quepa en ella se convierte en `?` **sin una queja**: con la de
+    /// fábrica (CP1252) la `ñ` pasa y un emoji se queda en `??`. El SQL es
+    /// válido, el motor lo acepta, y encima del dato bueno queda otra cosa.
+    ///
+    /// Antes de esto, ninguna de las 218 pruebas del núcleo fijaba la forma de
+    /// ese literal: la de la contrabarra lo mira con `contains("'C:\tmp\n'")`,
+    /// y `N'C:\tmp\n'` también lo contiene, así que pasaba igual de verde con la
+    /// `N` y sin ella.
+    #[test]
+    fn en_sql_server_el_texto_lleva_la_ene_delante() {
+        let cols = [("id", ColumnKind::Numeric), ("t", ColumnKind::Text)];
+        let a = tabla_en("o.t", &cols, &["id"], vec![vec![v("1"), v("ñandú 😀")]]);
+        let b = tabla_en("d.t", &cols, &["id"], vec![vec![v("1"), v("otra cosa")]]);
+
+        let ss = compare_table_data(&a, &b, Dialect::SqlServer).dml;
+        assert!(ss.contains("N'ñandú 😀'"), "SQL Server escribió el texto sin «N»:\n{ss}");
+
+        // Y en los otros tres NO: allí la `N` no significa nada y sería un
+        // literal distinto del que se quería escribir.
+        for d in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let otro = compare_table_data(&a, &b, d).dml;
+            assert!(otro.contains("'ñandú 😀'"), "{d:?} no escribió el texto:\n{otro}");
+            assert!(!otro.contains("N'ñandú"), "{d:?} le puso una «N» que allí no pinta nada:\n{otro}");
+        }
+    }
+
+    /// La `N` va en el VALOR y también en el `WHERE` de la clave.
+    ///
+    /// Si solo fuera en el valor, una clave de texto con un carácter fuera de la
+    /// página de códigos no casaría con ninguna fila: el `UPDATE` o el `DELETE`
+    /// se aplicarían sin error y sin tocar nada, que es la peor forma de fallar.
+    #[test]
+    fn la_ene_tambien_va_en_la_clave_de_texto() {
+        let cols = [("codigo", ColumnKind::Text), ("valor", ColumnKind::Numeric)];
+        let a = tabla_en("o.t", &cols, &["codigo"], vec![vec![v("añil 😀"), v("1")]]);
+        let b = tabla_en(
+            "d.t",
+            &cols,
+            &["codigo"],
+            vec![vec![v("añil 😀"), v("2")], vec![v("sobra 😀"), v("3")]],
+        );
+        let ss = compare_table_data(&a, &b, Dialect::SqlServer).dml;
+        assert!(ss.contains("WHERE [codigo] = N'añil 😀'"), "el UPDATE no lleva «N» en la clave:\n{ss}");
+        assert!(ss.contains("WHERE [codigo] = N'sobra 😀'"), "el DELETE no lleva «N» en la clave:\n{ss}");
     }
 
     #[test]

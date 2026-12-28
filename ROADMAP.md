@@ -886,6 +886,122 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### SQLite, el que no tenía ningún fallo
+
+Era el último que quedaba sin comprobar, y el resumen es corto: **pasó las dos pruebas a la
+primera**. Conviene decirlo tal cual, porque de los otros tres cada uno soltó un fallo en cuanto
+se le aplicó el guion de verdad, y era razonable esperar un cuarto.
+
+**Lo que había.** `compara_datos_sqlite_end_to_end` miraba que el INSERT llevara `'Ana'`
+entrecomillado y `10.5` sin comillas, y ahí se quedaba: el SQL que SALE. De las dos pruebas que
+sus tres hermanos tienen —los tipos difíciles aplicados, y el recorrido de millones de filas—
+SQLite no tenía ninguna.
+
+**Lo que hay ahora.** Las dos, con dos semillas nuevas:
+
+| prueba | qué mide | resultado |
+|---|---|---|
+| `el_script_de_datos_aplicado_deja_las_dos_tablas_iguales` | `BLOB`, `REAL`, `NUMERIC`, `BOOLEAN` y texto con comilla, contrabarra, salto de línea y emoji | pasó |
+| `main.movimiento`, 1 000 000 de filas | 5/3/7/999 988, exacto | 3,3 s |
+| `main.etiqueta`, 150 000 | 0/0/3/149 997, exacto | 0,4 s |
+| las dos, tras aplicar | 0/0/0 | — |
+
+**Por qué no falló.** Los tres sitios donde los demás tropezaron, en SQLite ya estaban bien, y
+por motivos que vale la pena anotar:
+
+- **El hexadecimal de un blob** sale pelado (`{x:02X}`, sin `0x`), que es justo lo que el núcleo
+  espera para envolverlo en `X'…'`. En SQL Server salía con el `0x` puesto y el núcleo le añadía
+  otro.
+- **La contrabarra** no se dobla, y es lo correcto: en SQLite no es un escape. En MySQL sí, y no
+  doblarla guardaba un tabulador.
+- **El emoji** viaja entero porque SQLite es UTF-8 y no hay dos tipos de literal entre los que
+  elegir. El fallo de SQL Server —un literal sin `N` es `varchar`, o sea página de códigos— aquí
+  no puede darse.
+
+**Y es el más rápido de los cuatro**, por una razón sin mérito: no hay red. 1 000 000 de filas en
+3,3 s, contra los 6,6 s de MySQL y los 13,5 s de SQL Server con esa misma cantidad. También es
+el único que **no pagina**: su lector ya devolvía las filas de una en una, y lo que las juntaba
+todas era el `collect()` del final. Así que lo que esta prueba mide no es el corte entre páginas
+—no hay cortes— sino que el recorrido aguante el volumen.
+
+Una cosa más, que no es poca: esta es la **única** de las cuatro pruebas de «aplicar los tipos
+difíciles» que no lleva `#[ignore]`. SQLite no necesita servidor, así que corre en cada
+`cargo test` y **en CI**. Las otras tres solo corren cuando hay servidores a mano.
+
+Y con esto se cierra una corrección: la entrada de abajo se titula «en los cuatro» y hubo que
+decir que eran tres, porque SQLite no tenía ninguna de las dos pruebas. Ahora las tiene, así que
+aquel título ya es cierto.
+
+### Aplicar el guion en los cuatro: el emoji que se convertía en `??`
+
+Se trataba de extender a los demás motores el paso que **aplica** el guion generado y vuelve a
+comparar. Eso fue lo de menos: siete llamadas, y las siete pasaron a la primera. Lo que valió la
+pena fue mirar dónde NO llegaba ese paso.
+
+**El hueco.** `el_script_de_datos_aplicado_deja_las_dos_tablas_iguales` —la prueba que siembra
+los tipos que peor pasan a texto, genera el guion, lo aplica y exige que las dos tablas queden
+idénticas— existía para PostgreSQL y MySQL, y **no para SQL Server**. Justo el motor donde la
+semana pasada apareció el fallo del `0x`. Así que se escribió `sqlserver-sincro.sql` con
+`money`, `datetimeoffset`, `float`, `uniqueidentifier`, `varbinary`, `bit` y un `nvarchar(max)`
+con comillas, saltos de línea y un emoji.
+
+**Falló a la primera**, y así:
+
+| | texto de la fila 4 |
+|---|---|
+| en A | `solo en A: hay que INSERTARla en B — ñ 😀` |
+| en B, tras aplicar | `solo en A: hay que INSERTARla en B — ñ ??` |
+
+El literal salía sin el prefijo `N`. Un literal sin `N` en SQL Server es `varchar`, o sea la
+página de códigos de la base: con la de fábrica (CP1252) la `ñ` pasa y el emoji se queda en
+`??`. **Sin un error.** El SQL es válido, el motor lo acepta, y encima del dato bueno queda otra
+cosa.
+
+Es el **tercero** de la misma familia, y los tres aparecieron igual —aplicando contra un
+servidor, nunca leyendo el SQL—: la contrabarra de MySQL que guardaba un tabulador, el `money` y
+los arrays de PostgreSQL sin comillas, y ahora esto. El comentario que hay al lado del arreglo
+de la contrabarra lo decía ya: «Se vio aplicando el script contra un servidor de verdad;
+leyendo el SQL generado no se ve».
+
+Y ninguna de las 218 pruebas del núcleo fijaba la forma de ese literal. La de la contrabarra lo
+mira con `contains("'C:\tmp\n'")`, y `N'C:\tmp\n'` también lo contiene: pasaba igual de verde
+con la `N` y sin ella.
+
+**El segundo sitio, que parecía una elección entre correcto y rápido.** El corte de página del
+lector de SQL Server escribe sus literales aparte y a propósito **sin** `N`, para no obligar a
+convertir la columna. Pero entonces una clave de texto Unicode viaja mutilada. Medido, con tres
+filas y el corte en la del emoji:
+
+| consulta | filas |
+|---|---|
+| `WHERE codigo > 'emoji-😀'` | **2** |
+| `WHERE codigo > N'emoji-😀'` | **1** |
+| `WHERE codigo = 'emoji-😀'` | **0** |
+
+O sea que paginar una tabla con esa clave se saltaba o repetía filas en el corte. La salida no
+es elegir: las dos cosas solo chocan cuando los tipos **no coinciden**. Ahora la `N` va si y
+solo si la columna ya es Unicode, y con los planes delante:
+
+| columna | literal | plan |
+|---|---|---|
+| `nvarchar` | `N'…'` | Clustered Index Seek, limpio |
+| `varchar` | `'…'` | Clustered Index Seek, limpio |
+| `varchar` | `N'…'` | **CONVERT_IMPLICIT** + Index Seek |
+
+Conviene decir que en ese último caso SQL Server todavía logró el *seek*, porque la
+intercalación era binaria: «se pierde el índice», que es lo que decía el comentario de antes, es
+más de lo que se ha visto. Lo que se ha visto es la conversión.
+
+**Y un precio que no estaba escrito.** Al pasar el `datetimeoffset` por el guion, el desfase
+guardado se normaliza a UTC: la fila que copió la semilla conserva su `+05:30` y la que escribió
+Schemir pasó de `-08:00` a `+00:00`. Mismo instante, otro desfase. No se ha cambiado nada —el
+estilo 126 conservaría el desfase pero sacaría como distintas filas que son el mismo instante, y
+eso es peor para un comparador— pero ahora está dicho en «Pendiente de verificar», con las dos
+mitades del compromiso y dónde se tocaría.
+
+**Las cuentas**, con los tres servidores: **84 pruebas, 0 fallos**. Sin servidor: 220 en el
+núcleo y 67 en la app.
+
 ### SQL Server también lee por pasadas, y por el camino salió un fallo
 
 La comparación por pasadas llevaba desde que se escribió sin correr **ni una vez** contra un
@@ -1880,19 +1996,28 @@ corregir, solo algo que saber.
 
 ## ⚠️ Pendiente de verificar
 
-- **La comparación por pasadas contra SQLite.** No pagina —su lector ya devuelve las filas de
-  una en una— pero sí recorre, y ese recorrido no se ha probado contra un fichero de millones
-  de filas. Los otros tres motores ya están medidos y con las cuentas exactas (está arriba).
-- **Que el guion generado se APLIQUE y deje los dos lados iguales, salvo en una tabla.** Hoy eso
-  solo se comprueba en `dbo.huella`, de SQL Server: se aplica el guion al lado B y se vuelve a
-  comparar exigiendo 0/0/0. Para las demás tablas y para PostgreSQL, MySQL y SQLite **no se
-  comprueba**; de esos solo se exigen las cuentas.
+- **Un corte de página con una clave de texto Unicode, de punta a punta.** El arreglo está hecho
+  y tiene prueba de mesa —`pk_cut` pone `N` si y solo si la columna es `nvarchar`, `nchar`,
+  `ntext` o `sysname`—, y el fallo está medido contra el servidor: con las tres filas `aaa`,
+  `emoji-😀` y `zzz`, `> 'emoji-😀'` devolvía 2 filas y `> N'emoji-😀'` devuelve 1, porque el
+  literal viajaba como `emoji-??`. Lo que falta es una tabla grande con una clave así, para
+  verlo por el camino de pasadas y no solo en el SQL que se arma. Y tiene que ser en SQL
+  Server: la tabla grande de SQLite tiene su clave de texto en ASCII a propósito, porque en
+  SQLite este fallo no puede darse —no hay dos tipos de literal entre los que elegir—.
+- **Sincronizar un `datetimeoffset` de SQL Server le cambia el desfase guardado.** No es un
+  fallo, es un precio, y hasta ahora no estaba escrito en ninguna parte. El lector pide esas
+  columnas con `CONVERT(…, 127)`, que da el instante en UTC: `1999-12-31T23:59:59.9999999-08:00`
+  se lee como `2000-01-01T07:59:59.9999999Z`. Aplicar el guion escribe ESE texto, así que la
+  fila queda con el mismo instante y el desfase en `+00:00`. Medido: en la tabla de pruebas, la
+  fila que copió la semilla conserva su `+05:30` y la que escribió Schemir pasó de `-08:00` a
+  `+00:00`, y las dos siguen siendo el mismo instante para el motor.
 
-  Y la diferencia no es teórica, está medida: el fallo del `0x` duplicado en las claves binarias
-  pasaba las TRES comprobaciones de cuentas —5/3/7, 0/0/3 y 2/1/4, exactas— y solo lo cazó el
-  paso que aplica. Leer bien y volver a escribir bien son dos cosas distintas, y de la segunda
-  hoy se mira una esquina. Lo que falta no es inventar nada: es llamar a
-  `aplica_y_comprueba_que_quedan_iguales` desde los otros tramos, y ver qué sale.
+  La alternativa es el estilo 126, que conserva el desfase, y su precio es peor para un
+  comparador: dos valores que **son** el mismo instante tendrían texto distinto y saldrían como
+  diferencias falsas. Está comprobado contra el servidor: con el 126 sus textos no coinciden y
+  con el 127 sí. Entre cantar diferencias que no existen y normalizar a UTC, hoy se elige lo
+  segundo. Si algún día se quiere lo primero, el sitio es `data_cast`, y habrá que decidir qué
+  hacer con las diferencias falsas antes de tocarlo.
 - **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
   columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
   columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la

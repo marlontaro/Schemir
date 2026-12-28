@@ -352,6 +352,62 @@ mod tests {
         Some((uno(a), uno(b)))
     }
 
+    /// Dos ficheros de SQLite, que es lo que en SQLite son «dos bases».
+    ///
+    /// No hay servidor, ni variables de entorno, ni `CREATE DATABASE`: una base
+    /// de SQLite es un fichero. Por eso esto devuelve las dos configuraciones
+    /// directamente y no un `Option` como `dos_bases`: no hay nada que pueda
+    /// faltar, así que esta parte de la prueba no se salta nunca.
+    fn dos_ficheros_sqlite(a: &str, b: &str) -> (ConnectionConfig, ConnectionConfig) {
+        let uno = |nombre: &str| {
+            // GUARDIA, la hermana de la de `siembra` y por lo mismo: aquí debajo
+            // se BORRA el fichero para rehacerlo desde cero. En los servidores lo
+            // único que separa una siembra de un desastre es el nombre de la
+            // base; aquí, el del fichero.
+            assert!(
+                nombre.starts_with("schemir_"),
+                "«{nombre}» no empieza por «schemir_», así que esta prueba se niega a \
+                 borrarlo: lo rehace desde cero y no hay forma de distinguir un \
+                 fichero de prueba de la base de un cliente salvo por el nombre."
+            );
+            ConnectionConfig {
+                engine: EngineKind::Sqlite,
+                host: String::new(),
+                port: 0,
+                database: String::new(),
+                user: String::new(),
+                password: String::new(),
+                windows_auth: false,
+                tls: TlsMode::TrustServer,
+                ca_file: String::new(),
+                path: std::env::temp_dir().join(nombre).to_string_lossy().into_owned(),
+            }
+        };
+        (uno(a), uno(b))
+    }
+
+    /// Siembra los dos ficheros, igual que `siembra` hace con las bases de un
+    /// servidor y leyendo la misma marca del mismo modo.
+    async fn siembra_sqlite(a: &ConnectionConfig, b: &ConnectionConfig, ruta: &str) {
+        const MARCA: &str = "-- ===== SOLO EN B =====";
+        let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        let (hasta_la_marca, _) = sql
+            .split_once(MARCA)
+            .unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
+
+        for (cfg, trozo) in [(a, hasta_la_marca), (b, sql.as_str())] {
+            let _ = std::fs::remove_file(&cfg.path);
+            // El fichero se crea aquí a mano porque `apply_script` se niega a
+            // aplicar sobre una base que no existe, y esa guardia está puesta a
+            // propósito: una ruta mal escrita no debe acabar creando una base
+            // nueva en silencio.
+            rusqlite::Connection::open(&cfg.path).unwrap_or_else(|e| panic!("creando {}: {e}", cfg.path));
+            apply_script(cfg, trozo)
+                .await
+                .unwrap_or_else(|e| panic!("sembrando {}: {e}", cfg.path));
+        }
+    }
+
     /// Siembra las dos bases grandes desde la semilla del repositorio.
     ///
     /// **Por qué siembra la prueba y no se siembra a mano.** Es la regla de todas
@@ -561,6 +617,12 @@ mod tests {
                 &Esperado { tabla: "public.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
             )
             .await;
+            // Y ahora se APLICA, que es la otra mitad. Va al final del bloque a
+            // propósito: aplicar deja B igual que A, así que cualquier
+            // comprobación de cuentas que viniera después ya no vería las
+            // diferencias que espera.
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "public.movimiento", Dialect::Postgres).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "public.etiqueta", Dialect::Postgres).await;
         } else {
             println!("sin SCHEMIR_PG_HOST: no hay PostgreSQL sembrado, se salta");
         }
@@ -598,6 +660,8 @@ mod tests {
                 &Esperado { tabla: "etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
             )
             .await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "movimiento", Dialect::MySql).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "etiqueta", Dialect::MySql).await;
         } else {
             println!("sin SCHEMIR_MYSQL_HOST: no hay MySQL sembrado, se salta esa parte");
         }
@@ -650,8 +714,49 @@ mod tests {
             // escrito se ve aqui: o el motor rechaza el guion, o al volver a
             // comparar siguen saliendo diferencias.
             aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.huella", Dialect::SqlServer).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.movimiento", Dialect::SqlServer).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.etiqueta", Dialect::SqlServer).await;
         } else {
             println!("sin SCHEMIR_MSSQL_HOST: no hay SQL Server sembrado, se salta esa parte");
+        }
+
+        // ---------------- SQLite ----------------
+        // Sin `if let` y sin `else` que diga que se salta: aquí no hay servidor
+        // que montar, así que este tramo corre SIEMPRE que se pida la prueba.
+        //
+        // Y es el único de los cuatro que no pagina. Su lector ya devuelve las
+        // filas de una en una; lo que las juntaba todas era el `collect()` del
+        // final. Así que lo que se prueba aquí no es el corte entre páginas —no
+        // hay cortes— sino que el recorrido entero aguante el volumen.
+        {
+            let (a, b) = dos_ficheros_sqlite("schemir_grande_a.db", "schemir_grande_b.db");
+            siembra_sqlite(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlite-tabla-grande.sql")).await;
+            println!("SQLite:");
+            comprueba(
+                &a,
+                &b,
+                Dialect::Sqlite,
+                &Esperado { tabla: "main.movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 999_988 },
+            )
+            .await;
+            // Las claves que solo se diferencian en mayúsculas. SQLite es el
+            // único donde esto sale gratis: su intercalación por defecto para
+            // TEXT es BINARY, o sea que distingue de serie. En MySQL hace falta
+            // `COLLATE utf8mb4_bin` y en SQL Server `Latin1_General_BIN2`, y sin
+            // eso la propia clave primaria rechaza la pareja.
+            comprueba(
+                &a,
+                &b,
+                Dialect::Sqlite,
+                &Esperado { tabla: "main.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+            )
+            .await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "main.movimiento", Dialect::Sqlite).await;
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "main.etiqueta", Dialect::Sqlite).await;
+            // Los ficheros se van: son del orden de decenas de megas cada uno y
+            // no hacen falta para nada después.
+            let _ = std::fs::remove_file(&a.path);
+            let _ = std::fs::remove_file(&b.path);
         }
     }
 }

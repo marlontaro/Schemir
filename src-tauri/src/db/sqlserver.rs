@@ -652,15 +652,42 @@ async fn lee_la_forma(
 /// mismo que el del lector: con estilos distintos el corte de página buscaría una
 /// clave que no es la que se leyó.
 fn pk_cut(col_ty: &str, valor: &str) -> String {
-    let es_binario = matches!(
-        col_ty.to_lowercase().as_str(),
+    let t = col_ty.to_lowercase();
+    if matches!(
+        t.as_str(),
         "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
-    );
-    if es_binario {
-        format!("CONVERT(varbinary(max), {}, 2)", quote_literal(valor))
-    } else {
-        quote_literal(valor)
+    ) {
+        return format!("CONVERT(varbinary(max), {}, 2)", quote_literal(valor));
     }
+    // La `N` va SOLO si la columna ya es Unicode, y esa condición es la que
+    // resuelve lo que parecía una elección entre correcto y rápido.
+    //
+    // Sin `N`, el literal es `varchar`: la página de códigos de la base. Lo que
+    // no quepa en ella se convierte en `?` sin una queja, así que una clave como
+    // `emoji-😀` viajaba como `emoji-??` y el corte entre dos páginas aterrizaba
+    // donde no era. Está medido: con tres filas y el corte en la del emoji,
+    // `> 'emoji-😀'` devuelve 2 filas y `> N'emoji-😀'` devuelve 1, y la
+    // igualdad exacta sin `N` no encuentra NINGUNA.
+    //
+    // Y con `N` a secas aparecía una conversión que no hace falta, que es por lo
+    // que no estaba: un literal `nvarchar` contra una columna `varchar` obliga a
+    // convertir la COLUMNA, por precedencia de tipos. Medido con los planes:
+    // columna `nvarchar` con `N` y columna `varchar` sin `N` dan las dos un
+    // «Clustered Index Seek» limpio; `varchar` con `N` mete un
+    // `CONVERT_IMPLICIT`. Conviene decir que ahí SQL Server todavía logró el
+    // seek —la intercalación era binaria, y eso le deja comparar byte a byte—,
+    // así que «se pierde el índice» es más de lo que se ha visto; lo que se ha
+    // visto es la conversión, y con otra intercalación es cuando se paga cara.
+    //
+    // Pero las dos cosas solo chocan cuando los tipos no coinciden. Si la
+    // columna ya es `nvarchar`, el literal es de su mismo tipo: no hay
+    // conversión, el índice se usa igual, y el texto viaja entero. Y si es
+    // `varchar`, el literal sin `N` es el correcto, porque en esa columna no
+    // cabe nada que la página de códigos no admita. Cada una con el suyo.
+    if matches!(t.as_str(), "nvarchar" | "nchar" | "ntext" | "sysname") {
+        return format!("N{}", quote_literal(valor));
+    }
+    quote_literal(valor)
 }
 
 /// Una página de filas, a partir de la última clave leída.
@@ -1497,6 +1524,103 @@ mod tests {
         assert!(!luego.contains("N'1500000'"), "el literal lleva N: {luego}");
     }
 
+    /// Se niega a tocar una base cuyo nombre no parezca de prueba.
+    ///
+    /// Vive aparte porque la usan los DOS sembradores de este fichero, y un
+    /// `assert` copiado en dos sitios es un `assert` que algún día estará en uno.
+    fn guardia_del_nombre(base: &str) {
+        assert!(
+            base.starts_with("schemir_"),
+            "«{base}» no empieza por «schemir_», así que esta prueba se niega a \
+             tirarla: rehace la base desde cero y no hay forma de distinguir una \
+             base de prueba de la de un cliente salvo por el nombre."
+        );
+    }
+
+    /// Rehace la base y siembra el escenario «sincro» desde su fichero.
+    ///
+    /// Es `async` y no usa `Runtime::new()` como `prepara_escenario` porque la
+    /// prueba que la llama ya corre dentro de un runtime, y montar uno dentro de
+    /// otro revienta.
+    async fn siembra_la_sincronizacion(cfg: &ConnectionConfig) {
+        guardia_del_nombre(&cfg.database);
+        let base = quote_ident(&cfg.database);
+        let mut maestra = cfg.clone();
+        maestra.database = "master".into();
+        // Igual que en `prepara_escenario`: esto NO puede ir por `apply_script`,
+        // que envuelve el guion en una transacción, y SQL Server no admite
+        // `CREATE DATABASE` dentro de una.
+        let existe = format!("IF DB_ID({}) IS NOT NULL ", quote_literal(&cfg.database));
+        for sql in [
+            format!("{existe}ALTER DATABASE {base} SET SINGLE_USER WITH ROLLBACK IMMEDIATE"),
+            format!("{existe}DROP DATABASE {base}"),
+            format!("CREATE DATABASE {base}"),
+        ] {
+            consulta(&maestra, &sql)
+                .await
+                .unwrap_or_else(|e| panic!("no se pudo rehacer «{}»: {e}\n{sql}", cfg.database));
+        }
+        let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlserver-sincro.sql");
+        let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        apply_script(cfg, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("sembrando la sincronización: {e}"));
+    }
+
+    /// El script de DATOS, **aplicado**, contra SQL Server.
+    ///
+    /// PostgreSQL y MySQL tenían esta prueba desde hace tiempo; SQL Server no, y
+    /// se notó: el fallo del `0x` duplicado en las claves binarias vivía
+    /// precisamente aquí, en volver a ESCRIBIR, y pasaba todas las
+    /// comprobaciones porque ninguna llegaba a aplicar nada.
+    ///
+    /// Es donde más duele equivocarse, porque escribe encima de datos buenos: un
+    /// literal mal entrecomillado aquí no da un error, da un dato cambiado. Por
+    /// eso la tabla trae los tipos que peor pasan a texto en este motor
+    /// —`money`, `datetimeoffset`, `float`, `uniqueidentifier`, `varbinary`— y
+    /// no cuatro enteros.
+    #[tokio::test]
+    #[ignore]
+    async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
+        let cfg = match cfg_del_entorno("schemir_sincro") {
+            Some(c) => c,
+            None => { println!("sin SCHEMIR_MSSQL_HOST: no se hace nada"); return; }
+        };
+        siembra_la_sincronizacion(&cfg).await;
+
+        let a = read_table_data(&cfg, "sincro_a.sincro").await.expect("no se pudo leer A");
+        let b = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo leer B");
+
+        // Primero, que el escenario sea el que se cree que es. Si esto falla, lo
+        // que está mal es la semilla, y conviene saberlo antes de culpar al
+        // script: una de cada clase —igual, distinta, solo en A, solo en B—.
+        let antes = schemir_core::compare_table_data(&a, &b, schemir_core::Dialect::SqlServer);
+        assert_eq!(
+            (antes.equal, antes.different, antes.only_in_left, antes.only_in_right),
+            (2, 1, 1, 1),
+            "el escenario no es el esperado: {antes:?}"
+        );
+        assert!(!antes.dml.trim().is_empty(), "no se generó ningún script de datos");
+        assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
+        println!("--- script de datos ---\n{}\n-----------------------", antes.dml.trim());
+
+        apply_script(&cfg, &antes.dml)
+            .await
+            .unwrap_or_else(|e| panic!("el motor RECHAZÓ el script de datos: {e}\n{}", antes.dml));
+
+        // Y ahora lo que de verdad se quería saber. Se relee del servidor: dar
+        // por bueno lo que el script decía que iba a hacer sería comprobar el
+        // freno sin pisarlo.
+        let b2 = read_table_data(&cfg, "sincro_b.sincro").await.expect("no se pudo releer B");
+        let despues = schemir_core::compare_table_data(&a, &b2, schemir_core::Dialect::SqlServer);
+        assert_eq!(
+            (despues.equal, despues.different, despues.only_in_left, despues.only_in_right),
+            (4, 0, 0, 0),
+            "aplicar el script NO dejó las dos tablas iguales: {despues:?}\nel script fue:\n{}",
+            antes.dml
+        );
+    }
+
     /// El hexadecimal sale PELADO, porque el `0x` lo pone el generador.
     ///
     /// Esta prueba vigila un contrato que vive partido entre dos cajones: el
@@ -1516,6 +1640,26 @@ mod tests {
         }
         // Y el corte de página lo deshace con el MISMO estilo: con estilos
         // distintos buscaría una clave que no es la que se leyó.
+        assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
+    }
+
+    /// Una clave de texto lleva `N` solo si su columna es Unicode.
+    ///
+    /// Las dos mitades importan. Sin `N` contra una columna `nvarchar`, el
+    /// literal es `varchar` y lo que no quepa en la página de códigos se
+    /// convierte en `?`: una clave `emoji-😀` viaja como `emoji-??` y el corte
+    /// entre dos páginas cae donde no es. Y con `N` contra una `varchar`
+    /// aparece un `CONVERT_IMPLICIT` que no hace falta. Cada columna con el
+    /// literal de su tipo.
+    #[test]
+    fn una_clave_de_texto_lleva_la_ene_solo_si_su_columna_es_unicode() {
+        for ty in ["nvarchar", "nchar", "ntext", "sysname"] {
+            assert_eq!(pk_cut(ty, "añil 😀"), "N'añil 😀'", "«{ty}» es Unicode y necesita la N");
+        }
+        for ty in ["varchar", "char", "text"] {
+            assert_eq!(pk_cut(ty, "añil"), "'añil'", "«{ty}» no es Unicode: la N sobra");
+        }
+        // Y el binario sigue por su camino, que no es ninguno de los dos.
         assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
     }
 
@@ -1832,13 +1976,7 @@ mod tests {
         // nueva: las pruebas que ya existen piden `schemir_buffer` y
         // `schemir_transporte`, y esto solo la vuelve obligatoria. Falla ANTES
         // de mandar nada, así que una base mal nombrada no se toca.
-        assert!(
-            cfg.database.starts_with("schemir_"),
-            "«{}» no empieza por «schemir_», así que esta prueba se niega a tirarla: \
-             rehace la base desde cero y no hay forma de distinguir una base de \
-             prueba de la de un cliente salvo por el nombre.",
-            cfg.database
-        );
+        guardia_del_nombre(&cfg.database);
         let base = quote_ident(&cfg.database);
         let mut maestra = cfg.clone();
         maestra.database = "master".into();
