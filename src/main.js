@@ -521,6 +521,7 @@ const I18N = {
     "data.info": "DML para dejar los datos de B iguales que A · revísalo antes de ejecutarlo.",
     "data.none": "-- Sin diferencias de datos.",
     "data.cut": "El script est\u00e1 cortado: hay {n} diferencias y solo caben las primeras. Aplicarlo deja B a medias; vuelve a comparar despu\u00e9s para generar lo que falte.",
+    "data.paged": "Tabla grande: se compar\u00f3 ley\u00e9ndola por pasadas. Las cuentas y el script son los mismos; lo \u00fanico que no se puede ense\u00f1ar aqu\u00ed son los valores anteriores de las filas que cambiaron.",
     "data.noTables": "No hay tablas en ambas bases.",
     "data.hint": "Elige una tabla y pulsa «Comparar datos».",
     "search.ph": "Buscar objeto…",
@@ -1101,6 +1102,7 @@ const I18N = {
     "data.info": "DML to make B's data match A · review it before running.",
     "data.none": "-- No data differences.",
     "data.cut": "The script is cut short: there are {n} differences and only the first ones fit. Applying it leaves B half done \u2014 compare again afterwards to generate the rest.",
+    "data.paged": "Large table: it was compared by reading it in passes. The counts and the script are the same; the only thing that cannot be shown here is the previous values of the rows that changed.",
     "data.noTables": "No tables in both databases.",
     "data.hint": "Pick a table and click “Compare data”.",
     "search.ph": "Search object…",
@@ -2637,6 +2639,13 @@ function renderDataResult(cmp) {
   lastDataDml = cmp.dml || "";
   // El script ya lo dice en su cabecera, pero quien pulsa «Aplicar a B» no lo
   // ha leido: el aviso tiene que estar donde esta el boton.
+  // La tabla no cabia y se comparo por pasadas. Las cuentas y el script son
+  // los mismos, pero la cuadricula no puede ensenar los valores ANTERIORES de
+  // lo que cambio, y quien la mira tiene que saberlo.
+  const porPasadas = document.getElementById("data-paged");
+  porPasadas.hidden = !cmp.paged;
+  if (cmp.paged) porPasadas.textContent = t("data.paged");
+
   const cortado = document.getElementById("data-cut");
   cortado.hidden = !cmp.dml_truncated;
   if (cmp.dml_truncated) {

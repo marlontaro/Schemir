@@ -8,7 +8,7 @@ pub mod postgres;
 pub mod sqlite;
 pub mod sqlserver;
 
-use schemir_core::{DataTable, Schema};
+use schemir_core::{DataComparison, DataShape, DataStreamCompare, DataTable, Dialect, Schema};
 use serde::{Deserialize, Serialize};
 
 /// Error genérico de la capa de datos.
@@ -195,6 +195,103 @@ pub async fn read_table_data(cfg: &ConnectionConfig, table: &str) -> Result<Data
             .await
             .map_err(|e| tls_hint(cfg, e.to_string())),
     }
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+///
+/// Es lo que decide por qué camino va la comparación, y se pregunta antes de
+/// leer nada: un `COUNT(*)` cuesta lo que cuesta, pero muchísimo menos que leer
+/// un millón de filas para descubrir después que no caben.
+pub async fn read_table_shape(cfg: &ConnectionConfig, table: &str) -> Result<(DataShape, i64), String> {
+    match cfg.engine {
+        EngineKind::Sqlite => {
+            let (path, table) = (cfg.path.clone(), table.to_string());
+            tokio::task::spawn_blocking(move || sqlite::read_table_shape(&path, &table))
+                .await
+                .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
+                .map_err(|e| tls_hint(cfg, e.to_string()))
+        }
+        EngineKind::SqlServer => sqlserver::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+    }
+}
+
+/// Mete en el comparador todas las filas de un lado, sin tenerlas a la vez.
+///
+/// El comparador entra y sale por VALOR, y no por referencia, por culpa de
+/// SQLite: su lector es síncrono y tiene que correr en un hilo aparte para no
+/// bloquear la interfaz, y a un hilo aparte no se le presta un préstamo. Pasarlo
+/// de ida y vuelta vale para los cuatro motores y evita el otro arreglo —mandar
+/// las filas por un canal—, que sería una cola más que mantener.
+async fn mete_un_lado(
+    mut cmp: DataStreamCompare,
+    cfg: &ConnectionConfig,
+    table: &str,
+    izquierdo: bool,
+) -> Result<DataStreamCompare, String> {
+    match cfg.engine {
+        EngineKind::Sqlite => {
+            let (path, tabla) = (cfg.path.clone(), table.to_string());
+            let cmp = tokio::task::spawn_blocking(move || {
+                let r = sqlite::for_each_row(&path, &tabla, |fila| {
+                    if izquierdo {
+                        cmp.feed_left(fila)
+                    } else {
+                        cmp.feed_right(fila)
+                    }
+                });
+                r.map(|_| cmp)
+            })
+            .await
+            .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
+            .map_err(|e| tls_hint(cfg, e.to_string()))?;
+            Ok(cmp)
+        }
+        EngineKind::SqlServer => {
+            sqlserver::for_each_row(cfg, table, |fila| {
+                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
+            })
+            .await
+            .map_err(|e| tls_hint(cfg, e.to_string()))?;
+            Ok(cmp)
+        }
+        EngineKind::Postgres => {
+            postgres::for_each_row(cfg, table, |fila| {
+                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
+            })
+            .await
+            .map_err(|e| tls_hint(cfg, e.to_string()))?;
+            Ok(cmp)
+        }
+        EngineKind::MySql => {
+            mysql::for_each_row(cfg, table, |fila| {
+                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
+            })
+            .await
+            .map_err(|e| tls_hint(cfg, e.to_string()))?;
+            Ok(cmp)
+        }
+    }
+}
+
+/// Compara los datos de una tabla leyéndola POR PASADAS, para cuando no cabe.
+///
+/// Primero el lado derecho entero —del que solo se queda la clave y un resumen—
+/// y después el izquierdo. El orden no es casual y está contado en
+/// `DataStreamCompare`.
+pub async fn compare_table_data_paged(
+    left: &ConnectionConfig,
+    right: &ConnectionConfig,
+    table: &str,
+    left_shape: DataShape,
+    right_shape: DataShape,
+    d: Dialect,
+) -> Result<DataComparison, String> {
+    let cmp = DataStreamCompare::new(left_shape, right_shape, d)?;
+    let cmp = mete_un_lado(cmp, right, table, false).await.map_err(|e| format!("DESTINO: {e}"))?;
+    let cmp = mete_un_lado(cmp, left, table, true).await.map_err(|e| format!("ORIGEN: {e}"))?;
+    Ok(cmp.finish())
 }
 
 /// Ejecuta un script SQL contra la base indicada (aplica la migración).

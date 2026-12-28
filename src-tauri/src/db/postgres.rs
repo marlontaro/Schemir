@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
+    ColumnKind, DataColumn, DataShape, DataTable, DATA_PAGE_ROWS, DATA_ROW_CAP, CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::config::SslMode;
@@ -192,25 +192,21 @@ fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
 }
 
 /// Lee las filas de una tabla para compararlas.
-pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
-    let (esquema, tabla) = match qualified.split_once('.') {
-        Some((e, t)) => (e.to_string(), t.to_string()),
-        None => ("public".to_string(), qualified.to_string()),
-    };
-    let client = connect(cfg).await?;
-
-    // Que el texto de las fechas y de los float no dependa de como este
-    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
-    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
-    // diria que todas las fechas son distintas. `extra_float_digits = 3`
-    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
-    client
-        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
-        .await?;
-
+/// La forma de la tabla —columnas, clases y clave— y los tipos que necesita el
+/// `SELECT` para convertir cada valor a texto.
+///
+/// Estaba dentro de `read_table_data`, que la usaba y seguía. Ahora hace falta
+/// por separado: para decidir por qué camino va la comparación hay que conocer la
+/// forma ANTES de leer filas, y para recorrerla por páginas hace falta otra vez.
+async fn lee_la_forma(
+    client: &Client,
+    esquema: &str,
+    tabla: &str,
+    qualified: &str,
+) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta_sql = DATA_COLS_SQL
-        .replace("{ESQUEMA}", &quote_literal(&esquema))
-        .replace("{TABLA}", &quote_literal(&tabla));
+        .replace("{ESQUEMA}", &quote_literal(esquema))
+        .replace("{TABLA}", &quote_literal(tabla));
     let meta = client.query(meta_sql.as_str(), &[]).await?;
     if meta.is_empty() {
         return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
@@ -231,6 +227,177 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
+}
+
+/// La expresión que da el valor de una columna como TEXTO, sin el alias.
+///
+/// Es la misma que usa `data_cast`, y tiene que serlo: se pagina por el texto de
+/// la clave, así que el `ORDER BY` y el `WHERE` de la página han de hablar del
+/// mismo valor que se devuelve.
+fn pk_text_expr(col: &str, ty: &str) -> String {
+    let q = quote_ident(col);
+    if ty.to_lowercase().starts_with("bytea") {
+        format!("upper(encode({q}, 'hex'))")
+    } else {
+        format!("{q}::text")
+    }
+}
+
+/// Una página de filas, a partir de la última clave leída.
+///
+/// **Por qué se pagina por el TEXTO de la clave y no por su valor.** La clave
+/// llega aquí como texto —es lo que devolvió la página anterior—, y volver a
+/// escribirla como literal de su tipo obliga a acertar con el tipo: una fecha,
+/// un `uuid` o un `numeric` se escriben de maneras distintas y cada motor acepta
+/// unas. Comparando el texto no hay tipo que acertar. Y para paginar sirve
+/// igual: basta con que el orden sea TOTAL y el mismo durante todo el recorrido,
+/// no que sea el orden «natural» del tipo. Que el 10 vaya antes que el 9 da lo
+/// mismo; lo que no puede pasar es saltarse una fila.
+///
+/// **Por qué `COLLATE "C"`.** Una intercalación que ignore mayúsculas haría que
+/// `'a'` y `'A'` fueran IGUALES, y entonces el orden deja de ser total: en el
+/// corte entre dos páginas una fila podría repetirse o perderse. La binaria
+/// ordena por bytes y no empata nunca. Va en el `ORDER BY` **y** en el `WHERE`,
+/// que si solo fuera en uno comparación y orden hablarían de cosas distintas.
+///
+/// **Por qué una cadena de `OR` y no `(a, b) > (x, y)`.** La comparación de
+/// tuplas existe en PostgreSQL, pero esta misma forma hace falta en SQL Server,
+/// que no la tiene, y tener una sola manera de escribirlo en los cuatro motores
+/// vale más que lo bonito.
+fn page_select(
+    schema: &str,
+    table: &str,
+    cols: &[(String, String)],
+    pk: &[String],
+    after: Option<&[Option<String>]>,
+    limit: i64,
+) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    let tipo_de = |nombre: &str| {
+        cols.iter()
+            .find(|(n, _)| n == nombre)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| "text".to_string())
+    };
+    let exprs: Vec<String> = pk.iter().map(|n| pk_text_expr(n, &tipo_de(n))).collect();
+
+    let mut sql = format!(
+        "SELECT {lista} FROM {}.{}",
+        quote_ident(schema),
+        quote_ident(table)
+    );
+    if let Some(ultima) = after {
+        let mut ramas: Vec<String> = Vec::with_capacity(exprs.len());
+        for i in 0..exprs.len() {
+            let mut partes: Vec<String> = Vec::with_capacity(i + 1);
+            for j in 0..i {
+                let v = quote_literal(ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} COLLATE \"C\" = {}", exprs[j], v));
+            }
+            let v = quote_literal(ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} COLLATE \"C\" > {}", exprs[i], v));
+            ramas.push(format!("({})", partes.join(" AND ")));
+        }
+        sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
+    }
+    let orden = exprs.iter().map(|e| format!("{e} COLLATE \"C\"")).collect::<Vec<_>>().join(", ");
+    sql.push_str(&format!(" ORDER BY {orden} LIMIT {limit}"));
+    sql
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+///
+/// Se pregunta ANTES de leer para poder decidir por qué camino va la
+/// comparación, y para poder decir que no se puede comparar —sin clave primaria,
+/// por ejemplo— sin haber leído un millón de filas para nada.
+pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+    let (forma, _tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    let cuenta = client
+        .query_one(
+            format!("SELECT COUNT(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)).as_str(),
+            &[],
+        )
+        .await?;
+    Ok((forma, cuenta.get::<_, i64>("n")))
+}
+
+/// Recorre TODAS las filas de una tabla, página a página, sin tenerlas a la vez.
+///
+/// La conexión y la configuración de sesión se hacen UNA vez y valen para todas
+/// las páginas: `datestyle` y `extra_float_digits` son de sesión, así que
+/// reconectar por página daría textos distintos en la misma tabla.
+pub async fn for_each_row(
+    cfg: &ConnectionConfig,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+    let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    if forma.pk.is_empty() {
+        return Ok(forma);
+    }
+
+    // Índices de la clave dentro de la fila que se devuelve, para saber por dónde
+    // seguir en la página siguiente.
+    let pk_idx: Vec<usize> = forma
+        .pk
+        .iter()
+        .filter_map(|n| tipos.iter().position(|(c, _)| c == n))
+        .collect();
+
+    let mut ultima: Option<Vec<Option<String>>> = None;
+    loop {
+        let sql = page_select(&esquema, &tabla, &tipos, &forma.pk, ultima.as_deref(), DATA_PAGE_ROWS);
+        let filas = client.query(sql.as_str(), &[]).await?;
+        if filas.is_empty() {
+            break;
+        }
+        let cuantas = filas.len();
+        for r in &filas {
+            let fila: Vec<Option<String>> = (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect();
+            ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
+            f(&fila);
+        }
+        // Una página corta es la última: pedir otra solo para que venga vacía es
+        // una consulta de más por cada tabla.
+        if (cuantas as i64) < DATA_PAGE_ROWS {
+            break;
+        }
+    }
+    Ok(forma)
+}
+
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+
+    // Que el texto de las fechas y de los float no dependa de como este
+    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
+    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
+    // diria que todas las fechas son distintas. `extra_float_digits = 3`
+    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+
+    let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que seria parcial y peligroso.
     let cuenta = client

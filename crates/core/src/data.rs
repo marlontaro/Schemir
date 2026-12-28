@@ -83,6 +83,20 @@ pub const DATA_ROW_CAP: i64 = 100_000;
 /// corta es el texto, y el propio script lo dice.
 pub const DML_STMT_CAP: usize = 20_000;
 
+/// Cuántas filas trae cada página cuando una tabla se recorre por pasadas.
+///
+/// Las páginas no son por gusto: una sola consulta de un millón de filas la
+/// devuelve ENTERA el driver, que es exactamente lo que no cabe. Veinte mil
+/// filas de una tabla ancha son unos pocos megas, y el número de consultas se
+/// mantiene bajo —cincuenta por cada millón de filas—.
+///
+/// Y una advertencia que vale para todo esto: leer por páginas NO es una foto de
+/// un instante. Entre una página y la siguiente la base puede cambiar, y una
+/// fila que se inserte mientras tanto puede salir o no según dónde caiga su
+/// clave. Ya pasaba leyendo en varias consultas —está apuntado en el ROADMAP—,
+/// pero aquí la ventana es más ancha y conviene decirlo.
+pub const DATA_PAGE_ROWS: i64 = 20_000;
+
 impl DataTable {
     /// La tabla que no se leyó porque no cabía.
     ///
@@ -122,9 +136,23 @@ pub struct DataComparison {
     pub dml_truncated: bool,
     #[serde(default)]
     pub truncated: bool,
-    /// Mensaje informativo cuando no se puede comparar (sin PK, tabla enorme…).
+    /// Mensaje informativo cuando NO SE PUEDE comparar (sin PK, por ejemplo).
+    ///
+    /// Que esté puesto significa que no hay resultado que enseñar, y la
+    /// interfaz lo usa justo así: esconde la cuadrícula y pone este texto. Por
+    /// eso lo de «se comparó por pasadas» NO va aquí —es un resultado bueno, con
+    /// sus cuentas y su script— sino en `paged`.
     #[serde(default)]
     pub note: String,
+    /// La tabla no cabía y se comparó leyéndola por pasadas.
+    ///
+    /// Las cuentas y el script son los mismos que daría la comparación normal
+    /// —hay una prueba que lo exige—; lo que cambia es que la cuadrícula no
+    /// puede enseñar los valores ANTERIORES de las filas que cambiaron, porque
+    /// de ese lado solo se guardó un resumen. Quien mire la pantalla tiene que
+    /// saberlo, y por eso es un campo y no un detalle.
+    #[serde(default)]
+    pub paged: bool,
 }
 
 fn split_qualified(qn: &str) -> (&str, &str) {
@@ -864,12 +892,9 @@ impl DataStreamCompare {
             dml_truncated: false,
             truncated: false,
             note: String::new(),
+            paged: true,
         };
         out.dml_truncated = self.written < out.only_in_left + out.different + out.only_in_right;
-        if out.different > 0 {
-            out.note = "Tabla grande: se comparó fila a fila. La cuadrícula no puede enseñar los valores anteriores de las filas que cambiaron."
-                .into();
-        }
         out.dml = assemble_dml(
             self.d,
             &self.left.table,

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
+    CheckConstraint, Column, ColumnKind, DataColumn, DataShape, DataTable, DATA_PAGE_ROWS, ForeignKey, Identity, Index,
     Grant, Routine, RoutineKind, Schema, Table, Trigger, Computed, DATA_ROW_CAP,
 };
 
@@ -180,23 +180,23 @@ fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
 }
 
 /// Lee las filas de una tabla para compararlas.
-pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
-    // En MySQL el «esquema» ES la base, asi que sin prefijo se usa la de la
-    // conexion y no un nombre inventado.
-    let (esquema, tabla) = match qualified.split_once('.') {
-        Some((e, t)) => (e.to_string(), t.to_string()),
-        None => (cfg.database.clone(), qualified.to_string()),
-    };
-    let mut conn = connect(cfg).await?;
-
+/// La forma de la tabla y los tipos que necesita el `SELECT`. Estaba dentro de
+/// `read_table_data`; ahora hace falta también para decidir por qué camino va la
+/// comparación y para recorrerla por páginas.
+async fn lee_la_forma(
+    conn: &mut Conn,
+    esquema: &str,
+    tabla: &str,
+    qualified: &str,
+) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta_sql = format!(
         "SELECT COLUMN_NAME, COLUMN_TYPE, \
          CASE WHEN COLUMN_KEY = 'PRI' THEN ORDINAL_POSITION ELSE 0 END AS PK_ORDER \
          FROM information_schema.COLUMNS \
          WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
          ORDER BY ORDINAL_POSITION",
-        q_lit(&esquema),
-        q_lit(&tabla)
+        q_lit(esquema),
+        q_lit(tabla)
     );
     let meta: Vec<(String, String, i64)> = conn.query(meta_sql).await?;
     if meta.is_empty() {
@@ -215,6 +215,150 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
+}
+
+/// La expresión que da el valor de una columna como texto, sin el alias. Es la
+/// misma de `data_cast`, y tiene que serlo: se pagina por el texto de la clave.
+fn pk_text_expr(col: &str, ty: &str) -> String {
+    let qc = q(col);
+    if matches!(mysql_kind(ty), ColumnKind::Blob) {
+        format!("UPPER(HEX({qc}))")
+    } else if ty.to_lowercase().starts_with("bit") {
+        format!("CAST({qc} + 0 AS CHAR)")
+    } else {
+        format!("CAST({qc} AS CHAR)")
+    }
+}
+
+/// Una página de filas, a partir de la última clave leída.
+///
+/// Los porqués están contados en el lector de PostgreSQL —se pagina por el texto
+/// de la clave para no tener que acertar con el tipo, y hace falta un orden
+/// TOTAL—. Lo propio de aquí es cómo se pide ese orden total: `CAST(… AS BINARY)`
+/// en vez de un `COLLATE`. En MySQL la intercalación por defecto IGNORA
+/// mayúsculas —`utf8mb4_0900_ai_ci`—, así que `'a'` y `'A'` empatarían y en el
+/// corte entre dos páginas una fila podría repetirse o perderse. Comparar en
+/// binario no empata nunca. Y se escribe así, y no `COLLATE utf8mb4_bin`, porque
+/// `COLLATE` exige que la expresión sea de ese juego de caracteres y aquí viene
+/// de un `CAST`; `AS BINARY` vale igual en MySQL y en MariaDB.
+fn page_select(
+    schema: &str,
+    table: &str,
+    cols: &[(String, String)],
+    pk: &[String],
+    after: Option<&[Option<String>]>,
+    limit: i64,
+) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    let tipo_de = |nombre: &str| {
+        cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "char".to_string())
+    };
+    let exprs: Vec<String> = pk
+        .iter()
+        .map(|n| format!("CAST({} AS BINARY)", pk_text_expr(n, &tipo_de(n))))
+        .collect();
+
+    let mut sql = format!("SELECT {lista} FROM {}", qname(schema, table));
+    if let Some(ultima) = after {
+        let mut ramas: Vec<String> = Vec::with_capacity(exprs.len());
+        for i in 0..exprs.len() {
+            let mut partes: Vec<String> = Vec::with_capacity(i + 1);
+            for j in 0..i {
+                let v = q_lit(ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} = {}", exprs[j], v));
+            }
+            let v = q_lit(ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} > {}", exprs[i], v));
+            ramas.push(format!("({})", partes.join(" AND ")));
+        }
+        sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
+    }
+    sql.push_str(&format!(" ORDER BY {} LIMIT {limit}", exprs.join(", ")));
+    sql
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => (cfg.database.clone(), qualified.to_string()),
+    };
+    let mut conn = connect(cfg).await?;
+    let (forma, _tipos) = lee_la_forma(&mut conn, &esquema, &tabla, qualified).await?;
+    let n: i64 = conn
+        .query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla)))
+        .await?
+        .unwrap_or(0);
+    Ok((forma, n))
+}
+
+/// Recorre TODAS las filas de una tabla, página a página.
+pub async fn for_each_row(
+    cfg: &ConnectionConfig,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => (cfg.database.clone(), qualified.to_string()),
+    };
+    let mut conn = connect(cfg).await?;
+    let (forma, tipos) = lee_la_forma(&mut conn, &esquema, &tabla, qualified).await?;
+    if forma.pk.is_empty() {
+        return Ok(forma);
+    }
+    let pk_idx: Vec<usize> = forma.pk.iter().filter_map(|n| tipos.iter().position(|(c, _)| c == n)).collect();
+
+    let mut ultima: Option<Vec<Option<String>>> = None;
+    loop {
+        let sql = page_select(&esquema, &tabla, &tipos, &forma.pk, ultima.as_deref(), DATA_PAGE_ROWS);
+        let filas: Vec<mysql_async::Row> = conn.query(sql).await?;
+        if filas.is_empty() {
+            break;
+        }
+        let cuantas = filas.len();
+        for mut r in filas {
+            let mut fila = Vec::with_capacity(tipos.len());
+            for i in 0..tipos.len() {
+                // El mismo cuidado que en la lectura entera: un error de
+                // conversión se reporta y NO se convierte en NULL. La celda que
+                // no se sabe leer, mostrada vacía, hace que las dos bases
+                // parezcan iguales ahí.
+                match r.take_opt::<Option<String>, usize>(i) {
+                    Some(Ok(v)) => fila.push(v),
+                    None => fila.push(None),
+                    Some(Err(e)) => {
+                        return Err(format!(
+                            "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
+                             Schemir prefiere no comparar a decir que la celda está vacía.",
+                            tipos[i].0
+                        )
+                        .into())
+                    }
+                }
+            }
+            ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
+            f(&fila);
+        }
+        if (cuantas as i64) < DATA_PAGE_ROWS {
+            break;
+        }
+    }
+    Ok(forma)
+}
+
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    // En MySQL el «esquema» ES la base, asi que sin prefijo se usa la de la
+    // conexion y no un nombre inventado.
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => (cfg.database.clone(), qualified.to_string()),
+    };
+    let mut conn = connect(cfg).await?;
+
+    let (forma, tipos) = lee_la_forma(&mut conn, &esquema, &tabla, qualified).await?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que seria parcial y peligroso.
     let n: i64 = conn

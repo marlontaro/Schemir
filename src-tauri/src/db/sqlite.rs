@@ -5,7 +5,7 @@
 //! Abrimos el archivo en modo SOLO LECTURA: nunca creamos ni modificamos nada.
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, DataColumn, DataTable, ForeignKey, Identity, Index,
+    CheckConstraint, Column, ColumnKind, DataColumn, DataShape, DataTable, ForeignKey, Identity, Index,
     Routine, RoutineKind,
     Schema, Table, Trigger, Computed, DATA_ROW_CAP,
 };
@@ -685,15 +685,12 @@ fn cell_to_text(v: rusqlite::types::ValueRef<'_>) -> Option<String> {
 }
 
 /// Lee los datos de una tabla para comparar filas (columnas, PK y filas).
-pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
-    // "main.clientes" -> "clientes"
-    let table = qualified.rsplit('.').next().unwrap_or(qualified).to_string();
+/// La forma de la tabla: columnas, clases y clave. Estaba dentro de
+/// `read_table_data`; ahora hace falta también para decidir por qué camino va la
+/// comparación y para recorrerla fila a fila.
+fn lee_la_forma(conn: &Connection, table: &str, qualified: &str) -> DbResult<DataShape> {
     let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-    let conn = open_ro(path)?;
-
-    // Columnas, tipos y clave primaria.
-    let info_sql = format!("PRAGMA table_info({quoted})");
-    let mut stmt = conn.prepare(&info_sql)?;
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({quoted})"))?;
     let info: Vec<(String, String, i32)> = stmt
         .query_map([], |r| {
             Ok((
@@ -717,6 +714,66 @@ pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok(DataShape { table: qualified.to_string(), columns, pk })
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+pub fn read_table_shape(path: &str, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let table = qualified.rsplit('.').next().unwrap_or(qualified).to_string();
+    let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+    let conn = open_ro(path)?;
+    let forma = lee_la_forma(&conn, &table, qualified)?;
+    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;
+    Ok((forma, count))
+}
+
+/// Recorre TODAS las filas de una tabla sin tenerlas a la vez.
+///
+/// Aquí **no hacen falta páginas**, y conviene decir por qué: `query_map` de
+/// rusqlite devuelve un iterador que va pidiéndole las filas al motor según se
+/// consumen, así que la memoria ya es de una fila cada vez. Lo que había antes
+/// era un `.collect()` al final, que es lo que las juntaba todas.
+///
+/// Los otros tres motores sí pasan por páginas porque sus drivers devuelven la
+/// consulta ENTERA, y pedir un millón de filas de golpe es justo lo que no cabe.
+/// Mismo problema, dos soluciones, porque las herramientas no son las mismas.
+pub fn for_each_row(
+    path: &str,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let table = qualified.rsplit('.').next().unwrap_or(qualified).to_string();
+    let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+    let conn = open_ro(path)?;
+    let forma = lee_la_forma(&conn, &table, qualified)?;
+
+    let collist = forma
+        .columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = forma.columns.len();
+    let mut s2 = conn.prepare(&format!("SELECT {collist} FROM {quoted}"))?;
+    let mut filas = s2.query([])?;
+    while let Some(row) = filas.next()? {
+        let mut cells = Vec::with_capacity(n);
+        for i in 0..n {
+            cells.push(cell_to_text(row.get_ref(i)?));
+        }
+        f(&cells);
+    }
+    Ok(forma)
+}
+
+pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
+    // "main.clientes" -> "clientes"
+    let table = qualified.rsplit('.').next().unwrap_or(qualified).to_string();
+    let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+    let conn = open_ro(path)?;
+
+    let forma = lee_la_forma(&conn, &table, qualified)?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // ¿Demasiado grande? No la comparamos (sería parcial y peligroso).
     let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;

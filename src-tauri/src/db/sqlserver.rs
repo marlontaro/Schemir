@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DATA_PAGE_ROWS, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
     Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
@@ -584,17 +584,20 @@ fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
 }
 
 /// Lee las filas de una tabla para compararlas.
-pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
-    let (esquema, tabla) = match qualified.split_once('.') {
-        Some((e, t)) => (e.to_string(), t.to_string()),
-        None => ("dbo".to_string(), qualified.to_string()),
-    };
-
+/// La forma de la tabla y los tipos que necesita el `SELECT`. Estaba dentro de
+/// `read_table_data`; ahora hace falta también para decidir por qué camino va la
+/// comparación y para recorrerla por páginas.
+async fn lee_la_forma(
+    cfg: &ConnectionConfig,
+    esquema: &str,
+    tabla: &str,
+    qualified: &str,
+) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta = consulta(
         cfg,
         &DATA_COLS_SQL
-            .replace("{ESQUEMA}", &quote_literal(&esquema))
-            .replace("{TABLA}", &quote_literal(&tabla)),
+            .replace("{ESQUEMA}", &quote_literal(esquema))
+            .replace("{TABLA}", &quote_literal(tabla)),
     )
     .await?;
     if meta.is_empty() {
@@ -614,6 +617,147 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
+}
+
+/// La expresión que da el valor de una columna como texto, sin el alias. La
+/// misma de `data_cast`, con sus estilos de conversión: se pagina por ese texto,
+/// así que orden y comparación tienen que hablar del mismo valor que se devuelve.
+fn pk_text_expr(col: &str, ty: &str) -> String {
+    let q = quote_ident(col);
+    let estilo = match ty.to_lowercase().as_str() {
+        "datetimeoffset" => Some(127),
+        "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(1),
+        "float" | "real" => Some(2),
+        _ => None,
+    };
+    match estilo {
+        Some(e) => format!("CONVERT(nvarchar(max), {q}, {e})"),
+        None => format!("CONVERT(nvarchar(max), {q})"),
+    }
+}
+
+/// Una página de filas, a partir de la última clave leída.
+///
+/// Los porqués están contados en el lector de PostgreSQL. Lo propio de aquí son
+/// dos cosas:
+///
+/// **`COLLATE Latin1_General_BIN2`.** En SQL Server la intercalación por defecto
+/// de media instalación ignora mayúsculas, así que `'a'` y `'A'` empatarían y el
+/// orden dejaría de ser total: en el corte entre dos páginas una fila podría
+/// repetirse o perderse. La binaria ordena por bytes. Va en el `ORDER BY` y en el
+/// `WHERE`, que si no, orden y comparación hablarían de cosas distintas.
+///
+/// **`TOP (n)` y no `OFFSET … FETCH`.** Las dos valen desde 2012, pero `OFFSET`
+/// invita a paginar por número de fila, y eso obliga al servidor a recorrer y
+/// tirar todas las filas anteriores en cada página: a la página cincuenta se
+/// está leyendo un millón de filas para devolver veinte mil. Paginar por la
+/// clave arranca donde se quedó.
+fn page_select(
+    schema: &str,
+    table: &str,
+    cols: &[(String, String)],
+    pk: &[String],
+    after: Option<&[Option<String>]>,
+    limit: i64,
+) -> String {
+    const BIN: &str = "COLLATE Latin1_General_BIN2";
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    let tipo_de = |nombre: &str| {
+        cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "nvarchar".to_string())
+    };
+    let exprs: Vec<String> = pk.iter().map(|n| pk_text_expr(n, &tipo_de(n))).collect();
+
+    let mut sql = format!(
+        "SELECT TOP ({limit}) {lista} FROM {}.{}",
+        quote_ident(schema),
+        quote_ident(table)
+    );
+    if let Some(ultima) = after {
+        let mut ramas: Vec<String> = Vec::with_capacity(exprs.len());
+        for i in 0..exprs.len() {
+            let mut partes: Vec<String> = Vec::with_capacity(i + 1);
+            for j in 0..i {
+                let v = quote_literal(ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} {BIN} = {}", exprs[j], v));
+            }
+            let v = quote_literal(ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} {BIN} > {}", exprs[i], v));
+            ramas.push(format!("({})", partes.join(" AND ")));
+        }
+        sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
+    }
+    let orden = exprs.iter().map(|e| format!("{e} {BIN}")).collect::<Vec<_>>().join(", ");
+    sql.push_str(&format!(" ORDER BY {orden}"));
+    sql
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+    let (forma, _tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    let cuenta = consulta(
+        cfg,
+        &format!("SELECT COUNT_BIG(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)),
+    )
+    .await?;
+    let n = cuenta.first().map(|r| r.int("n", 0)).unwrap_or(0);
+    Ok((forma, n))
+}
+
+/// Recorre TODAS las filas de una tabla, página a página.
+///
+/// Cada página es una consulta de `consulta()`, que es la que reparte entre ODBC
+/// y TCP. Así los dos transportes paginan igual sin escribirlo dos veces, y el
+/// de ODBC —que ya traía las filas de una en una con `next_row`— tampoco empeora:
+/// lo que se evita en los dos casos es juntar el millón en un `Vec`.
+pub async fn for_each_row(
+    cfg: &ConnectionConfig,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+    let (forma, tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    if forma.pk.is_empty() {
+        return Ok(forma);
+    }
+    let pk_idx: Vec<usize> = forma.pk.iter().filter_map(|n| tipos.iter().position(|(c, _)| c == n)).collect();
+
+    let mut ultima: Option<Vec<Option<String>>> = None;
+    loop {
+        let sql = page_select(&esquema, &tabla, &tipos, &forma.pk, ultima.as_deref(), DATA_PAGE_ROWS);
+        let filas = consulta(cfg, &sql).await?;
+        if filas.is_empty() {
+            break;
+        }
+        let cuantas = filas.len();
+        for r in &filas {
+            let fila: Vec<Option<String>> = tipos.iter().map(|(n, _)| r.opt_text(n).map(str::to_string)).collect();
+            ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
+            f(&fila);
+        }
+        if (cuantas as i64) < DATA_PAGE_ROWS {
+            break;
+        }
+    }
+    Ok(forma)
+}
+
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+
+    let (forma, tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que sería parcial y peligroso.
     let cuenta = consulta(
