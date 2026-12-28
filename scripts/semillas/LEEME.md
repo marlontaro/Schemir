@@ -243,10 +243,6 @@ Dos cosas de esas semillas no son adorno:
   distintas se diferencian en alguna columna de la clave bajo ella. El orden es
   total por definición. Esta tabla está para comprobarlo, no para arreglarlo.
 
-  Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
-  intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
-  `PRIMARY KEY` **rechaza la pareja** —`Duplicate entry 'cod74501'`—, así que ahí
-  el empate ni siquiera puede existir. Por eso en la semilla la columna va
   En SQLite esto sale gratis, y conviene saber por qué: su intercalación por
   defecto para `TEXT` es `BINARY`, o sea que distingue mayúsculas de serie. Es el
   único de los cuatro donde la columna no necesita que se le pida nada. Aun así
@@ -254,10 +250,10 @@ Dos cosas de esas semillas no son adorno:
   prueba en los cuatro y no haya que acordarse de esta excepción.
 
   Y la clave de texto de SQLite es ASCII a propósito. En SQL Server una clave con
-  un emoji destapó un fallo de verdad —el literal del corte de página viajaba
-  como `emoji-??`—, pero ese fallo nace de elegir entre dos tipos de literal, y
-  en SQLite no hay dos: lo que falta por comprobar de punta a punta es cosa de SQL
-  Server, y está apuntado en el ROADMAP.
+  un emoji destapó un fallo de verdad, pero ese fallo nace de elegir entre dos
+  tipos de literal y en SQLite no hay dos, así que ahí no puede darse. Quien lo
+  comprueba es `dbo.clave_unicode`, de la semilla de SQL Server, que es de lo que
+  va el punto siguiente.
 
   Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
   intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
@@ -269,6 +265,33 @@ Dos cosas de esas semillas no son adorno:
   En SQL Server pasa lo mismo y la cura también: la intercalación de fábrica
   (`SQL_Latin1_General_CP1_CI_AS`) ignora las mayúsculas, así que la columna va
   declarada `COLLATE Latin1_General_BIN2`.
+
+- La semilla de SQL Server trae además `dbo.clave_unicode`, con **todas** sus
+  claves llevando un emoji. Es el único sitio donde se ve, por el camino de
+  pasadas, que el literal del corte viaja igual que el dato.
+
+  En SQL Server un literal sin el prefijo `N` es `varchar`, o sea la página de
+  códigos de la base, y lo que no quepa ahí se convierte en `?`. Medido contra el
+  servidor con esta misma tabla:
+
+  ```
+  WHERE codigo > N'clave-(emoji)-ñ-020000'  ->  130 000 filas, lo correcto
+  WHERE codigo >  'clave-(emoji)-ñ-020000'  ->  150 000 filas, la tabla entera
+  ```
+
+  El literal llega como `clave-??-ñ-020000` y ordena por DEBAJO de todas las
+  claves, así que cada página devuelve la tabla desde el principio y la
+  comparación **no termina nunca**. No son cuentas mal: es un cuelgue.
+
+  Por eso las claves son todas raras. Las páginas son de 20 000 filas, así que con
+  150 000 hay siete cortes y los siete lo pisan; con una sola clave con emoji
+  habría que acertar a ponerla justo en un corte. Y las diferencias van pegadas a
+  los cortes —20 000, 40 000, 60 000, 100 000, 120 000, 140 000—, que es donde una
+  fila se perdería o se contaría dos veces si uno se escribiera mal.
+
+  La `ñ` está ahí por contraste: **sí** cabe en la página de códigos de fábrica,
+  así que sobrevive aunque el literal salga mal. Es lo que hacía el fallo difícil
+  de ver, porque el texto parecía casi bien.
 
 La de SQL Server lleva además una **tercera** tabla, `dbo.huella`, con la clave
 en `varbinary(16)`, y esa no está por completar la colección. El texto de un

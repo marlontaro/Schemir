@@ -322,6 +322,8 @@ pub async fn for_each_row(
             break;
         }
         let cuantas = filas.len();
+        // Con qué cursor se pidió esta página, para saber luego si ha avanzado.
+        let anterior = ultima.take();
         for mut r in filas {
             let mut fila = Vec::with_capacity(tipos.len());
             for i in 0..tipos.len() {
@@ -345,6 +347,9 @@ pub async fn for_each_row(
             ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
             f(&fila);
         }
+        // Antes de pedir otra: que el cursor se haya movido. Si no, la siguiente
+        // consulta sería idéntica a esta y no habría forma de salir.
+        super::cursor_atascado(&anterior, &ultima, qualified)?;
         if (cuantas as i64) < DATA_PAGE_ROWS {
             break;
         }
