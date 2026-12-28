@@ -1883,6 +1883,16 @@ corregir, solo algo que saber.
 - **La comparación por pasadas contra SQLite.** No pagina —su lector ya devuelve las filas de
   una en una— pero sí recorre, y ese recorrido no se ha probado contra un fichero de millones
   de filas. Los otros tres motores ya están medidos y con las cuentas exactas (está arriba).
+- **Que el guion generado se APLIQUE y deje los dos lados iguales, salvo en una tabla.** Hoy eso
+  solo se comprueba en `dbo.huella`, de SQL Server: se aplica el guion al lado B y se vuelve a
+  comparar exigiendo 0/0/0. Para las demás tablas y para PostgreSQL, MySQL y SQLite **no se
+  comprueba**; de esos solo se exigen las cuentas.
+
+  Y la diferencia no es teórica, está medida: el fallo del `0x` duplicado en las claves binarias
+  pasaba las TRES comprobaciones de cuentas —5/3/7, 0/0/3 y 2/1/4, exactas— y solo lo cazó el
+  paso que aplica. Leer bien y volver a escribir bien son dos cosas distintas, y de la segunda
+  hoy se mira una esquina. Lo que falta no es inventar nada: es llamar a
+  `aplica_y_comprueba_que_quedan_iguales` desde los otros tramos, y ver qué sale.
 - **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
   columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
   columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
