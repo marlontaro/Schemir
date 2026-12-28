@@ -936,6 +936,69 @@ mod tests {
         assert!(c.dml.contains("10.5"), "{}", c.dml); // número sin comillas
     }
 
+    /// El script de DATOS, **aplicado**, contra SQLite.
+    ///
+    /// La de arriba mira el SQL que SALE —que `'Ana'` lleva comillas y `10.5` no—
+    /// y ahí se queda. Eso es comprobar que el freno está puesto sin pisarlo, y
+    /// en los otros tres motores pisarlo sacó un fallo cada vez: la contrabarra
+    /// de MySQL que guardaba un tabulador, el `money` y los arrays de PostgreSQL
+    /// sin comillas, y el emoji que en SQL Server se convertía en `??`. Ninguno
+    /// daba error; los tres dejaban otro dato encima del bueno.
+    ///
+    /// Esta pisa: dos tablas que se diferencian en una fila de cada clase, se le
+    /// pide a Schemir el script que las iguala, se APLICA, y después las dos
+    /// tienen que salir idénticas.
+    ///
+    /// Y a diferencia de sus tres hermanas, esta NO lleva `#[ignore]`: SQLite no
+    /// necesita servidor, así que corre en cada `cargo test` y en CI.
+    #[test]
+    fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
+        use schemir_core::{compare_table_data, Dialect};
+        let path = std::env::temp_dir().join(format!("schemir_sincro_{}.db", std::process::id()));
+        let p = path.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&p);
+
+        // El fichero se crea antes a mano: `apply_script` se niega a aplicar sobre
+        // una base que no existe, y eso es una guardia a propósito —no vaya a ser
+        // que una ruta mal escrita acabe creando una base nueva en silencio—.
+        Connection::open(&p).expect("no se pudo crear la base de prueba");
+
+        let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlite-sincro.sql");
+        let semilla = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        apply_script(&p, &semilla).unwrap_or_else(|e| panic!("sembrando el escenario: {e}"));
+
+        let a = read_table_data(&p, "main.sincro_a").expect("no se pudo leer A");
+        let b = read_table_data(&p, "main.sincro_b").expect("no se pudo leer B");
+
+        // Primero, que el escenario sea el que se cree que es. Si esto falla, lo
+        // que está mal es la semilla, y conviene saberlo antes de culpar al
+        // script: una de cada clase.
+        let antes = compare_table_data(&a, &b, Dialect::Sqlite);
+        assert_eq!(
+            (antes.equal, antes.different, antes.only_in_left, antes.only_in_right),
+            (2, 1, 1, 1),
+            "el escenario no es el esperado: {antes:?}"
+        );
+        assert!(!antes.dml.trim().is_empty(), "no se generó ningún script de datos");
+        assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
+
+        apply_script(&p, &antes.dml)
+            .unwrap_or_else(|e| panic!("SQLite RECHAZÓ el script de datos: {e}\n{}", antes.dml));
+
+        // Y ahora lo que de verdad se quería saber. Se relee del fichero: dar por
+        // bueno lo que el script decía que iba a hacer sería comprobar el freno
+        // sin pisarlo otra vez.
+        let b2 = read_table_data(&p, "main.sincro_b").expect("no se pudo releer B");
+        let despues = compare_table_data(&a, &b2, Dialect::Sqlite);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(
+            (despues.equal, despues.different, despues.only_in_left, despues.only_in_right),
+            (4, 0, 0, 0),
+            "aplicar el script NO dejó las dos tablas iguales: {despues:?}\nel script fue:\n{}",
+            antes.dml
+        );
+    }
+
     /// Un CHECK de columna, sin nombre porque SQLite no los bautiza.
     #[test]
     fn saca_un_check_de_columna() {

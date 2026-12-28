@@ -51,8 +51,8 @@ En MariaDB no existen —allí se hace una columna virtual y se indexa esa—, a
 prueba se lo pregunta al catálogo y, si no está, **se salta diciéndolo**, que no
 es lo mismo que pasar sin mirar.
 
-`postgres-sincro.sql`, `mysql-sincro.sql` y `sqlserver-sincro.sql` son la otra
-mitad de las de filas. En
+`postgres-sincro.sql`, `mysql-sincro.sql`, `sqlserver-sincro.sql` y
+`sqlite-sincro.sql` son la otra mitad de las de filas. En
 vez de dos copias idénticas montan dos que se diferencian **a propósito**, con
 una fila de cada clase: igual, distinta, solo en A y solo en B. La prueba le pide
 a Schemir el script que las iguala, lo **aplica**, y vuelve a leer: si después no
@@ -88,6 +88,21 @@ el guion, el desfase guardado se normaliza a **UTC**. La fila que copia la semil
 conserva su `+05:30`; la que escribe Schemir pasa de `-08:00` a `+00:00`. Es el
 mismo instante y el motor las considera iguales, pero el desfase cambia. Está
 contado entero, con su compromiso, en el ROADMAP.
+
+`sqlite-sincro.sql` llegó el último y es el único que **no** hizo falta para
+arreglar nada: pasó a la primera. Sus tipos son los de SQLite —`BLOB`, `REAL`,
+`NUMERIC`, `BOOLEAN` y `TEXT`— y lo que importa de ellos no es lo que SQLite
+guarde sino el tipo DECLARADO, porque de ahí sale la clase con la que el
+generador decide si pone comillas, `X'…'` o nada. Por eso la columna booleana se
+declara `BOOLEAN` y no `TINYINT`: `sqlite_kind` mira si el nombre contiene
+«bool», y «tinyint» contiene «int», que es otro camino.
+
+Dos cosas que conviene saber de esta en concreto. Una: **no lleva `#[ignore]`**,
+porque SQLite no necesita servidor, así que es la única de las cuatro que corre
+en cada `cargo test` y en CI. Y dos: el fichero de la base se crea a mano antes
+de sembrar, porque `apply_script` se niega a aplicar sobre una base que no
+existe —una guardia a propósito, para que una ruta mal escrita no acabe creando
+una base nueva en silencio—.
 
 `postgres-viejo.sql` va a los **dos** PostgreSQL, y esa es toda la gracia. No usa
 nada posterior a la 9.x —ni identidad (10), ni columnas generadas (12), ni
@@ -204,8 +219,8 @@ Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
 ### Las tablas grandes
 
-`postgres-tabla-grande.sql`, `mysql-tabla-grande.sql` y
-`sqlserver-tabla-grande.sql` son para la comparación
+`postgres-tabla-grande.sql`, `mysql-tabla-grande.sql`,
+`sqlserver-tabla-grande.sql` y `sqlite-tabla-grande.sql` son para la comparación
 por pasadas, y están hechas de otra manera: llevan una marca, `SOLO EN B`. El
 lado A se siembra **hasta** la marca y el lado B **entero**, así que los dos
 salen de un mismo archivo y es imposible que se desincronicen. Lo que va después
@@ -227,6 +242,22 @@ Dos cosas de esas semillas no son adorno:
   basta: una clave única compara con esa misma intercalación, así que dos filas
   distintas se diferencian en alguna columna de la clave bajo ella. El orden es
   total por definición. Esta tabla está para comprobarlo, no para arreglarlo.
+
+  Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
+  intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
+  `PRIMARY KEY` **rechaza la pareja** —`Duplicate entry 'cod74501'`—, así que ahí
+  el empate ni siquiera puede existir. Por eso en la semilla la columna va
+  En SQLite esto sale gratis, y conviene saber por qué: su intercalación por
+  defecto para `TEXT` es `BINARY`, o sea que distingue mayúsculas de serie. Es el
+  único de los cuatro donde la columna no necesita que se le pida nada. Aun así
+  la semilla escribe `COLLATE BINARY` explícito, para que la tabla sea la MISMA
+  prueba en los cuatro y no haya que acordarse de esta excepción.
+
+  Y la clave de texto de SQLite es ASCII a propósito. En SQL Server una clave con
+  un emoji destapó un fallo de verdad —el literal del corte de página viajaba
+  como `emoji-??`—, pero ese fallo nace de elegir entre dos tipos de literal, y
+  en SQLite no hay dos: lo que falta por comprobar de punta a punta es cosa de SQL
+  Server, y está apuntado en el ROADMAP.
 
   Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
   intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
@@ -286,10 +317,16 @@ para y lo dice** en vez de pasar sin probar nada de lo que dice probar.
 En MySQL `prueba_a` y `prueba_b` son dos bases; en PostgreSQL son dos esquemas
 de la misma base, que es como cada motor entiende «esquema».
 
-La de los millones de filas quiere los dos motores a la vez, porque compara en
-los dos; con solo uno puesto hace la parte que puede y dice que se salta la otra.
-Siembra ella sola, como todas, y tarda lo suyo —son cuatro millones de filas
-entre las dos—:
+La de los millones de filas lleva un tramo por motor y ninguno corta a los demás:
+con solo uno puesto hace esa parte y dice de las otras que se saltan. El tramo de
+**SQLite no se salta nunca**, porque no hay servidor que montar: son dos ficheros
+en el directorio temporal, los siembra la prueba y los borra al acabar. Así que
+`cargo test --release millones_de_filas -- --ignored` sin ninguna variable de
+entorno sigue probando algo de verdad —un millón de filas— en unos 45 s.
+Siembra ella sola, como todas, y tarda lo suyo: entre los cuatro tramos son unos
+6,7 millones de filas **por lado** —PostgreSQL 3 150 000, SQL Server 1 300 000,
+MySQL y SQLite 1 150 000 cada uno— y los dos lados se siembran, así que lo que se
+inserta es el doble.
 
 ```
 SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \

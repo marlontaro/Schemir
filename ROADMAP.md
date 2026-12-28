@@ -886,6 +886,52 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### SQLite, el que no tenía ningún fallo
+
+Era el último que quedaba sin comprobar, y el resumen es corto: **pasó las dos pruebas a la
+primera**. Conviene decirlo tal cual, porque de los otros tres cada uno soltó un fallo en cuanto
+se le aplicó el guion de verdad, y era razonable esperar un cuarto.
+
+**Lo que había.** `compara_datos_sqlite_end_to_end` miraba que el INSERT llevara `'Ana'`
+entrecomillado y `10.5` sin comillas, y ahí se quedaba: el SQL que SALE. De las dos pruebas que
+sus tres hermanos tienen —los tipos difíciles aplicados, y el recorrido de millones de filas—
+SQLite no tenía ninguna.
+
+**Lo que hay ahora.** Las dos, con dos semillas nuevas:
+
+| prueba | qué mide | resultado |
+|---|---|---|
+| `el_script_de_datos_aplicado_deja_las_dos_tablas_iguales` | `BLOB`, `REAL`, `NUMERIC`, `BOOLEAN` y texto con comilla, contrabarra, salto de línea y emoji | pasó |
+| `main.movimiento`, 1 000 000 de filas | 5/3/7/999 988, exacto | 3,3 s |
+| `main.etiqueta`, 150 000 | 0/0/3/149 997, exacto | 0,4 s |
+| las dos, tras aplicar | 0/0/0 | — |
+
+**Por qué no falló.** Los tres sitios donde los demás tropezaron, en SQLite ya estaban bien, y
+por motivos que vale la pena anotar:
+
+- **El hexadecimal de un blob** sale pelado (`{x:02X}`, sin `0x`), que es justo lo que el núcleo
+  espera para envolverlo en `X'…'`. En SQL Server salía con el `0x` puesto y el núcleo le añadía
+  otro.
+- **La contrabarra** no se dobla, y es lo correcto: en SQLite no es un escape. En MySQL sí, y no
+  doblarla guardaba un tabulador.
+- **El emoji** viaja entero porque SQLite es UTF-8 y no hay dos tipos de literal entre los que
+  elegir. El fallo de SQL Server —un literal sin `N` es `varchar`, o sea página de códigos— aquí
+  no puede darse.
+
+**Y es el más rápido de los cuatro**, por una razón sin mérito: no hay red. 1 000 000 de filas en
+3,3 s, contra los 6,6 s de MySQL y los 13,5 s de SQL Server con esa misma cantidad. También es
+el único que **no pagina**: su lector ya devolvía las filas de una en una, y lo que las juntaba
+todas era el `collect()` del final. Así que lo que esta prueba mide no es el corte entre páginas
+—no hay cortes— sino que el recorrido aguante el volumen.
+
+Una cosa más, que no es poca: esta es la **única** de las cuatro pruebas de «aplicar los tipos
+difíciles» que no lleva `#[ignore]`. SQLite no necesita servidor, así que corre en cada
+`cargo test` y **en CI**. Las otras tres solo corren cuando hay servidores a mano.
+
+Y con esto se cierra una corrección: la entrada de abajo se titula «en los cuatro» y hubo que
+decir que eran tres, porque SQLite no tenía ninguna de las dos pruebas. Ahora las tiene, así que
+aquel título ya es cierto.
+
 ### Aplicar el guion en los cuatro: el emoji que se convertía en `??`
 
 Se trataba de extender a los demás motores el paso que **aplica** el guion generado y vuelve a
@@ -1950,19 +1996,14 @@ corregir, solo algo que saber.
 
 ## ⚠️ Pendiente de verificar
 
-- **La comparación por pasadas contra SQLite.** No pagina —su lector ya devuelve las filas de
-  una en una— pero sí recorre, y ese recorrido no se ha probado contra un fichero de millones
-  de filas. Los otros tres motores ya están medidos y con las cuentas exactas (está arriba).
-- **Que el guion generado se APLIQUE, en SQLite.** Los otros tres ya lo comprueban de las dos
-  maneras: con los tipos que peor pasan a texto (`el_script_de_datos_aplicado_deja_las_dos_tablas_iguales`,
-  ahora también en SQL Server) y sobre tablas de millones de filas por el camino de pasadas.
-  SQLite no tiene ninguna de las dos, así que de él solo está comprobado el SQL que SALE.
 - **Un corte de página con una clave de texto Unicode, de punta a punta.** El arreglo está hecho
   y tiene prueba de mesa —`pk_cut` pone `N` si y solo si la columna es `nvarchar`, `nchar`,
   `ntext` o `sysname`—, y el fallo está medido contra el servidor: con las tres filas `aaa`,
   `emoji-😀` y `zzz`, `> 'emoji-😀'` devolvía 2 filas y `> N'emoji-😀'` devuelve 1, porque el
   literal viajaba como `emoji-??`. Lo que falta es una tabla grande con una clave así, para
-  verlo por el camino de pasadas y no solo en el SQL que se arma.
+  verlo por el camino de pasadas y no solo en el SQL que se arma. Y tiene que ser en SQL
+  Server: la tabla grande de SQLite tiene su clave de texto en ASCII a propósito, porque en
+  SQLite este fallo no puede darse —no hay dos tipos de literal entre los que elegir—.
 - **Sincronizar un `datetimeoffset` de SQL Server le cambia el desfase guardado.** No es un
   fallo, es un precio, y hasta ahora no estaba escrito en ninguna parte. El lector pide esas
   columnas con `CONVERT(…, 127)`, que da el instante en UTC: `1999-12-31T23:59:59.9999999-08:00`
