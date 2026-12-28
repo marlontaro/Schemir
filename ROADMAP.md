@@ -886,6 +886,70 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### Auditoría de dependencias: 12 vulnerabilidades, 6 arregladas el mismo día
+
+Clippy mira nuestro código. Esto mira el de los demás, que son 585 paquetes contra los 17 600
+renglones nuestros. La primera pasada de `cargo audit` encontró **12 vulnerabilidades conocidas**
+y ninguna era teórica.
+
+**Seis se fueron con un `cargo update`**, porque el arreglo ya estaba publicado y era compatible:
+
+| paquete | de | a | qué era |
+|---|---|---|---|
+| `serde_json` | 1.0.154 | 1.0.157 | desbordamiento de pila al analizar entrada no confiable, y dos más |
+| `url` | 2.5.8 | 2.5.9 | desbordamiento de pila en `Url::origin()` |
+| `cookie` | 0.18.2 | 0.18.4 | los *nonces* se podían repetir tras un `fork` |
+
+Y de paso salieron del árbol cinco paquetes **retirados** (*yanked*), `serde` entre ellos.
+
+**La séptima pedía un salto mayor, y se hizo:** `rusqlite` **0.31 → 0.44**, que arrastra
+`libsqlite3-sys` de 0.28 a 0.41 y con ello el CVE-2026-119375 del SQLite en C. Daba respeto —son
+trece versiones menores— pero nuestra superficie de uso es estrecha (`Connection::open`,
+`prepare`, `query_map`, `query_row`, `execute_batch`, `ValueRef`) y **compiló a la primera, sin un
+solo error**. Las 19 pruebas de SQLite pasan, las cuatro que abren bases de verdad incluidas.
+
+**Las seis que quedan son todas la misma historia**, y es la que importa:
+
+```
+tiberius 0.12  ->  tokio-rustls 0.24  ->  rustls 0.21      (2 avisos)
+                                      ->  rustls-webpki 0.101  (4 avisos)
+```
+
+No es código muerto: pedimos la característica `rustls` de tiberius, así que **ese es el TLS vivo
+de las conexiones a SQL Server por TCP**. Y una de las seis es `RUSTSEC-2026-0382`, «la
+verificación puede aceptar intermedios no confiables» — justo lo que Schemir hace ahora al validar
+el certificado del servidor.
+
+Lo llamativo es que **el arreglo ya existe y es limpio**: `tiberius 0.13` quitó la característica
+`rustls` y usa `native-tls`, que es *el mismo TLS que ya usan aquí PostgreSQL y MySQL*. O sea que
+subir no solo quita los seis avisos de golpe: deja los tres motores de red hablando por la misma
+pila, que es lo que el comentario del `Cargo.toml` ya decía que se buscaba. Pero es un salto con
+API rota y cambia el TLS de un motor entero, así que **no entra de rebote en un cambio de
+herramientas**: va en el suyo y probado contra un SQL Server de verdad. Queda apuntado abajo.
+
+Mientras tanto los seis están en `deny.toml` **nombrados uno a uno y con su motivo escrito al
+lado**, no con un comodín. La diferencia es la que importa: si mañana sale un aviso *nuevo* en
+rustls, el CI se pone rojo.
+
+**Y de licencias, que era la otra mitad de la pregunta:** de 585 paquetes, **ninguno es GPL, AGPL
+ni SSPL**. Siete son MPL-2.0 (`cssparser`, `selectors`, de Tauri), que es copyleft *débil* —obliga
+por fichero, no contagia el programa—, así que distribuir una app MIT con ellos no da problema
+mientras no modifiquemos esos ficheros. `r-efi` aparece como LGPL en un *grep*, pero su licencia
+real es `MIT OR Apache-2.0 OR LGPL-2.1-or-later` y con el *OR* se toma MIT; en `deny.toml` el LGPL
+**no** está permitido a propósito, para que si algún día una dependencia pasa a ser LGPL a secas
+salte en vez de entrar callando.
+
+El que sí tenía un hueco era el nuestro: **de los 585, el único paquete sin licencia declarada era
+`schemir`**, teniendo un `LICENSE` MIT en la raíz. Pasaba porque `src-tauri` es su propio
+workspace y no hereda el `license` de la raíz como sí hace `schemir-core`. Ya está declarado.
+
+En CI va como un trabajo más, `Dependencias`, y **sin las dependencias de Tauri**, porque
+`cargo deny` tampoco compila: lee `Cargo.lock` y `cargo metadata`, que solo resuelve. Se añadió
+además `.github/dependabot.yml` para los cuatro frentes —los dos workspaces de cargo, npm y las
+propias acciones del flujo, que también son código de terceros con permiso sobre el repositorio—,
+porque las dos piezas hacen cosas distintas: `cargo deny` **impide que entre** una vulnerabilidad,
+y Dependabot **propone la subida** que la saca.
+
 ### `cargo fmt` y `clippy` en CI, medido antes de meterlo
 
 El punto pendiente decía: «hace falta pasarlos una vez, ver el estropicio y decidir». Eso es lo
@@ -2279,6 +2343,16 @@ corregir, solo algo que saber.
 
 - **Firmar la compilación de macOS.** Hoy sale sin firmar y hay que abrirla con botón derecho
   → Abrir la primera vez.
+- **Subir `tiberius` a 0.13 y quitar `rustls` del árbol.** Es la deuda que dejó la auditoría de
+  dependencias, y la única con avisos de seguridad vivos: seis, todos de `rustls 0.21` y
+  `rustls-webpki 0.101`, que entran por `tiberius 0.12`. La 0.13 quitó la característica `rustls`
+  y usa `native-tls`, el mismo que ya usan PostgreSQL y MySQL aquí, así que el salto arregla los
+  seis y además deja los tres motores de red en la misma pila de TLS. Lo que lo frena no es la
+  duda de si conviene: es que rompe API y cambia el TLS de un motor entero, así que hay que
+  probarlo contra un SQL Server de verdad —con TLS, con validación de certificado y con
+  autenticación de Windows— antes de darlo por bueno. Mientras tanto los seis están en `deny.toml`
+  nombrados uno a uno, de modo que un aviso nuevo sí pondría el CI en rojo.
+
 ---
 
 ¿Ideas o prioridades distintas? Las sugerencias y contribuciones son bienvenidas. 🙌

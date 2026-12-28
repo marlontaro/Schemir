@@ -454,6 +454,19 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
+Dependencies are audited as well — known vulnerabilities and licences, in one pass:
+
+```bash
+cargo install cargo-deny --locked   # once
+cargo deny --manifest-path Cargo.toml --config deny.toml check licenses advisories
+cargo deny --manifest-path src-tauri/Cargo.toml --config deny.toml check licenses advisories
+```
+
+`deny.toml` carries the rules, and each exception carries the reason it exists next to it. Six
+advisories are currently waived, all from one chain (`tiberius 0.12` → `rustls 0.21`); they are
+listed individually rather than by wildcard, so a *new* advisory still fails the build. The
+ROADMAP explains the plan to clear them.
+
 The style lives in `rustfmt.toml`, with the measurements behind it written inside. One file
 covers both workspaces, because rustfmt looks upward from each source file.
 

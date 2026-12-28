@@ -118,6 +118,29 @@ jobs:
       - name: Clippy de la app
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 
+  dependencias:
+    name: Dependencias
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Como el de formato y por el mismo motivo: `cargo deny` NO compila el
+      # proyecto —lee `Cargo.lock` y `cargo metadata`, que solo resuelve—, asi que
+      # no necesita ni las dependencias de Tauri ni la cache.
+      #
+      # Binario ya compilado en vez de `cargo install`, que tardaria varios
+      # minutos en cada pasada.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # `cargo deny` en vez de `cargo audit` porque hace las dos cosas que hacen
+      # falta con una sola configuracion: avisos de seguridad Y licencias. Las
+      # reglas, con el motivo de cada excepcion escrito al lado, estan en
+      # `deny.toml`, en la raiz, y valen para los dos workspaces.
+      - name: Dependencias del núcleo
+        run: cargo deny --manifest-path Cargo.toml --config deny.toml check licenses advisories
+      - name: Dependencias de la app
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --config deny.toml check licenses advisories
+
   i18n:
     name: Traducciones
     runs-on: ubuntu-latest

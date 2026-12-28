@@ -1,0 +1,68 @@
+# Reglas de dependencias: vulnerabilidades conocidas y licencias.
+#
+# Las dos listas de abajo estan MEDIDAS sobre el arbol real (585 paquetes), no
+# copiadas de una plantilla. Lo que no cabe se dice aqui con su motivo, igual que
+# en el resto del proyecto, en vez de callarlo.
+
+[advisories]
+version = 2
+# Lo que esta sin mantenimiento solo cuenta si lo pedimos NOSOTROS. Hoy los tres
+# avisos (`chrono`, `proc-macro-error`, `rustls-pemfile`) son transitivos, y un
+# CI que falla por algo que no podemos cambiar es un CI que se ignora.
+unmaintained = "workspace"
+yanked = "deny"
+
+ignore = [
+  # --- Los seis de la cadena TLS de SQL Server ---------------------------------
+  #
+  # Vienen todos del mismo sitio: `tiberius 0.12` -> `tokio-rustls 0.24` ->
+  # `rustls 0.21` + `rustls-webpki 0.101`. NO son alcanzables desde nuestro
+  # codigo por una ruta que podamos cambiar sin cambiar de driver: pedimos la
+  # caracteristica `rustls` de tiberius, asi que es el TLS vivo de las conexiones
+  # a SQL Server por TCP.
+  #
+  # El arreglo existe y es subir a `tiberius 0.13`, que QUITO la caracteristica
+  # `rustls` y usa `native-tls` —el mismo que ya usan PostgreSQL y MySQL aqui—,
+  # con lo que los seis desaparecen de golpe. Pero es un salto con API rota y
+  # cambia el TLS de un motor entero, asi que no entra de rebote en un cambio de
+  # herramientas: va en su propio cambio y probado contra un SQL Server de
+  # verdad. Esta apuntado en el ROADMAP.
+  #
+  # Mientras tanto se quedan aqui NOMBRADOS uno a uno, no con un comodin: si
+  # manana sale un aviso NUEVO en rustls, el CI se pone rojo y nos enteramos.
+  { id = "RUSTSEC-2026-0346", reason = "rustls 0.21 via tiberius 0.12: los `Debug` de la sesion de cliente enseñan secretos TLS. Schemir no imprime esos valores por ningun sitio. Se va al subir a tiberius 0.13." },
+  { id = "RUSTSEC-2026-0349", reason = "rustls 0.21 via tiberius 0.12: un ServerHello sin autenticar puede degradar conexiones posteriores a intercambio de claves clasico. Se va al subir a tiberius 0.13." },
+  { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101 via tiberius 0.12: aceptaba restricciones de nombre para nombres URI. Se va al subir a tiberius 0.13." },
+  { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101 via tiberius 0.12: aceptaba restricciones de nombre en certificados con comodin. Se va al subir a tiberius 0.13." },
+  { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101 via tiberius 0.12: panico alcanzable al analizar una lista de revocacion. Schemir no pasa CRLs. Se va al subir a tiberius 0.13." },
+  { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101 via tiberius 0.12: la verificacion puede aceptar intermedios no confiables. Es el que mas nos toca, porque Schemir SI valida el certificado del servidor. Se va al subir a tiberius 0.13." },
+]
+
+[licenses]
+version = 2
+# La lista sale de contar los identificadores que aparecen de verdad en el arbol.
+# Todas permisivas menos MPL-2.0, que es copyleft DEBIL —obliga por fichero, no
+# contagia el programa—, asi que se puede distribuir una app MIT con ella mientras
+# no modifiquemos esos ficheros. La traen `cssparser` y `selectors`, de Tauri.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "ISC",
+  "Zlib",
+  "BSL-1.0",
+  "CC0-1.0",
+  "Unlicense",
+  "Unicode-3.0",
+  "MPL-2.0",
+]
+
+# Ojo con lo que NO esta en la lista: `LGPL-2.1-or-later` aparece en el arbol
+# (`r-efi`), y a proposito no se permite. No hace falta, porque su licencia real
+# es `MIT OR Apache-2.0 OR LGPL-2.1-or-later` y con el OR se toma MIT. Dejarla
+# fuera es lo que hace que, si algun dia una dependencia pasa a ser LGPL A SECAS,
+# el CI lo diga en vez de que entre sin que nadie lo mire.
