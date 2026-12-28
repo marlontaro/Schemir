@@ -886,6 +886,63 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### La clave Unicode no contaba mal: no terminaba nunca
+
+Quedaba un punto por ver de punta a punta, y resultó que el fallo era peor de lo que estaba
+escrito aquí.
+
+**Lo que decían las dos entradas de abajo.** Que un literal del corte de página escrito sin `N`
+devolvía 2 filas donde hay 1 — o sea, que paginar «se saltaba o repetía filas». Eso se midió con
+tres filas de juguete. Con una tabla de 150 000 y el cursor en un corte de verdad, lo medido es
+otra cosa:
+
+| consulta | filas |
+|---|---|
+| `WHERE codigo > N'clave-😀-ñ-020000'` | 130 000, que es lo correcto |
+| `WHERE codigo > 'clave-😀-ñ-020000'` | **150 000: la tabla entera** |
+
+El literal llega como `clave-??-ñ-020000` y **ordena por debajo de todas las claves**. Así que
+tras leer la primera página el lector pide «lo que sea mayor que la fila 20 000» y recibe las
+150 000 desde el principio. El cursor no avanza, y la comparación **no termina nunca**. No son
+cuentas mal: es un cuelgue. Está comprobado dejando correr la prueba sin el arreglo: a los 9
+minutos seguía dando vueltas.
+
+**La tabla nueva.** `dbo.clave_unicode`, 150 000 filas, y **todas** las claves llevan el emoji a
+propósito. Las páginas son de 20 000 filas, así que hay siete cortes y los siete lo pisan; con
+una sola clave rara habría que acertar a ponerla justo en un corte. Las diferencias van pegadas a
+los cortes —20 000, 40 000, 60 000, 100 000, 120 000, 140 000—, que es donde más duele si uno se
+escribiera mal. Sale 3/2/5/149 992, exacto, y tras aplicar 0/0/0.
+
+La `ñ` está ahí por contraste: **sí** cabe en la página de códigos de fábrica, así que sobrevive
+aunque el literal salga mal. Es lo que hacía el fallo difícil de ver — el texto parecía casi
+bien.
+
+### Y una guardia, porque un cuelgue no se puede leer
+
+El arreglo del `N` ya estaba hecho, pero lo que esto destapó no es ese fallo: es que **el lector
+por pasadas puede quedarse dando vueltas**. Cualquier cosa que haga que el literal del corte no
+viaje igual que el dato —otra intercalación, otro tipo raro, otro motor— lo repite.
+
+Así que los tres motores que paginan comprueban ahora que el cursor haya **avanzado**: si una
+página vuelve a terminar en el mismo sitio por el que se pidió, se corta con un error que dice
+qué tabla es y que el fallo es de Schemir y no de la base. Está en un solo sitio y se llama desde
+los tres, que es la regla de esta casa: un `assert` copiado en tres sitios es un `assert` que
+algún día estará en dos.
+
+Medido las dos veces, con el arreglo del `N` quitado a propósito:
+
+| | sin guardia | con guardia |
+|---|---|---|
+| qué hace | da vueltas | corta |
+| cuánto tarda | se agotaron los 9 min | **22 s** |
+| qué dice | nada | la tabla y el porqué |
+
+Se prefiere el error por una razón práctica: un fallo que para y dice qué pasa se arregla; uno
+que cuelga se queda esperando, y en CI se come el tiempo entero sin decir nada.
+
+**Las cuentas**, con los tres servidores: **86 pruebas, 0 fallos**. Sin servidor: 220 en el
+núcleo y 69 en la app.
+
 ### SQLite, el que no tenía ningún fallo
 
 Era el último que quedaba sin comprobar, y el resumen es corto: **pasó las dos pruebas a la
@@ -1996,14 +2053,6 @@ corregir, solo algo que saber.
 
 ## ⚠️ Pendiente de verificar
 
-- **Un corte de página con una clave de texto Unicode, de punta a punta.** El arreglo está hecho
-  y tiene prueba de mesa —`pk_cut` pone `N` si y solo si la columna es `nvarchar`, `nchar`,
-  `ntext` o `sysname`—, y el fallo está medido contra el servidor: con las tres filas `aaa`,
-  `emoji-😀` y `zzz`, `> 'emoji-😀'` devolvía 2 filas y `> N'emoji-😀'` devuelve 1, porque el
-  literal viajaba como `emoji-??`. Lo que falta es una tabla grande con una clave así, para
-  verlo por el camino de pasadas y no solo en el SQL que se arma. Y tiene que ser en SQL
-  Server: la tabla grande de SQLite tiene su clave de texto en ASCII a propósito, porque en
-  SQLite este fallo no puede darse —no hay dos tipos de literal entre los que elegir—.
 - **Sincronizar un `datetimeoffset` de SQL Server le cambia el desfase guardado.** No es un
   fallo, es un precio, y hasta ahora no estaba escrito en ninguna parte. El lector pide esas
   columnas con `CONVERT(…, 127)`, que da el instante en UTC: `1999-12-31T23:59:59.9999999-08:00`

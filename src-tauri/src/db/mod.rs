@@ -224,6 +224,53 @@ pub async fn read_table_shape(cfg: &ConnectionConfig, table: &str) -> Result<(Da
 /// bloquear la interfaz, y a un hilo aparte no se le presta un préstamo. Pasarlo
 /// de ida y vuelta vale para los cuatro motores y evita el otro arreglo —mandar
 /// las filas por un canal—, que sería una cola más que mantener.
+/// Comprueba que el cursor de la paginación haya AVANZADO.
+///
+/// Las tres pasadas piden cada página con `WHERE clave > <último de la anterior>`.
+/// Si una página vuelve a terminar en el MISMO sitio por el que se pidió, la
+/// siguiente vuelta mandaría exactamente la misma consulta: no es que cuente mal,
+/// es que no para nunca.
+///
+/// **Y eso ha pasado de verdad.** Está medido contra un servidor, con una tabla de
+/// 150 000 filas cuya clave llevaba un emoji y el literal del corte se escribía
+/// sin el prefijo `N`:
+///
+/// | consulta | filas |
+/// |---|---|
+/// | `> N'clave-😀-ñ-020000'` | 130 000, que es lo correcto |
+/// | `> 'clave-😀-ñ-020000'`  | **150 000, la tabla entera** |
+///
+/// El literal llegaba como `clave-??-ñ-020000` y ordenaba por DEBAJO de todas las
+/// claves, así que cada página devolvía la tabla desde el principio y la
+/// comparación se quedaba dando vueltas. El fallo que lo causaba ya está
+/// arreglado; esto está aquí porque la familia no: cualquier cosa que haga que el
+/// literal del corte no viaje igual que el dato —otra intercalación, otro tipo
+/// raro, otro motor— vuelve a dejar el cursor quieto.
+///
+/// Se prefiere un error a un cuelgue por una razón práctica: un fallo que para y
+/// dice qué pasa se arregla; uno que cuelga se queda esperando, y en CI consume el
+/// tiempo entero del trabajo sin decir nada.
+fn cursor_atascado(
+    anterior: &Option<Vec<Option<String>>>,
+    ahora: &Option<Vec<Option<String>>>,
+    tabla: &str,
+) -> DbResult<()> {
+    // `anterior.is_some()` deja pasar la primera vuelta, donde todavía no hay
+    // cursor con el que comparar.
+    if anterior.is_some() && anterior == ahora {
+        return Err(format!(
+            "La lectura por pasadas de «{tabla}» no avanza: una página ha vuelto a \
+             terminar en el mismo sitio por el que se pidió, así que la siguiente \
+             pediría lo mismo y esto no pararía nunca. Es un fallo de Schemir, no \
+             de la base: pasa cuando el literal que marca el corte entre páginas no \
+             viaja igual que el dato que compara. Se corta aquí a propósito, porque \
+             un error que se puede leer vale más que un cuelgue."
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn mete_un_lado(
     mut cmp: DataStreamCompare,
     cfg: &ConnectionConfig,
@@ -327,6 +374,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La guardia del cursor: deja pasar lo que avanza y corta lo que no.
+    #[test]
+    fn un_cursor_que_no_avanza_se_corta_en_vez_de_colgarse() {
+        let clave = |v: &str| Some(vec![Some(v.to_string())]);
+
+        // La primera vuelta no tiene cursor anterior: tiene que pasar.
+        assert!(cursor_atascado(&None, &clave("a"), "t").is_ok());
+        // Avanza: pasa.
+        assert!(cursor_atascado(&clave("a"), &clave("b"), "t").is_ok());
+        // No avanza: corta, y el mensaje tiene que nombrar la tabla para que se
+        // pueda saber dónde mirar.
+        let e = cursor_atascado(&clave("a"), &clave("a"), "dbo.clave_unicode")
+            .expect_err("un cursor quieto tiene que cortar");
+        let msg = e.to_string();
+        assert!(msg.contains("dbo.clave_unicode"), "el error no dice qué tabla: {msg}");
+        assert!(msg.contains("no avanza"), "el error no dice qué pasa: {msg}");
+
+        // Una clave de varias columnas, que es como son casi todas las de verdad.
+        let compuesta = |a: &str, b: &str| Some(vec![Some(a.to_string()), Some(b.to_string())]);
+        assert!(cursor_atascado(&compuesta("a", "1"), &compuesta("a", "2"), "t").is_ok());
+        assert!(cursor_atascado(&compuesta("a", "1"), &compuesta("a", "1"), "t").is_err());
+
+        // Y con NULL dentro, que SQLite sí permite en una clave: lo que importa es
+        // que sea el MISMO cursor, no que el valor sea bonito.
+        let con_nulo = || Some(vec![Some("a".to_string()), None]);
+        assert!(cursor_atascado(&con_nulo(), &con_nulo(), "t").is_err());
+    }
 
     /// Dos configuraciones contra el MISMO servidor y bases distintas.
     ///
@@ -713,7 +788,25 @@ mod tests {
             // sobra y el WHERE de las cuatro cambiadas—, asi que un literal mal
             // escrito se ve aqui: o el motor rechaza el guion, o al volver a
             // comparar siguen saliendo diferencias.
+            // La clave de TEXTO UNICODE, que es lo ultimo que faltaba por ver de
+            // punta a punta. Todas sus claves llevan un emoji, asi que los siete
+            // cortes de pagina lo pisan: si alguno escribiera su literal sin `N`,
+            // viajaria como «clave-??-…» y estas cuentas no cuadrarian. El fallo
+            // estaba medido a mano —`> 'emoji-(emoji)'` devolvia 2 filas donde
+            // hay 1— pero nunca se habia visto por el camino de pasadas.
+            comprueba(
+                &a,
+                &b,
+                Dialect::SqlServer,
+                &Esperado { tabla: "dbo.clave_unicode", solo_a: 3, solo_b: 2, distintas: 5, iguales: 149_992 },
+            )
+            .await;
             aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.huella", Dialect::SqlServer).await;
+            // Y aplicado: aqui el literal Unicode va en las tres clases de
+            // sentencia —el WHERE de las cambiadas, el de las que sobran y el
+            // INSERT de las que faltan—, asi que un literal mal escrito o no se
+            // aplica o no casa con nada.
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.clave_unicode", Dialect::SqlServer).await;
             aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.movimiento", Dialect::SqlServer).await;
             aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.etiqueta", Dialect::SqlServer).await;
         } else {
