@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DATA_PAGE_ROWS, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
     Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
@@ -584,17 +584,20 @@ fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
 }
 
 /// Lee las filas de una tabla para compararlas.
-pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
-    let (esquema, tabla) = match qualified.split_once('.') {
-        Some((e, t)) => (e.to_string(), t.to_string()),
-        None => ("dbo".to_string(), qualified.to_string()),
-    };
-
+/// La forma de la tabla y los tipos que necesita el `SELECT`. Estaba dentro de
+/// `read_table_data`; ahora hace falta también para decidir por qué camino va la
+/// comparación y para recorrerla por páginas.
+async fn lee_la_forma(
+    cfg: &ConnectionConfig,
+    esquema: &str,
+    tabla: &str,
+    qualified: &str,
+) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta = consulta(
         cfg,
         &DATA_COLS_SQL
-            .replace("{ESQUEMA}", &quote_literal(&esquema))
-            .replace("{TABLA}", &quote_literal(&tabla)),
+            .replace("{ESQUEMA}", &quote_literal(esquema))
+            .replace("{TABLA}", &quote_literal(tabla)),
     )
     .await?;
     if meta.is_empty() {
@@ -614,6 +617,153 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
+}
+
+/// El corte de la página, escrito como lo entiende el motor.
+///
+/// Como literal sin decir de qué tipo es, igual que en los otros dos: SQL Server
+/// lo convierte al tipo de la columna, y al convertir el LITERAL y no la columna
+/// el índice sigue sirviendo. Y el literal va SIN la `N` delante a propósito: un
+/// literal `nvarchar` comparado con una columna `varchar` haría que se convirtiera
+/// la COLUMNA —`nvarchar` manda más— y entonces el índice se queda fuera; al
+/// revés no pasa nada, porque es el literal el que sube.
+///
+/// Los binarios van aparte porque su texto es el hexadecimal con `0x` delante que
+/// escribió `CONVERT(…, 1)`, y el mismo estilo 1 es el que lo deshace.
+fn pk_cut(col_ty: &str, valor: &str) -> String {
+    let es_binario = matches!(
+        col_ty.to_lowercase().as_str(),
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
+    );
+    if es_binario {
+        format!("CONVERT(varbinary(max), {}, 1)", quote_literal(valor))
+    } else {
+        quote_literal(valor)
+    }
+}
+
+/// Una página de filas, a partir de la última clave leída.
+///
+/// Los porqués están contados enteros en el lector de PostgreSQL: se ordena por
+/// la COLUMNA y no por su texto, porque un orden por el texto no puede usar el
+/// índice de la clave; la columna va CALIFICADA con un alias de tabla, porque un
+/// `ORDER BY` sin calificar se resuelve contra la columna de salida, que es el
+/// texto; y el orden total lo garantiza la propia clave primaria, así que no hace
+/// falta forzar ninguna intercalación —y forzarla era lo que rompía el índice—.
+///
+/// Lo propio de aquí es `TOP (n)` en vez de `OFFSET … FETCH`. Las dos valen desde
+/// 2012, pero `OFFSET` invita a paginar por número de fila, y eso obliga al
+/// servidor a recorrer y tirar todas las filas anteriores en cada página: a la
+/// página cincuenta se está leyendo un millón de filas para devolver veinte mil.
+/// Paginar por la clave arranca donde se quedó.
+///
+/// **Esto no se ha probado contra un SQL Server de verdad** —la instancia a mano
+/// no acepta TCP—, y está apuntado en el ROADMAP. Lo que sí está probado es que
+/// la misma forma, en PostgreSQL y en MySQL, pasa de recorrer la tabla entera a
+/// usar el índice.
+fn page_select(
+    schema: &str,
+    table: &str,
+    cols: &[(String, String)],
+    pk: &[String],
+    after: Option<&[Option<String>]>,
+    limit: i64,
+) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    let tipo_de = |nombre: &str| {
+        cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "nvarchar".to_string())
+    };
+    let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", quote_ident(n))).collect();
+
+    let mut sql = format!(
+        "SELECT TOP ({limit}) {lista} FROM {}.{} AS t",
+        quote_ident(schema),
+        quote_ident(table)
+    );
+    if let Some(ultima) = after {
+        let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
+        for i in 0..cols_pk.len() {
+            let mut partes: Vec<String> = Vec::with_capacity(i + 1);
+            for j in 0..i {
+                let v = pk_cut(&tipo_de(&pk[j]), ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} = {}", cols_pk[j], v));
+            }
+            let v = pk_cut(&tipo_de(&pk[i]), ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} > {}", cols_pk[i], v));
+            ramas.push(format!("({})", partes.join(" AND ")));
+        }
+        sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
+    }
+    sql.push_str(&format!(" ORDER BY {}", cols_pk.join(", ")));
+    sql
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+    let (forma, _tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    let cuenta = consulta(
+        cfg,
+        &format!("SELECT COUNT_BIG(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)),
+    )
+    .await?;
+    let n = cuenta.first().map(|r| r.int("n", 0)).unwrap_or(0);
+    Ok((forma, n))
+}
+
+/// Recorre TODAS las filas de una tabla, página a página.
+///
+/// Cada página es una consulta de `consulta()`, que es la que reparte entre ODBC
+/// y TCP. Así los dos transportes paginan igual sin escribirlo dos veces, y el
+/// de ODBC —que ya traía las filas de una en una con `next_row`— tampoco empeora:
+/// lo que se evita en los dos casos es juntar el millón en un `Vec`.
+pub async fn for_each_row(
+    cfg: &ConnectionConfig,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+    let (forma, tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    if forma.pk.is_empty() {
+        return Ok(forma);
+    }
+    let pk_idx: Vec<usize> = forma.pk.iter().filter_map(|n| tipos.iter().position(|(c, _)| c == n)).collect();
+
+    let mut ultima: Option<Vec<Option<String>>> = None;
+    loop {
+        let sql = page_select(&esquema, &tabla, &tipos, &forma.pk, ultima.as_deref(), DATA_PAGE_ROWS);
+        let filas = consulta(cfg, &sql).await?;
+        if filas.is_empty() {
+            break;
+        }
+        let cuantas = filas.len();
+        for r in &filas {
+            let fila: Vec<Option<String>> = tipos.iter().map(|(n, _)| r.opt_text(n).map(str::to_string)).collect();
+            ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
+            f(&fila);
+        }
+        if (cuantas as i64) < DATA_PAGE_ROWS {
+            break;
+        }
+    }
+    Ok(forma)
+}
+
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("dbo".to_string(), qualified.to_string()),
+    };
+
+    let (forma, tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que sería parcial y peligroso.
     let cuenta = consulta(
@@ -1291,6 +1441,43 @@ mod odbc {
 
 #[cfg(all(test, windows))]
 mod tests {
+
+    /// La página ordena por la COLUMNA y la deja calificada.
+    ///
+    /// Esta prueba existe por un fallo que no daba error. La primera versión
+    /// ordenaba por el texto de la clave y era correcta pero lenta; al arreglarla
+    /// para que ordenara por la columna, el plan SEGUÍA ordenando por el texto,
+    /// porque la lista del `SELECT` llama a la columna de salida igual que a la de
+    /// la tabla y un `ORDER BY` sin calificar se resuelve contra la salida. El SQL
+    /// decía una cosa y el motor hacía otra, y lo único que lo delataba era el
+    /// `EXPLAIN`. Así que aquí se fija la FORMA del SQL: el alias de tabla y la
+    /// columna calificada, que es lo que no se puede volver a perder.
+    #[test]
+    fn la_pagina_ordena_por_la_columna_calificada() {
+        let cols = vec![("id".to_string(), "int".to_string()), ("nota".to_string(), "nvarchar".to_string())];
+        let pk = vec!["id".to_string()];
+
+        let primera = page_select("dbo", "movimiento", &cols, &pk, None, 20_000);
+        assert!(primera.starts_with("SELECT TOP (20000) "), "sin TOP: {primera}");
+        assert!(primera.contains("FROM [dbo].[movimiento] AS t"), "sin alias de tabla: {primera}");
+        assert!(primera.ends_with("ORDER BY t.[id]"), "no ordena por la columna: {primera}");
+
+        let v = vec![Some("1500000".to_string())];
+        let luego = page_select("dbo", "movimiento", &cols, &pk, Some(&v), 20_000);
+        assert!(luego.contains("WHERE (t.[id] > '1500000')"), "el corte no es el que se espera: {luego}");
+        assert!(!luego.contains("COLLATE"), "sigue forzando la intercalacion: {luego}");
+        // Sin la N delante: un literal nvarchar contra una columna varchar
+        // convertiria la COLUMNA y dejaria el indice fuera.
+        assert!(!luego.contains("N'1500000'"), "el literal lleva N: {luego}");
+    }
+
+    /// Una clave binaria vuelve de su hexadecimal con el mismo estilo que la
+    /// escribio. NO esta comprobado contra un servidor: aqui solo se fija la forma.
+    #[test]
+    fn una_clave_binaria_se_deshace_del_hexadecimal() {
+        assert_eq!(pk_cut("varbinary", "0xAB01"), "CONVERT(varbinary(max), '0xAB01', 1)");
+        assert_eq!(pk_cut("int", "42"), "'42'");
+    }
     /// El fallo que esto arregla: `key_ordinal` vale 0 en las columnas
     /// INCLUDE, asi que ordenar solo por el las colaba DELANTE de la clave y
     /// un indice por (a, b) INCLUDE (c) se leia como si fuese por (c, a, b).

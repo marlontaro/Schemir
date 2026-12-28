@@ -83,6 +83,20 @@ pub const DATA_ROW_CAP: i64 = 100_000;
 /// corta es el texto, y el propio script lo dice.
 pub const DML_STMT_CAP: usize = 20_000;
 
+/// Cuántas filas trae cada página cuando una tabla se recorre por pasadas.
+///
+/// Las páginas no son por gusto: una sola consulta de un millón de filas la
+/// devuelve ENTERA el driver, que es exactamente lo que no cabe. Veinte mil
+/// filas de una tabla ancha son unos pocos megas, y el número de consultas se
+/// mantiene bajo —cincuenta por cada millón de filas—.
+///
+/// Y una advertencia que vale para todo esto: leer por páginas NO es una foto de
+/// un instante. Entre una página y la siguiente la base puede cambiar, y una
+/// fila que se inserte mientras tanto puede salir o no según dónde caiga su
+/// clave. Ya pasaba leyendo en varias consultas —está apuntado en el ROADMAP—,
+/// pero aquí la ventana es más ancha y conviene decirlo.
+pub const DATA_PAGE_ROWS: i64 = 20_000;
+
 impl DataTable {
     /// La tabla que no se leyó porque no cabía.
     ///
@@ -122,9 +136,23 @@ pub struct DataComparison {
     pub dml_truncated: bool,
     #[serde(default)]
     pub truncated: bool,
-    /// Mensaje informativo cuando no se puede comparar (sin PK, tabla enorme…).
+    /// Mensaje informativo cuando NO SE PUEDE comparar (sin PK, por ejemplo).
+    ///
+    /// Que esté puesto significa que no hay resultado que enseñar, y la
+    /// interfaz lo usa justo así: esconde la cuadrícula y pone este texto. Por
+    /// eso lo de «se comparó por pasadas» NO va aquí —es un resultado bueno, con
+    /// sus cuentas y su script— sino en `paged`.
     #[serde(default)]
     pub note: String,
+    /// La tabla no cabía y se comparó leyéndola por pasadas.
+    ///
+    /// Las cuentas y el script son los mismos que daría la comparación normal
+    /// —hay una prueba que lo exige—; lo que cambia es que la cuadrícula no
+    /// puede enseñar los valores ANTERIORES de las filas que cambiaron, porque
+    /// de ese lado solo se guardó un resumen. Quien mire la pantalla tiene que
+    /// saberlo, y por eso es un campo y no un detalle.
+    #[serde(default)]
+    pub paged: bool,
 }
 
 fn split_qualified(qn: &str) -> (&str, &str) {
@@ -531,8 +559,613 @@ fn assemble_dml(d: Dialect, origen: &str, destino: &str, inserts: &str, updates:
     out
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Comparación por PASADAS, para tablas que no caben en memoria
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// La forma de una tabla de datos: lo que el lector sabe ANTES de leer filas.
+///
+/// `DataTable` trae la forma Y las filas, y eso obliga a tenerlas todas en
+/// memoria antes de poder comparar nada. Para ir fila a fila hace falta separar
+/// las dos cosas: primero la forma, y luego las filas de una en una.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DataShape {
+    /// Nombre calificado de la tabla ("schema.tabla").
+    pub table: String,
+    pub columns: Vec<DataColumn>,
+    /// Nombres de las columnas que forman la clave primaria (en orden).
+    pub pk: Vec<String>,
+}
+
+impl DataTable {
+    /// La forma de esta tabla, sin sus filas.
+    pub fn shape(&self) -> DataShape {
+        DataShape { table: self.table.clone(), columns: self.columns.clone(), pk: self.pk.clone() }
+    }
+}
+
+/// Resumen de 128 bits de los valores de una fila, con FNV-1a.
+///
+/// **Por qué un resumen y no los valores.** Guardar las filas del lado derecho
+/// para poder buscarlas es justo lo que hace que una tabla de millones de filas
+/// no quepa: una tabla ancha son kilobytes por fila. Del lado derecho solo hacen
+/// falta dos cosas, su clave —para emparejar— y si sus valores son los mismos
+/// —para lo cual basta un número—.
+///
+/// **Por qué 128 bits y no 64.** Dos filas distintas con el mismo resumen se
+/// darían por IGUALES, que es el error grave de un comparador: el que sobra un
+/// `UPDATE` solo molesta, el que falta miente. Con 64 bits y un millón de filas
+/// la probabilidad ronda 1 entre 37 millones, que para una herramienta que se
+/// usa antes de tocar producción no es «nunca»; con 128 queda en el orden de 1
+/// entre 10²⁷, que ya es menos probable que un fallo del disco. **No es cero**, y
+/// queda dicho.
+///
+/// **Por qué lo calcula el programa y no el servidor.** Un `MD5(CONCAT_WS(...))`
+/// viajaría en vez de los datos, que sería mucho más barato, pero cada motor
+/// escribe el mismo valor a su manera —`t` contra `1`, `1.50` contra `1.5`— así
+/// que dos motores darían resúmenes distintos para la MISMA fila y todo saldría
+/// diferente. Comparar motores distintos es media razón de ser de este programa,
+/// y `normalized()` existe justo para eso. El resumen se calcula aquí, sobre el
+/// texto ya normalizado.
+///
+/// **Por qué no se recorren los dos lados a la vez por orden de clave.** Sería
+/// memoria de verdad constante y ni siquiera haría falta resumen: se compararían
+/// los valores. Pero obliga a que los dos servidores ordenen IGUAL, y no lo
+/// hacen: el orden de un texto depende de la intercalación, y un
+/// `uniqueidentifier` de SQL Server no se ordena por sus bytes en el orden en que
+/// se escriben. Un orden que no coincide rompe el emparejamiento sin avisar de
+/// nada, que vuelve a ser el error grave. Por eso se emparejan por clave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowDigest(u128);
+
+const FNV_OFFSET_128: u128 = 0x6c62272e07bb014262b821756295c58d;
+const FNV_PRIME_128: u128 = 0x0000000001000000000000000000013b;
+
+impl RowDigest {
+    fn nuevo() -> Self {
+        RowDigest(FNV_OFFSET_128)
+    }
+    fn mete(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u128;
+            self.0 = self.0.wrapping_mul(FNV_PRIME_128);
+        }
+    }
+    /// Un valor, con su separador. El separador va SIEMPRE, también para el
+    /// NULL, porque si no `("ab", None)` y `("a", "b")` darían el mismo resumen.
+    fn mete_valor(&mut self, v: &Option<String>) {
+        match v {
+            None => self.mete(b"\x00N"),
+            Some(s) => {
+                self.mete(b"\x00V");
+                self.mete(s.as_bytes());
+            }
+        }
+    }
+    /// La columna que el otro lado NO tiene. Se marca distinto de un NULL
+    /// porque no es lo mismo: `row_values_differ` da la fila por diferente en
+    /// cuanto falta una columna, y el resumen tiene que decir lo mismo.
+    fn mete_ausente(&mut self) {
+        self.mete(b"\x00X");
+    }
+}
+
+/// El resumen de una fila del lado IZQUIERDO.
+fn digest_left(shape: &DataShape, row: &[Option<String>]) -> RowDigest {
+    let mut h = RowDigest::nuevo();
+    for (i, c) in shape.columns.iter().enumerate() {
+        if shape.pk.contains(&c.name) {
+            continue;
+        }
+        h.mete_valor(&normalized(c.kind, row.get(i).unwrap_or(&None)));
+    }
+    h
+}
+
+/// El resumen de una fila del lado DERECHO, recorrido en el orden de las
+/// columnas de la IZQUIERDA, que es lo que hace que los dos resúmenes se puedan
+/// comparar. Cada valor se normaliza con la clase de SU lado: un booleano de
+/// PostgreSQL es un `tinyint(1)` en MySQL, y comparar `t` contra `1` a pelo
+/// diría que la fila cambió.
+fn digest_right(
+    izq: &DataShape,
+    der: &DataShape,
+    ridx: &BTreeMap<String, usize>,
+    row: &[Option<String>],
+) -> RowDigest {
+    let mut h = RowDigest::nuevo();
+    for c in &izq.columns {
+        if izq.pk.contains(&c.name) {
+            continue;
+        }
+        match ridx.get(&c.name) {
+            Some(&j) => {
+                let kr = der.columns.get(j).map(|x| x.kind).unwrap_or(c.kind);
+                h.mete_valor(&normalized(kr, row.get(j).unwrap_or(&None)));
+            }
+            None => h.mete_ausente(),
+        }
+    }
+    h
+}
+
+/// La clave de emparejamiento como tupla, no como texto pegado.
+///
+/// `row_key` la devuelve pegada con un separador para usarla de clave de un
+/// mapa; aquí hace falta además poder ESCRIBIRLA en el `WHERE` de un `DELETE`,
+/// y de un texto pegado no se sacan los trozos sin volver a partirlo.
+fn pk_tuple(columns: &[DataColumn], row: &[Option<String>], pk_idx: &[usize]) -> Vec<Option<String>> {
+    pk_idx
+        .iter()
+        .map(|&i| {
+            let kind = columns.get(i).map(|c| c.kind).unwrap_or(ColumnKind::Text);
+            normalized(kind, row.get(i).unwrap_or(&None))
+        })
+        .collect()
+}
+
+/// Lo que se guarda de cada fila del lado derecho mientras se compara.
+#[derive(Debug)]
+struct RightRow {
+    /// Los valores de la PK tal como vinieron, para el `DELETE`. Los
+    /// normalizados sirven de clave, pero escribirlos en el SQL sería escribir
+    /// otra cosa: un booleano normalizado es `1`, no `t`.
+    pk_raw: Vec<Option<String>>,
+    digest: RowDigest,
+    /// ¿Apareció la misma clave en el lado izquierdo?
+    seen: bool,
+}
+
+/// Compara los datos de una tabla recibiendo las filas de UNA EN UNA.
+///
+/// Se usa en dos pasadas y en este orden: todas las filas del lado derecho con
+/// `feed_right`, luego todas las del izquierdo con `feed_left`, y al final
+/// `finish`. El orden importa y no es casual: el lado derecho queda resumido en
+/// un mapa, y cuando llega una fila de la izquierda ya se puede decir en el acto
+/// si sobra, si falta o si cambió —y en ese momento la fila de la izquierda está
+/// en la mano, que es la que hace falta para el `INSERT` y para el `UPDATE`—.
+///
+/// Lo que NO se puede dar así son los valores ANTERIORES de una fila que cambió:
+/// cuando se sabe que cambió, la fila del lado derecho ya no está, solo su
+/// resumen. La cuadrícula los enseña en la comparación normal y aquí no; lo dice
+/// la nota del resultado.
+///
+/// La memoria deja de depender de lo ANCHA que sea la tabla y pasa a depender
+/// solo de cuántas filas tiene: por cada fila del lado derecho se guardan su
+/// clave y dieciséis bytes. No es constante —eso solo lo da recorrer los dos
+/// lados a la vez, que exige que los dos servidores ordenen igual—, pero una
+/// tabla de un millón de filas y cincuenta columnas pasa de no poder compararse
+/// a caber de sobra.
+#[derive(Debug)]
+pub struct DataStreamCompare {
+    d: Dialect,
+    left: DataShape,
+    right: DataShape,
+    lpk: Vec<usize>,
+    rpk: Vec<usize>,
+    ridx: BTreeMap<String, usize>,
+    rows: BTreeMap<Vec<Option<String>>, RightRow>,
+    fed_left: bool,
+    only_in_left: usize,
+    different: usize,
+    equal: usize,
+    inserts: String,
+    updates: String,
+    sample: Vec<SampleRow>,
+    written: usize,
+}
+
+impl DataStreamCompare {
+    /// Prepara la comparación, o dice por qué no se puede hacer.
+    ///
+    /// Los mismos motivos que la comparación normal, y comprobados ANTES de leer
+    /// una sola fila: leer un millón de filas para descubrir después que la tabla
+    /// no tiene clave primaria sería tirar el trabajo y el tiempo del usuario.
+    pub fn new(left: DataShape, right: DataShape, d: Dialect) -> Result<Self, String> {
+        if left.pk.is_empty() {
+            return Err("La tabla no tiene clave primaria; no se pueden comparar datos por fila.".into());
+        }
+        let lpk = pk_indices(&left.columns, &left.pk)
+            .ok_or_else(|| "No se encontró la clave primaria en las columnas de A.".to_string())?;
+        let rpk = pk_indices(&right.columns, &left.pk)
+            .ok_or_else(|| "La clave primaria de A no existe en B.".to_string())?;
+        let ridx = right.columns.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect();
+        Ok(DataStreamCompare {
+            d,
+            left,
+            right,
+            lpk,
+            rpk,
+            ridx,
+            rows: BTreeMap::new(),
+            fed_left: false,
+            only_in_left: 0,
+            different: 0,
+            equal: 0,
+            inserts: String::new(),
+            updates: String::new(),
+            sample: Vec::new(),
+            written: 0,
+        })
+    }
+
+    /// Una fila del lado DERECHO. Todas antes de la primera de la izquierda.
+    pub fn feed_right(&mut self, row: &[Option<String>]) {
+        debug_assert!(!self.fed_left, "el lado derecho se mete ENTERO antes que el izquierdo");
+        let clave = pk_tuple(&self.right.columns, row, &self.rpk);
+        let pk_raw = self.rpk.iter().map(|&i| row.get(i).cloned().flatten()).collect();
+        let digest = digest_right(&self.left, &self.right, &self.ridx, row);
+        self.rows.insert(clave, RightRow { pk_raw, digest, seen: false });
+    }
+
+    /// Una fila del lado IZQUIERDO.
+    pub fn feed_left(&mut self, row: &[Option<String>]) {
+        self.fed_left = true;
+        let clave = pk_tuple(&self.left.columns, row, &self.lpk);
+        let propio = digest_left(&self.left, row);
+        match self.rows.get_mut(&clave) {
+            None => {
+                self.only_in_left += 1;
+                if self.written < DML_STMT_CAP {
+                    let _ = writeln!(
+                        self.inserts,
+                        "{}",
+                        insert_stmt_shape(self.d, &self.right.table, &self.left, row)
+                    );
+                    self.written += 1;
+                }
+                if self.sample.len() < SAMPLE_CAP {
+                    self.sample.push(SampleRow { op: "insert".into(), cells: row.to_vec(), old_cells: None });
+                }
+            }
+            Some(der) => {
+                der.seen = true;
+                if der.digest != propio {
+                    self.different += 1;
+                    if self.written < DML_STMT_CAP {
+                        let _ = writeln!(
+                            self.updates,
+                            "{}",
+                            update_stmt_shape(self.d, &self.right.table, &self.left, row, &self.lpk)
+                        );
+                        self.written += 1;
+                    }
+                    if self.sample.len() < SAMPLE_CAP {
+                        // Sin `old_cells`: la fila del otro lado ya no está, solo
+                        // su resumen. Es lo que cuesta no tenerlas todas.
+                        self.sample.push(SampleRow { op: "update".into(), cells: row.to_vec(), old_cells: None });
+                    }
+                } else {
+                    self.equal += 1;
+                }
+            }
+        }
+    }
+
+    /// Cierra la comparación: lo que quedó sin ver en el lado derecho sobra.
+    pub fn finish(mut self) -> DataComparison {
+        let mut deletes = String::new();
+        let mut only_in_right = 0usize;
+        for (clave, der) in &self.rows {
+            if der.seen {
+                continue;
+            }
+            only_in_right += 1;
+            if self.written < DML_STMT_CAP {
+                let _ = writeln!(
+                    deletes,
+                    "{}",
+                    delete_stmt_pk(self.d, &self.right.table, &self.left, &der.pk_raw)
+                );
+                self.written += 1;
+            }
+            if self.sample.len() < SAMPLE_CAP {
+                // Solo la clave: de esta fila nunca se guardaron los demás
+                // valores. La cuadrícula enseña la clave y el resto en blanco,
+                // que es verdad, en vez de inventarlo.
+                let cells = self
+                    .left
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        self.left
+                            .pk
+                            .iter()
+                            .position(|p| *p == c.name)
+                            .and_then(|k| clave.get(k).cloned().flatten())
+                    })
+                    .collect();
+                self.sample.push(SampleRow { op: "delete".into(), cells, old_cells: None });
+            }
+        }
+
+        let mut out = DataComparison {
+            table: self.left.table.clone(),
+            pk: self.left.pk.clone(),
+            columns: self.left.columns.iter().map(|c| c.name.clone()).collect(),
+            only_in_left: self.only_in_left,
+            only_in_right,
+            different: self.different,
+            equal: self.equal,
+            sample: std::mem::take(&mut self.sample),
+            dml: String::new(),
+            dml_truncated: false,
+            truncated: false,
+            note: String::new(),
+            paged: true,
+        };
+        out.dml_truncated = self.written < out.only_in_left + out.different + out.only_in_right;
+        out.dml = assemble_dml(
+            self.d,
+            &self.left.table,
+            &self.right.table,
+            &self.inserts,
+            &self.updates,
+            &deletes,
+            &out,
+        );
+        out
+    }
+}
+
+/// `INSERT` a partir de la forma, sin necesitar la tabla entera.
+fn insert_stmt_shape(d: Dialect, destino: &str, shape: &DataShape, row: &[Option<String>]) -> String {
+    let cols = shape.columns.iter().map(|c| d.quote(&c.name)).collect::<Vec<_>>().join(", ");
+    let vals = shape
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| literal(d, c.kind, row.get(i).unwrap_or(&None)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("INSERT INTO {} ({}) VALUES ({});", qname(d, destino), cols, vals)
+}
+
+/// `UPDATE` a partir de la forma.
+fn update_stmt_shape(d: Dialect, destino: &str, shape: &DataShape, row: &[Option<String>], pk_idx: &[usize]) -> String {
+    let sets = shape
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !shape.pk.contains(&c.name))
+        .map(|(i, c)| format!("{} = {}", d.quote(&c.name), literal(d, c.kind, row.get(i).unwrap_or(&None))))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let conds = pk_idx
+        .iter()
+        .map(|&i| {
+            let c = &shape.columns[i];
+            match row.get(i).unwrap_or(&None) {
+                None => format!("{} IS NULL", d.quote(&c.name)),
+                v => format!("{} = {}", d.quote(&c.name), literal(d, c.kind, v)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!("UPDATE {} SET {} WHERE {};", qname(d, destino), sets, conds)
+}
+
+/// `DELETE` con solo los valores de la clave, que es lo único que se guarda.
+fn delete_stmt_pk(d: Dialect, destino: &str, shape: &DataShape, pk_vals: &[Option<String>]) -> String {
+    let conds = shape
+        .pk
+        .iter()
+        .enumerate()
+        .map(|(k, nombre)| {
+            let kind = shape
+                .columns
+                .iter()
+                .find(|c| c.name == *nombre)
+                .map(|c| c.kind)
+                .unwrap_or(ColumnKind::Text);
+            match pk_vals.get(k).unwrap_or(&None) {
+                None => format!("{} IS NULL", d.quote(nombre)),
+                v => format!("{} = {}", d.quote(nombre), literal(d, kind, v)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!("DELETE FROM {} WHERE {};", qname(d, destino), conds)
+}
+
 #[cfg(test)]
 mod tests {
+    // ── Comparación por pasadas ────────────────────────────────────────────
+
+    /// Pasa el mismo escenario por los DOS caminos y devuelve lo que cada uno
+    /// dice, para poder exigir que digan lo mismo.
+    fn por_los_dos_caminos(a: &DataTable, b: &DataTable, d: Dialect) -> (DataComparison, DataComparison) {
+        let enteras = compare_table_data(a, b, d);
+        let mut s = DataStreamCompare::new(a.shape(), b.shape(), d).expect("no se pudo preparar");
+        for r in &b.rows {
+            s.feed_right(r);
+        }
+        for r in &a.rows {
+            s.feed_left(r);
+        }
+        (enteras, s.finish())
+    }
+
+    /// Las sentencias del script, sueltas y ordenadas: el ORDEN de los `DELETE`
+    /// no es el mismo en los dos caminos —uno recorre las filas como vinieron y
+    /// el otro por orden de clave— y eso da igual, lo que no puede cambiar es
+    /// QUÉ sentencias salen.
+    fn sentencias(dml: &str) -> Vec<String> {
+        let mut v: Vec<String> = dml
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with("--") && !l.starts_with("BEGIN") && !l.starts_with("COMMIT") && !l.starts_with("GO") && !l.starts_with("SET "))
+            .map(|l| l.to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn mismas_cuentas(x: &DataComparison, y: &DataComparison, caso: &str) {
+        assert_eq!(
+            (x.only_in_left, x.only_in_right, x.different, x.equal),
+            (y.only_in_left, y.only_in_right, y.different, y.equal),
+            "{caso}: las cuentas no coinciden\n  enteras: {:?}\n  pasadas: {:?}",
+            (x.only_in_left, x.only_in_right, x.different, x.equal),
+            (y.only_in_left, y.only_in_right, y.different, y.equal)
+        );
+        assert_eq!(sentencias(&x.dml), sentencias(&y.dml), "{caso}: el script no es el mismo");
+    }
+
+    /// Lo que de verdad hay que demostrar: comparar fila a fila contesta LO
+    /// MISMO que comparar con todo en memoria. Si alguna vez dejan de coincidir,
+    /// el que miente es el nuevo, y el usuario no tendría cómo saberlo.
+    #[test]
+    fn comparar_por_pasadas_contesta_lo_mismo_que_con_todo_en_memoria() {
+        let filas_a = vec![
+            vec![Some("1".into()), Some("Ana".into()), Some("10.50".into())],
+            vec![Some("2".into()), Some("Luis".into()), Some("20".into())],
+            vec![Some("3".into()), None, Some("30".into())],
+            vec![Some("4".into()), Some("Solo en A".into()), None],
+        ];
+        let filas_b = vec![
+            vec![Some("1".into()), Some("Ana".into()), Some("10.5".into())],   // igual (1.50 == 1.5)
+            vec![Some("2".into()), Some("LUIS".into()), Some("20".into())],    // distinta
+            vec![Some("3".into()), None, Some("30".into())],                   // igual, con NULL
+            vec![Some("9".into()), Some("Solo en B".into()), Some("90".into())], // sobra
+        ];
+        let cols = vec![
+            DataColumn { name: "id".into(), kind: ColumnKind::Numeric },
+            DataColumn { name: "nombre".into(), kind: ColumnKind::Text },
+            DataColumn { name: "precio".into(), kind: ColumnKind::Numeric },
+        ];
+        let a = DataTable { table: "dbo.t".into(), columns: cols.clone(), pk: vec!["id".into()], rows: filas_a, truncated: false };
+        let b = DataTable { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()], rows: filas_b, truncated: false };
+
+        for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let (enteras, pasadas) = por_los_dos_caminos(&a, &b, d);
+            assert_eq!((enteras.only_in_left, enteras.only_in_right, enteras.different, enteras.equal), (1, 1, 1, 2), "{d:?}");
+            mismas_cuentas(&enteras, &pasadas, &format!("{d:?}"));
+        }
+    }
+
+    /// Y lo mismo cuando los dos lados no tienen la misma forma, que es donde
+    /// más fácil es que un resumen se despiste: columna que falta, columnas en
+    /// otro orden, y la misma columna con otra clase en cada motor.
+    #[test]
+    fn comparar_por_pasadas_aguanta_que_los_dos_lados_no_sean_iguales() {
+        let izq = vec![
+            DataColumn { name: "id".into(), kind: ColumnKind::Numeric },
+            DataColumn { name: "activo".into(), kind: ColumnKind::Bool },
+            DataColumn { name: "nombre".into(), kind: ColumnKind::Text },
+            DataColumn { name: "notas".into(), kind: ColumnKind::Text },
+        ];
+        // El otro lado: otro orden, `activo` como número —un `tinyint(1)` de
+        // MySQL frente a un `boolean` de PostgreSQL— y sin la columna `notas`.
+        let der = vec![
+            DataColumn { name: "nombre".into(), kind: ColumnKind::Text },
+            DataColumn { name: "id".into(), kind: ColumnKind::Numeric },
+            DataColumn { name: "activo".into(), kind: ColumnKind::Numeric },
+        ];
+        let a = DataTable {
+            table: "dbo.t".into(),
+            columns: izq,
+            pk: vec!["id".into()],
+            rows: vec![
+                vec![Some("1".into()), Some("t".into()), Some("Ana".into()), None],
+                vec![Some("2".into()), Some("f".into()), Some("Luis".into()), None],
+            ],
+            truncated: false,
+        };
+        let b = DataTable {
+            table: "dbo.t".into(),
+            columns: der,
+            pk: vec!["id".into()],
+            rows: vec![
+                vec![Some("Ana".into()), Some("1".into()), Some("1".into())],
+                vec![Some("Luis".into()), Some("2".into()), Some("1".into())],
+            ],
+            truncated: false,
+        };
+
+        let (enteras, pasadas) = por_los_dos_caminos(&a, &b, Dialect::Postgres);
+        // Las dos filas salen distintas: la 1 porque le falta `notas` al otro
+        // lado, y la 2 además porque `f` no es `1`.
+        assert_eq!(enteras.different, 2, "{:?}", enteras);
+        mismas_cuentas(&enteras, &pasadas, "formas distintas");
+    }
+
+    /// El resumen tiene que distinguir dónde acaba un valor y empieza el otro.
+    /// Sin separador, `("ab", NULL)` y `("a", "b")` darían el mismo número y dos
+    /// filas distintas pasarían por iguales, que es el error que importa.
+    #[test]
+    fn el_resumen_no_confunde_dos_filas_por_donde_se_parten_sus_valores() {
+        let cols = vec![
+            DataColumn { name: "id".into(), kind: ColumnKind::Numeric },
+            DataColumn { name: "x".into(), kind: ColumnKind::Text },
+            DataColumn { name: "y".into(), kind: ColumnKind::Text },
+        ];
+        let forma = DataShape { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()] };
+
+        let pegado = vec![Some("1".into()), Some("ab".into()), None];
+        let partido = vec![Some("1".into()), Some("a".into()), Some("b".into())];
+        assert_ne!(digest_left(&forma, &pegado), digest_left(&forma, &partido),
+                   "«ab»+NULL y «a»+«b» no pueden dar el mismo resumen");
+
+        // Y un NULL no es una cadena vacía.
+        let vacio = vec![Some("1".into()), Some(String::new()), Some("b".into())];
+        let nulo = vec![Some("1".into()), None, Some("b".into())];
+        assert_ne!(digest_left(&forma, &vacio), digest_left(&forma, &nulo),
+                   "la cadena vacía y el NULL no son lo mismo");
+
+        // Lo que sí tiene que coincidir: la misma fila dos veces.
+        assert_eq!(digest_left(&forma, &partido), digest_left(&forma, &partido));
+    }
+
+    /// Clave compuesta, y con un NULL dentro. El `DELETE` se escribe solo con
+    /// los valores de la clave, que es lo único que se guarda del otro lado, así
+    /// que es justo donde se vería si se guardó mal.
+    #[test]
+    fn por_pasadas_con_clave_compuesta_escribe_bien_el_delete() {
+        let cols = vec![
+            DataColumn { name: "pais".into(), kind: ColumnKind::Text },
+            DataColumn { name: "anio".into(), kind: ColumnKind::Numeric },
+            DataColumn { name: "total".into(), kind: ColumnKind::Numeric },
+        ];
+        let a = DataTable { table: "dbo.v".into(), columns: cols.clone(), pk: vec!["pais".into(), "anio".into()], rows: vec![], truncated: false };
+        let b = DataTable {
+            table: "dbo.v".into(),
+            columns: cols,
+            pk: vec!["pais".into(), "anio".into()],
+            rows: vec![
+                vec![Some("PE".into()), Some("2024".into()), Some("5".into())],
+                vec![None, Some("2025".into()), Some("7".into())],
+            ],
+            truncated: false,
+        };
+
+        let (enteras, pasadas) = por_los_dos_caminos(&a, &b, Dialect::Postgres);
+        assert_eq!((pasadas.only_in_right, pasadas.only_in_left), (2, 0), "{pasadas:?}");
+        mismas_cuentas(&enteras, &pasadas, "clave compuesta");
+        assert!(pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" = 'PE' AND "anio" = 2024;"#), "{}", pasadas.dml);
+        assert!(pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" IS NULL AND "anio" = 2025;"#),
+                "un NULL en la clave se compara con IS NULL, no con = NULL:\n{}", pasadas.dml);
+    }
+
+    /// Y los motivos para no comparar se dan ANTES de leir una sola fila, que es
+    /// la diferencia entre avisar y tirar el trabajo de leer un millón.
+    #[test]
+    fn por_pasadas_dice_que_no_puede_antes_de_leer_nada() {
+        let cols = vec![DataColumn { name: "id".into(), kind: ColumnKind::Numeric }];
+        let sin_pk = DataShape { table: "dbo.t".into(), columns: cols.clone(), pk: vec![] };
+        let con_pk = DataShape { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()] };
+        assert!(DataStreamCompare::new(sin_pk.clone(), con_pk.clone(), Dialect::Postgres)
+                    .unwrap_err().contains("clave primaria"));
+
+        let otra = DataShape {
+            table: "dbo.t".into(),
+            columns: vec![DataColumn { name: "otro".into(), kind: ColumnKind::Numeric }],
+            pk: vec!["id".into()],
+        };
+        assert!(DataStreamCompare::new(con_pk, otra, Dialect::Postgres)
+                    .unwrap_err().contains("no existe en B"));
+    }
+
     /// Una tabla de datos con las clases dadas.
     fn tabla(clases: &[(&str, ColumnKind)], pk: &[&str], filas: Vec<Vec<Option<String>>>) -> DataTable {
         DataTable {

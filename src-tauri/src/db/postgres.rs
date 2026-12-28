@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    ColumnKind, DataColumn, DataTable, DATA_ROW_CAP,CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
+    ColumnKind, DataColumn, DataShape, DataTable, DATA_PAGE_ROWS, DATA_ROW_CAP, CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::config::SslMode;
@@ -192,25 +192,21 @@ fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
 }
 
 /// Lee las filas de una tabla para compararlas.
-pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
-    let (esquema, tabla) = match qualified.split_once('.') {
-        Some((e, t)) => (e.to_string(), t.to_string()),
-        None => ("public".to_string(), qualified.to_string()),
-    };
-    let client = connect(cfg).await?;
-
-    // Que el texto de las fechas y de los float no dependa de como este
-    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
-    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
-    // diria que todas las fechas son distintas. `extra_float_digits = 3`
-    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
-    client
-        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
-        .await?;
-
+/// La forma de la tabla —columnas, clases y clave— y los tipos que necesita el
+/// `SELECT` para convertir cada valor a texto.
+///
+/// Estaba dentro de `read_table_data`, que la usaba y seguía. Ahora hace falta
+/// por separado: para decidir por qué camino va la comparación hay que conocer la
+/// forma ANTES de leer filas, y para recorrerla por páginas hace falta otra vez.
+async fn lee_la_forma(
+    client: &Client,
+    esquema: &str,
+    tabla: &str,
+    qualified: &str,
+) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta_sql = DATA_COLS_SQL
-        .replace("{ESQUEMA}", &quote_literal(&esquema))
-        .replace("{TABLA}", &quote_literal(&tabla));
+        .replace("{ESQUEMA}", &quote_literal(esquema))
+        .replace("{TABLA}", &quote_literal(tabla));
     let meta = client.query(meta_sql.as_str(), &[]).await?;
     if meta.is_empty() {
         return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
@@ -231,6 +227,190 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
     pk_order.sort();
     let pk: Vec<String> = pk_order.into_iter().map(|(_, n)| n).collect();
+    Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
+}
+
+/// El corte de la página, escrito como lo entiende el motor.
+///
+/// El valor llega como TEXTO —es lo que devolvió la página anterior— y aquí se
+/// escribe como literal **sin decir de qué tipo es**: `WHERE t."id" > '1500000'`.
+/// PostgreSQL ve un literal sin tipo y lo convierte al de la columna, y lo
+/// importante es que al convertir el LITERAL —y no la columna— el índice sigue
+/// sirviendo. El `EXPLAIN` lo confirma: `Index Cond: (id > 1500000)`.
+///
+/// La excepción es `bytea`, y no es un capricho: su texto es el hexadecimal que
+/// escribió `upper(encode(…))`, así que un literal suelto se leería como bytes
+/// de una cadena y no como esos bytes. `decode(…, 'hex')` lo deshace.
+fn pk_cut(col_ty: &str, valor: &str) -> String {
+    if col_ty.to_lowercase().starts_with("bytea") {
+        format!("decode({}, 'hex')", quote_literal(valor))
+    } else {
+        quote_literal(valor)
+    }
+}
+
+/// Una página de filas, a partir de la última clave leída.
+///
+/// **Se ordena por la columna, no por su texto, y eso costó una medición.** La
+/// primera versión ordenaba por `id::text` para no tener que acertar con el tipo
+/// del literal. Funcionaba —las cuentas salían exactas contra tres millones de
+/// filas— pero un `ORDER BY id::text` NO PUEDE usar el índice de la clave: el
+/// `EXPLAIN` enseñaba un `Sort` sobre un recorrido completo de la tabla, 350 ms,
+/// y eso una vez por página. Ordenando por la columna son 8 ms. Cuarenta veces,
+/// y el coste deja de crecer con filas × páginas.
+///
+/// **Por qué la columna va CALIFICADA con un alias de tabla.** Aquí estaba la
+/// trampa. La lista del `SELECT` devuelve `"id"::text AS "id"`, así que la
+/// columna de SALIDA se llama igual que la de la tabla; y un `ORDER BY "id"` sin
+/// calificar PostgreSQL lo resuelve contra la salida, o sea contra el texto. El
+/// plan lo delataba —`Sort Key: ((id)::text)`— aunque el SQL dijera `ORDER BY
+/// "id"`. Con `FROM … AS t` y `t."id"` no hay ambigüedad posible.
+///
+/// **Y por qué ya no hace falta forzar una intercalación binaria.** Antes se
+/// forzaba para que el orden fuera TOTAL: con una que ignore mayúsculas, `'a'` y
+/// `'A'` empatan, y un empate en el corte entre dos páginas se salta o repite una
+/// fila. Pero eso era resolver un problema que la clave primaria ya resuelve: una
+/// clave única compara con la intercalación de SU columna, así que dos filas
+/// distintas se diferencian en alguna columna de la clave bajo esa misma
+/// intercalación. Ordenar por la clave con su propia intercalación es, por
+/// definición, un orden total. Se vio en MySQL, que no deja ni insertar la
+/// pareja: ese empate no existe donde importa. Y forzar la binaria era justo lo
+/// que rompía el índice.
+///
+/// Se escribe como cadena de `OR` y no como `(a, b) > (x, y)` aunque PostgreSQL
+/// la tenga: SQL Server no, y tener una sola forma en los cuatro vale más.
+fn page_select(
+    schema: &str,
+    table: &str,
+    cols: &[(String, String)],
+    pk: &[String],
+    after: Option<&[Option<String>]>,
+    limit: i64,
+) -> String {
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    let tipo_de = |nombre: &str| {
+        cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "text".to_string())
+    };
+    let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", quote_ident(n))).collect();
+
+    let mut sql = format!(
+        "SELECT {lista} FROM {}.{} AS t",
+        quote_ident(schema),
+        quote_ident(table)
+    );
+    if let Some(ultima) = after {
+        let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
+        for i in 0..cols_pk.len() {
+            let mut partes: Vec<String> = Vec::with_capacity(i + 1);
+            // Las columnas de una clave primaria son NOT NULL por definición, así
+            // que aquí nunca hay un NULL que escribir; el `unwrap_or` es para no
+            // reventar si algún día lo hubiera, no porque se espere.
+            for j in 0..i {
+                let v = pk_cut(&tipo_de(&pk[j]), ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} = {}", cols_pk[j], v));
+            }
+            let v = pk_cut(&tipo_de(&pk[i]), ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} > {}", cols_pk[i], v));
+            ramas.push(format!("({})", partes.join(" AND ")));
+        }
+        sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
+    }
+    sql.push_str(&format!(" ORDER BY {} LIMIT {limit}", cols_pk.join(", ")));
+    sql
+}
+
+/// La forma de una tabla de datos y cuántas filas tiene, sin leer ninguna.
+///
+/// Se pregunta ANTES de leer para poder decidir por qué camino va la
+/// comparación, y para poder decir que no se puede comparar —sin clave primaria,
+/// por ejemplo— sin haber leído un millón de filas para nada.
+pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResult<(DataShape, i64)> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+    let (forma, _tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    let cuenta = client
+        .query_one(
+            format!("SELECT COUNT(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)).as_str(),
+            &[],
+        )
+        .await?;
+    Ok((forma, cuenta.get::<_, i64>("n")))
+}
+
+/// Recorre TODAS las filas de una tabla, página a página, sin tenerlas a la vez.
+///
+/// La conexión y la configuración de sesión se hacen UNA vez y valen para todas
+/// las páginas: `datestyle` y `extra_float_digits` son de sesión, así que
+/// reconectar por página daría textos distintos en la misma tabla.
+pub async fn for_each_row(
+    cfg: &ConnectionConfig,
+    qualified: &str,
+    mut f: impl FnMut(&[Option<String>]),
+) -> DbResult<DataShape> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+    let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    if forma.pk.is_empty() {
+        return Ok(forma);
+    }
+
+    // Índices de la clave dentro de la fila que se devuelve, para saber por dónde
+    // seguir en la página siguiente.
+    let pk_idx: Vec<usize> = forma
+        .pk
+        .iter()
+        .filter_map(|n| tipos.iter().position(|(c, _)| c == n))
+        .collect();
+
+    let mut ultima: Option<Vec<Option<String>>> = None;
+    loop {
+        let sql = page_select(&esquema, &tabla, &tipos, &forma.pk, ultima.as_deref(), DATA_PAGE_ROWS);
+        let filas = client.query(sql.as_str(), &[]).await?;
+        if filas.is_empty() {
+            break;
+        }
+        let cuantas = filas.len();
+        for r in &filas {
+            let fila: Vec<Option<String>> = (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect();
+            ultima = Some(pk_idx.iter().map(|&i| fila.get(i).cloned().flatten()).collect());
+            f(&fila);
+        }
+        // Una página corta es la última: pedir otra solo para que venga vacía es
+        // una consulta de más por cada tabla.
+        if (cuantas as i64) < DATA_PAGE_ROWS {
+            break;
+        }
+    }
+    Ok(forma)
+}
+
+pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResult<DataTable> {
+    let (esquema, tabla) = match qualified.split_once('.') {
+        Some((e, t)) => (e.to_string(), t.to_string()),
+        None => ("public".to_string(), qualified.to_string()),
+    };
+    let client = connect(cfg).await?;
+
+    // Que el texto de las fechas y de los float no dependa de como este
+    // configurado el servidor. Sin esto, un servidor con `datestyle = 'SQL,
+    // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
+    // diria que todas las fechas son distintas. `extra_float_digits = 3`
+    // pide todos los digitos, que es lo que evita discrepar por el ultimo.
+    client
+        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
+        .await?;
+
+    let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
+    let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que seria parcial y peligroso.
     let cuenta = client
@@ -850,6 +1030,55 @@ async fn read_triggers(client: &Client) -> DbResult<Vec<Trigger>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// La página ordena por la COLUMNA y la deja calificada.
+    ///
+    /// Esta prueba existe por un fallo que no daba error. La primera versión
+    /// ordenaba por el texto de la clave y era correcta pero lenta; al arreglarla
+    /// para que ordenara por la columna, el plan SEGUÍA ordenando por el texto,
+    /// porque la lista del `SELECT` llama a la columna de salida igual que a la de
+    /// la tabla y un `ORDER BY` sin calificar se resuelve contra la salida. El SQL
+    /// decía una cosa y el motor hacía otra, y lo único que lo delataba era el
+    /// `EXPLAIN`. Así que aquí se fija la FORMA del SQL: el alias de tabla y la
+    /// columna calificada, que es lo que no se puede volver a perder.
+    #[test]
+    fn la_pagina_ordena_por_la_columna_calificada() {
+        let cols = vec![("id".to_string(), "integer".to_string()), ("nota".to_string(), "text".to_string())];
+        let pk = vec!["id".to_string()];
+
+        let primera = page_select("public", "movimiento", &cols, &pk, None, 20_000);
+        assert!(primera.contains(r#"FROM "public"."movimiento" AS t"#), "sin alias de tabla: {primera}");
+        assert!(primera.ends_with(r#"ORDER BY t."id" LIMIT 20000"#), "no ordena por la columna: {primera}");
+
+        let v = vec![Some("1500000".to_string())];
+        let luego = page_select("public", "movimiento", &cols, &pk, Some(&v), 20_000);
+        // El literal va SIN tipo: el motor lo convierte al de la columna y el
+        // indice sigue sirviendo.
+        assert!(luego.contains(r#"WHERE (t."id" > '1500000')"#), "el corte no es el que se espera: {luego}");
+        // Y no queda ni rastro de ordenar por el texto, que era el fallo.
+        assert!(!luego.contains("::text COLLATE"), "sigue ordenando por el texto: {luego}");
+
+        // Clave compuesta: cadena de OR, no comparacion de tuplas.
+        let cols2 = vec![("pais".to_string(), "text".to_string()), ("anio".to_string(), "integer".to_string())];
+        let pk2 = vec!["pais".to_string(), "anio".to_string()];
+        let v2 = vec![Some("PE".to_string()), Some("2024".to_string())];
+        let dos = page_select("dbo", "v", &cols2, &pk2, Some(&v2), 100);
+        assert!(
+            dos.contains(r#"WHERE (t."pais" > 'PE') OR (t."pais" = 'PE' AND t."anio" > '2024')"#),
+            "la cadena de OR no es la que se espera: {dos}"
+        );
+        assert!(dos.ends_with(r#"ORDER BY t."pais", t."anio" LIMIT 100"#), "{dos}");
+    }
+
+    /// Una clave binaria vuelve de su hexadecimal, que si no se compararia la
+    /// cadena «AB» con los bytes 0xAB.
+    #[test]
+    fn una_clave_binaria_se_deshace_del_hexadecimal() {
+        assert_eq!(pk_cut("bytea", "AB01"), "decode('AB01', 'hex')");
+        assert_eq!(pk_cut("integer", "42"), "'42'");
+        // Y las comillas se escapan, que una clave de texto puede llevarlas.
+        assert_eq!(pk_cut("text", "O'Hara"), "'O''Hara'");
+    }
     use super::*;
 
     const DIALECTO: schemir_core::Dialect = schemir_core::Dialect::Postgres;

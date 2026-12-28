@@ -886,6 +886,108 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### Las tablas de millones de filas ya se comparan
+
+Hasta ahora, pasar de 100 000 filas era rendirse: el lector devolvía la tabla marcada y la
+pantalla decía que no se podía comparar. La tabla grande era justo la que no se podía mirar.
+
+**Cómo.** Dos pasadas. Primero se recorre el lado B entero y de cada fila se guardan dos
+cosas: su clave y un resumen de 128 bits de sus valores. Después se recorre A y cada fila se
+busca por su clave: si no está, sobra en A; si está, se comparan los resúmenes. Lo que quede
+sin visitar de B es lo que sobra en B. Hay una prueba que exige que este camino devuelva las
+MISMAS cuentas y el MISMO script que la comparación de siempre, en los cuatro dialectos.
+
+**Por qué 128 bits.** El error grave de un comparador no es decir que algo cambió cuando no
+cambió —eso se ve al mirar—, es decir que dos filas son IGUALES cuando no lo son: esa fila no
+entra en el script y nadie se entera. Con 64 bits, sobre un millón de filas, la probabilidad
+de una colisión es de una entre treinta y siete millones; con 128 es de una entre 10²⁷. No es
+cero, y queda dicho.
+
+**Cómo se lee sin tener la tabla entera.** Por páginas sobre la clave primaria: se ordena por
+las columnas de la clave y cada página arranca donde acabó la anterior, con una cadena de `OR`
+—`(a > A) OR (a = A AND b > B) OR …`— y no con `(a, b) > (A, B)`, que SQL Server no tiene.
+
+El valor por el que se corta viaja como TEXTO, porque es lo que devolvió la página anterior, y
+se escribe como un literal **sin decir de qué tipo es**: `WHERE t."id" > '1500000'`. El motor
+lo convierte al tipo de la columna, y al convertir el literal —y no la columna— el índice de la
+clave sigue sirviendo. Así no hay que acertar con cómo se escribe un literal de cada tipo en
+cada motor, que era el problema de partida.
+
+Dos detalles que cuestan una medición cada uno y están contados abajo: la columna de la
+`ORDER BY` va **calificada** con un alias de tabla, porque si no se resuelve contra la columna
+de salida, que es el texto; y no hace falta forzar ninguna intercalación, porque el orden total
+lo garantiza la propia clave primaria.
+
+SQLite no pagina, y no por descuido: `query_map` ya devuelve las filas según se consumen. Lo
+que las juntaba todas era el `.collect()` del final.
+
+**Lo que NO es.** El apartado de «Funcionalidad grande» prometía *memoria constante*, y esto
+no lo es: se guarda una entrada por fila del lado B —su clave y dieciséis bytes—, así que la
+memoria es proporcional al NÚMERO DE CLAVES, no al tamaño de las filas. Para diez millones de
+filas con clave corta son unos cientos de megas. Constante de verdad pedía un merge join por
+orden de clave, que exige que los dos servidores ordenen IGUAL, y no lo hacen: el orden del
+texto depende de la intercalación, y un `uniqueidentifier` de SQL Server no ordena por sus
+bytes en el orden en que se escriben.
+
+**Medido, contra servidores de verdad.** Hay una prueba que siembra dos bases con una tabla
+de millones de filas y diferencias contadas a mano —cinco que faltan, tres de más, siete
+cambiadas— y exige las cuentas al número exacto: si el corte entre dos páginas se saltara o
+repitiera **una sola fila**, no cuadrarían.
+
+| | filas | resultado | antes | ahora |
+|---|---|---|---|---|
+| PostgreSQL 17 | 3 000 000 | 5 / 3 / 7 / 2 999 988, exacto | 93 s | **17 s** |
+| MySQL 8.4 | 1 000 000 | 5 / 3 / 7 / 999 988, exacto | 95 s | **5,7 s** |
+| Claves que solo cambian en mayúsculas | 150 000 | exacto en los dos | 1 s | 0,6 s |
+
+El «antes» es la primera versión, que ordenaba por el texto de la clave; el «ahora», la que
+ordena por la columna. Por qué cambió está justo abajo, y merece leerse porque lo lento no
+estaba donde parecía.
+
+Memoria máxima del proceso: **700 MB** para los tres millones, unos 230 bytes por fila del
+lado B. Se guardan dos copias de la clave —la normalizada, que empareja, y el texto crudo, que
+es lo que se escribe en el `DELETE`—, y eso no se puede ahorrar sin dejar de poder generar el
+`DELETE`.
+
+**La primera versión era correcta y lenta, y lo lento estaba donde no se veía.** Ordenaba por
+el TEXTO de la clave para no tener que acertar con el tipo del literal, y un `ORDER BY id::text`
+no puede usar el índice de la clave: el `EXPLAIN` de una página enseñaba un `Sort` sobre un
+recorrido **completo** de la tabla, 350 ms, y eso una vez por página. El coste no crecía con las
+filas, crecía con filas × páginas.
+
+Arreglarlo era ordenar por la columna en vez de por su texto, y escribir el corte como un
+literal **sin decir de qué tipo es** —`WHERE t."id" > '1500000'`—: el motor lo convierte al tipo
+de la columna, y al convertir el LITERAL y no la columna el índice sigue sirviendo. De 350 ms a
+8 ms por página.
+
+Pero el arreglo no funcionó a la primera, y esa es la parte que valía la pena aprender. Con
+`ORDER BY "id"` el plan seguía diciendo `Sort Key: ((id)::text)`: ordenaba por el texto aunque
+el SQL pidiera la columna. El motivo es que la lista del `SELECT` devuelve `"id"::text AS "id"`,
+así que la columna de SALIDA se llama igual que la de la tabla, y un `ORDER BY` sin calificar se
+resuelve contra la SALIDA. Hace falta `FROM … AS t` y `t."id"` para que no haya ambigüedad
+posible. Pasa igual en MySQL, que además prefiere el alias del `SELECT`. Es de esos fallos que
+no dan error: el resultado sigue siendo correcto y solo el plan delata que se hace otra cosa.
+
+Y con eso se cayó solo lo de forzar una intercalación binaria. Se forzaba para que el orden
+fuera TOTAL —si `'a'` y `'A'` empatan, el corte entre dos páginas se salta o repite una fila—,
+pero era resolver algo que la **clave primaria ya resuelve**: una clave única compara con la
+intercalación de su columna, así que dos filas distintas se diferencian en alguna columna de la
+clave bajo esa misma intercalación. Ordenar por la clave con su propia intercalación es, por
+definición, un orden total. MySQL lo enseña sin lugar a dudas: con la intercalación por defecto
+**no deja ni insertar** `'COD1'` y `'cod1'` en la misma clave. Así que forzarla no hacía falta,
+y era justo lo que rompía el índice.
+
+Después del arreglo los dos motores tardan **lo mismo por fila** —5,7 µs—, que es la señal de
+que ya no manda recorrer la tabla sino transportar y resumir las filas. Ese es el suelo de este
+diseño.
+
+Y una pérdida que se nota en la pantalla: de una fila que cambió, la cuadrícula no puede
+enseñar los valores ANTERIORES, porque de ese lado solo se guardó el resumen. Por eso las
+tablas que caben siguen yendo por el camino de siempre, que sí los tiene; lo que cambia es
+que pasarse ya no significa rendirse. El aviso va en azul y no en ámbar: no hay nada que
+corregir, solo algo que saber.
+
+
 - **La 0.2.1 recoge todo lo que entró después de la 0.2.0**, que es bastante más de lo que
   el número sugiere. El salto de número se decidió así; lo que lleva dentro es esto:
 
@@ -1724,6 +1826,23 @@ _Última actualización: diciembre 2026._
 
 ## ⚠️ Pendiente de verificar
 
+- **La comparación por pasadas contra SQL Server y SQLite.** Contra PostgreSQL 17 y MySQL 8.4
+  ya está medida y las cuentas salen exactas (está arriba). Contra SQL Server no se ha podido
+  probar porque la instancia local no acepta TCP: su paginación —el `TOP (n)`, la columna
+  calificada y el literal sin tipo— no ha corrido **nunca**. Lo único que la respalda es que
+  esa misma forma, en PostgreSQL y en MySQL, pasa de recorrer la tabla entera a usar el índice,
+  y que compila. Contra SQLite tampoco se ha probado, que no pagina pero sí recorre.
+
+  Del `CAST(varbinary(max), …, 1)` para una clave binaria hay que desconfiar el doble: el texto
+  lo escribe `CONVERT(…, 1)` con `0x` delante y se deshace con el mismo estilo, pero eso está
+  leído en la documentación, no visto funcionar.
+- **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
+  columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
+  columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
+  comparación por pasadas eso no le afecta, porque SQLite no pagina; queda apuntado porque si
+  algún día paginara, la cadena de `OR` sobre la clave no sabría qué hacer con ese NULL.
+
+
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
   funciones, 31 foráneas, 30 índices) con autenticación de Windows, en ~1,1 s por los dos
@@ -1838,14 +1957,6 @@ _Última actualización: diciembre 2026._
 
 ## 🔜 Próximo
 
-> Lo que ocupaba este sitio era **probarlo contra un PostgreSQL y un MySQL de verdad**,
-> porque buena parte de lo escrito no había corrido nunca contra un servidor. Ya corrió:
-> PostgreSQL 17 contra Azure y contra AWS, MySQL 8.4 y MariaDB 11.8 en contenedor, con el
-> esquema, las filas, el guardia de pérdida de datos y el DDL de identidad, y las pruebas
-> se siembran solas para poder repetirlas. Queda dicho aquí y no borrado, porque fue lo
-> primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
-> ninguna prueba de mesa veía.
-
 - **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
   arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos
   transportes, porque el de desarrollo rechaza el 1433.
@@ -1865,10 +1976,6 @@ _Última actualización: diciembre 2026._
 - **Comparar tablas que se llaman distinto en cada lado.** Hoy se compara una tabla contra la
   del mismo nombre. Emparejar `dbo.pedido` con `ventas.orders` es otra cosa: el usuario
   tendría que decirlo tabla por tabla, y hace falta dónde decirlo.
-- **Comparar filas de tablas de millones de registros.** Hoy se cargan hasta 100k filas en
-  memoria. Lo que hace falta es recorrerlas en orden de clave primaria comparando un resumen
-  de cada fila: memoria constante y casi nada de datos por la red. El esquema no se ve
-  afectado.
 - **El `DENY` de SQL Server.** Se deja fuera a propósito porque allí un `DENY` gana a
   cualquier `GRANT`, y traducirlo a la falta de un permiso diría algo distinto de lo que es.
   Hace falta poder expresarlo tal cual.

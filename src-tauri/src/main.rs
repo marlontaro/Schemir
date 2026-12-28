@@ -8,7 +8,7 @@ use schemir_core::{
     engine_versions, generate_sync_script_opts, generate_sync_units_opts, identity_suffix,
     identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
     supports_index_desc, supports_index_filter, supports_index_include, supports_schemas,
-    now_default, uuid_default, uuid_types,
+    now_default, uuid_default, uuid_types, DATA_ROW_CAP,
     to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
     DataType, Dialect, DiagramModel, Schema, ScriptUnit, Version,
 };
@@ -250,14 +250,33 @@ async fn compare_data(
     right: ConnectionConfig,
     table: String,
 ) -> Result<DataComparison, String> {
-    let lt = db::read_table_data(&left, &table)
+    let dialect = dialect_of(right.engine);
+
+    // Se pregunta la FORMA y la cuenta antes de leir una sola fila, y con eso se
+    // decide el camino. Antes el tope de filas lo miraba cada lector por su
+    // cuenta y, si se pasaba, devolvia la tabla marcada y aqui no se comparaba
+    // nada: la tabla grande era justamente la que no se podia mirar.
+    let (forma_izq, n_izq) = db::read_table_shape(&left, &table)
         .await
         .map_err(|e| format!("ORIGEN: {e}"))?;
-    let rt = db::read_table_data(&right, &table)
+    let (forma_der, n_der) = db::read_table_shape(&right, &table)
         .await
         .map_err(|e| format!("DESTINO: {e}"))?;
-    let dialect = dialect_of(right.engine);
-    Ok(compare_table_data(&lt, &rt, dialect))
+
+    // Mientras quepan las dos, el camino de siempre: tiene las filas de los DOS
+    // lados a la vez, asi que la cuadricula puede ensenar los valores anteriores
+    // de lo que cambio. Lo que cambia es que pasarse ya no significa rendirse.
+    if n_izq <= DATA_ROW_CAP && n_der <= DATA_ROW_CAP {
+        let lt = db::read_table_data(&left, &table)
+            .await
+            .map_err(|e| format!("ORIGEN: {e}"))?;
+        let rt = db::read_table_data(&right, &table)
+            .await
+            .map_err(|e| format!("DESTINO: {e}"))?;
+        return Ok(compare_table_data(&lt, &rt, dialect));
+    }
+
+    db::compare_table_data_paged(&left, &right, &table, forma_izq, forma_der, dialect).await
 }
 
 fn main() {

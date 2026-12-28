@@ -162,6 +162,38 @@ compartida, 0 de 25 con una base por prueba.
 
 Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
+### Las tablas grandes
+
+`postgres-tabla-grande.sql` y `mysql-tabla-grande.sql` son para la comparación
+por pasadas, y están hechas de otra manera: llevan una marca, `SOLO EN B`. El
+lado A se siembra **hasta** la marca y el lado B **entero**, así que los dos
+salen de un mismo archivo y es imposible que se desincronicen. Lo que va después
+de la marca son las diferencias —cinco filas que faltan en B, tres de más y siete
+cambiadas—, y esas son exactamente las cuentas que la prueba exige. Si el corte
+entre dos páginas se saltara o repitiera **una sola fila**, no cuadrarían.
+
+Dos cosas de esas semillas no son adorno:
+
+- La clave de `movimiento` es un **entero**. Su orden como texto (1, 10, 100,
+  1000, 1000000, 1000001…) no es su orden natural, y la paginación ordena por
+  texto. Que funcione igual es parte de lo que se prueba: para paginar basta con
+  que el orden sea TOTAL y el mismo todo el rato.
+- `etiqueta` tiene claves que solo se diferencian en mayúsculas: `COD1` y `cod1`,
+  75 000 parejas repartidas por todas las páginas. Si el orden de la paginación
+  empatara esas dos, el corte entre páginas podría saltarse o repetir una fila.
+
+  Hoy la paginación ordena por la columna con **su propia** intercalación, y eso
+  basta: una clave única compara con esa misma intercalación, así que dos filas
+  distintas se diferencian en alguna columna de la clave bajo ella. El orden es
+  total por definición. Esta tabla está para comprobarlo, no para arreglarlo.
+
+  Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
+  intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
+  `PRIMARY KEY` **rechaza la pareja** —`Duplicate entry 'cod74501'`—, así que ahí
+  el empate ni siquiera puede existir. Por eso en la semilla la columna va
+  declarada `COLLATE utf8mb4_bin`: así las dos filas conviven y el orden tiene que
+  separarlas de verdad, que es lo que se quiere poner a prueba.
+
 ## Correr las pruebas
 
 Van marcadas `#[ignore]`, así que `cargo test` normal no las toca. El servidor
@@ -194,3 +226,25 @@ para y lo dice** en vez de pasar sin probar nada de lo que dice probar.
 
 En MySQL `prueba_a` y `prueba_b` son dos bases; en PostgreSQL son dos esquemas
 de la misma base, que es como cada motor entiende «esquema».
+
+La de los millones de filas quiere los dos motores a la vez, porque compara en
+los dos; con solo uno puesto hace la parte que puede y dice que se salta la otra.
+Siembra ella sola, como todas, y tarda lo suyo —son cuatro millones de filas
+entre las dos—:
+
+```
+SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \
+SCHEMIR_PG_PASS=<clave> \
+SCHEMIR_MYSQL_HOST=127.0.0.1 SCHEMIR_MYSQL_PORT=3307 SCHEMIR_MYSQL_USER=root \
+SCHEMIR_MYSQL_PASS=<clave> \
+  cargo test --release millones_de_filas -- --ignored --nocapture
+```
+
+`--release` no es por gusto: en modo depuración el resumen de cada fila se
+calcula a mano y sin optimizar, y lo que se quiere medir es lo que va a tardar la
+app, que se compila en release. `--nocapture` es para ver los tiempos, que la
+prueba imprime.
+
+Las bases se llaman `grande_a` y `grande_b`, y se pueden cambiar con
+`SCHEMIR_PG_GRANDE_A` y compañía. **Ojo**: la prueba las TIRA y las vuelve a
+crear, así que no se les debe poner el nombre de una base que importe.
