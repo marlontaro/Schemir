@@ -561,15 +561,22 @@ fn data_cast(col: &str, ty: &str) -> String {
         "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
         // Estilo 2 y no 1: los dos dan el hexadecimal, pero el 1 le pone `0x`
         // delante y el 2 no. Y el `0x` lo pone YA el generador (ver arriba), asi
-        // que con el estilo 1 salia DOS veces. Lo caro es que SQL Server no se
-        // queja: lee `0x0` como constante binaria valida —el byte 0x00— y se
-        // traga el resto como alias de columna, asi que `SELECT 0x0xAB01`
-        // devuelve `0x00` tan tranquilo. Un DELETE por clave binaria acababa
-        // siendo `WHERE [clave] = 0x00`, que no casa con nada y NO da error:
-        // la sincronizacion decia que habia ido bien sin haber tocado una fila.
-        // Ademas el `0x` sobraba al comparar contra los otros motores, que
-        // devuelven el hexadecimal pelado, y hacia salir como distintas filas
-        // que eran iguales.
+        // que con el estilo 1 salia DOS veces, con dos consecuencias distintas:
+        //
+        //  - Al APLICAR, el guion se cae entero. `0x0xAB01` es un error de
+        //    sintaxis: el motor lee `0x0` y se atasca en lo que sigue.
+        //      Msg 102: Incorrect syntax near 'xECCBC87E4B5CE2FE28308FD9F2A7BAF3'
+        //    O sea que una tabla con clave binaria no se podia sincronizar, sin
+        //    mas. Ruidoso, pero roto.
+        //  - Al COMPARAR contra otro motor, en cambio, no se entera NADIE.
+        //    PostgreSQL devuelve `upper(encode(...,'hex'))` y MySQL `UPPER(HEX())`,
+        //    los dos sin prefijo, asi que filas identicas salian como distintas y
+        //    nadie daba un error. Esa es la mitad callada del fallo.
+        //
+        // Curiosidad que explica por que cuesta verlo: en una lista de SELECT el
+        // prefijo doblado NO falla, porque lo que sobra ocupa el sitio del alias.
+        // `SELECT 0x0xAB01` contesta `0x00` tan tranquilo. Falla donde no hay
+        // alias que valga, que es justo en el INSERT, el DELETE y el WHERE.
         "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(2),
         "float" | "real" => Some(2),
         _ => None,
@@ -1121,7 +1128,13 @@ async fn fetch(cfg: &ConnectionConfig) -> DbResult<RawSchema> {
 ///
 /// `fetch` lee el esquema entero de un tirón porque son ocho consultas fijas;
 /// esto es para las sueltas, que llevan el SQL armado al vuelo.
-async fn consulta(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
+/// Una consulta suelta, SIN transacción.
+///
+/// Es `pub(super)` y no privada porque `db::tests` la necesita para crear y
+/// tirar las bases de las pruebas: eso no puede ir por `apply_script`, que
+/// envuelve el guion en una transacción, y SQL Server no admite
+/// `CREATE DATABASE` dentro de una.
+pub(super) async fn consulta(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
     #[cfg(windows)]
     if odbc::available() {
         let cfg = cfg.clone();
@@ -1489,10 +1502,11 @@ mod tests {
     /// Esta prueba vigila un contrato que vive partido entre dos cajones: el
     /// lector esta aqui y quien escribe el literal esta en `schemir-core`, que
     /// para un `Blob` en SQL Server escribe `0x{texto}`. Si el lector devolviera
-    /// el texto con `0x`, el literal saldria con el prefijo DOS veces, y eso no
-    /// falla: SQL Server lee `0x0` como el byte 0x00 y toma el resto por un
-    /// alias, asi que `SELECT 0x0xAB01` contesta `0x00` sin una queja. Por eso
-    /// se fija aqui con nombre y motivo, y no como un numero suelto.
+    /// el texto con `0x`, el literal saldria con el prefijo DOS veces: el guion
+    /// se cae con «Incorrect syntax near 'x…'» al aplicarlo, y —esto es lo
+    /// callado— comparar contra PostgreSQL o MySQL, que devuelven el hexadecimal
+    /// pelado, saca como distintas filas que son iguales, sin un solo error. Por
+    /// eso se fija aqui con nombre y motivo, y no como un numero suelto.
     #[test]
     fn el_hexadecimal_de_un_binario_sale_sin_el_prefijo() {
         for ty in ["binary", "varbinary", "image", "rowversion", "timestamp"] {
