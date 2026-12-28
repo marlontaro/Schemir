@@ -61,6 +61,26 @@ jobs:
       - name: Build + tests de la app (incluye lectura real de SQLite)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
+  fmt:
+    name: Formato
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      # Trabajo aparte del de clippy a proposito: `cargo fmt` NO compila nada, asi
+      # que no necesita ni las dependencias de Tauri ni la cache, y falla en
+      # segundos en vez de esperar a una compilacion entera.
+      #
+      # El estilo esta en `rustfmt.toml`, en la raiz, con la medicion que llevo a
+      # elegirlo escrita dentro. Un solo fichero vale para los dos workspaces
+      # porque rustfmt lo busca hacia arriba desde cada fuente.
+      - name: Formato del núcleo
+        run: cargo fmt --manifest-path Cargo.toml --check
+      - name: Formato de la app
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

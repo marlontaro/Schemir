@@ -886,6 +886,66 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### `cargo fmt` y `clippy` en CI, medido antes de meterlo
+
+El punto pendiente decía: «hace falta pasarlos una vez, ver el estropicio y decidir». Eso es lo
+que se hizo, y las dos mitades salieron muy distintas.
+
+**Clippy valió la pena el primer día.** 36 avisos, ningún error, casi todo pelusa — pero tres
+eran un defecto de verdad: un comentario de documentación huérfano, a cientos de líneas de la
+función que describe.
+
+| fichero | el doc estaba en | la función que describe |
+|---|---|---|
+| `postgres.rs` | 112 | `read_schema`, en 642 |
+| `mysql.rs` | 121 | `read_schema`, en 414 |
+| `types.rs` | 511 | `find_type`, en 857 |
+
+Y no es solo que sobrara donde estaba. Rustdoc pega un comentario de documentación al
+**siguiente** elemento, así que `quote_ident` salía documentada como «Lee el esquema completo».
+Tres funciones mal documentadas y otras tres sin la descripción que alguien les había escrito.
+Ninguna de las dos mitades la ve el compilador ni una prueba, y en un caso venía del primer
+commit del proyecto. Los tres docs vuelven a su función.
+
+Lo demás fue ordenar: nueve `let mut x = T::default(); x.campo = …` a `T { campo: …,
+..Default::default() }` —que es lo que el propio fichero ya usaba en otros sitios—, dos bucles
+de MySQL a `enumerate()`, dos `as i64` sobre algo que ya era `i64`, y media docena de nimiedades
+más. Los dos `assert!` sobre `DATA_ROW_CAP` **se quedan**, con un `allow` y el motivo al lado:
+clippy tiene razón en que se resuelven al compilar, pero de eso se trata — lo que se quiere es
+que al editar la constante salte algo.
+
+**`fmt` fue otra historia, y hubo que medirla.** De fábrica reescribía **1035 sitios** de un
+código de 17 600 líneas: prácticamente todo, que no es adoptar un formato sino tirar el que hay.
+Así que se probaron anchos contra el código existente:
+
+| ancho | sitios que reescribe |
+|---|---|
+| 100, el de fábrica | 691 |
+| **120** | **501** |
+| 130 | 512 |
+| 140 | 546 |
+
+120 es el mínimo real y encaja con el código: el percentil 99 de largo de línea era 121
+caracteres. Más ancho no mejora, porque entonces rustfmt empieza a **juntar** cosas que estaban
+partidas a mano. Y `use_small_heuristics = "Max"` pesa tanto como el ancho: sin ella rustfmt
+parte un `DataTable { … }` de 95 caracteres, que cabe de sobra, porque `struct_lit_width` vale
+18 por defecto.
+
+Ni aun así reproduce el formato que había. Así que **el reformateo se aceptó una vez**, con las
+dos precauciones que lo hacen barato: va en un commit aparte con **solo eso** dentro, y su SHA
+está en `.git-blame-ignore-revs`, que GitHub respeta solo y en local se activa con
+`git config blame.ignoreRevsFile .git-blame-ignore-revs`. Así `git blame` sigue señalando a
+quien escribió cada línea y no al commit del formato.
+
+Lo comprobado después de reformatear, que era la duda de verdad: **la alineación a mano de las
+columnas SQL sigue intacta**. Rustfmt no toca el contenido de un literal de cadena, y
+`wrap_comments` está apagado por defecto, así que los comentarios tampoco.
+
+**En CI son dos trabajos y no uno.** `fmt` va aparte porque **no compila nada**: no necesita ni
+las dependencias de Tauri ni la caché, y falla en segundos. `clippy` sí compila, así que lleva
+webkit como el trabajo de la app. Los dos con `-D warnings` en el caso de clippy, que es la
+única forma de que sirva: un aviso que no tumba nada es un aviso que nadie lee.
+
 ### La clave Unicode no contaba mal: no terminaba nunca
 
 Quedaba un punto por ver de punta a punta, y resultó que el fallo era peor de lo que estaba
@@ -1919,7 +1979,8 @@ corregir, solo algo que saber.
   identificador crudo, `field.trustCert` en vez de un texto— y solo se descubre mirando la
   pantalla en el idioma que nadie mira. No se añadió `cargo fmt --check` ni `clippy`: no se
   pueden comprobar desde la máquina de desarrollo de ahora mismo, y un CI que falla el primer
-  día por cosas de formato no lo mira nadie, que es peor que no tenerlo.
+  día por cosas de formato no lo mira nadie, que es peor que no tenerlo. *(Los dos entraron
+  después; está contado arriba, en «Lo último».)*
 - **Validación del certificado del servidor.** Hasta ahora se confiaba en cualquiera que
   presentara el servidor, en los tres motores. El cifrado protege de quien **escucha**, pero no
   de quien **contesta** en lugar del servidor, y validar es lo único que distingue las dos
@@ -2218,10 +2279,6 @@ corregir, solo algo que saber.
 
 - **Firmar la compilación de macOS.** Hoy sale sin firmar y hay que abrirla con botón derecho
   → Abrir la primera vez.
-- **`cargo fmt` y `clippy` en CI.** No se metieron a ciegas: sobre miles de líneas escritas a
-  mano acabaría casi seguro en un CI rojo el primer día, y un CI que falla siempre no lo mira
-  nadie. Hace falta pasarlos una vez, ver el estropicio y decidir.
-
 ---
 
 ¿Ideas o prioridades distintas? Las sugerencias y contribuciones son bienvenidas. 🙌

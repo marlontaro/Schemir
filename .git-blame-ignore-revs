@@ -1,0 +1,15 @@
+# Commits que `git blame` debe SALTARSE: los que solo cambian formato.
+#
+# Un reformateo masivo deja a `git blame` senalando al commit del reformateo en
+# vez de a quien escribio cada linea, y con eso se pierde el historial util de
+# un codigo entero. Este fichero lo arregla: GitHub lo respeta solo, y en local
+# se activa una vez con
+#
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# Para entrar aqui, un commit tiene que no cambiar NI UNA linea de
+# comportamiento. Si cambia algo mas, no entra.
+
+# `cargo fmt` sobre los dos workspaces, al adoptar rustfmt.toml. 13 ficheros,
+# ninguna linea de comportamiento.
+029f123a51bf3f70641d708f4751946c41777239

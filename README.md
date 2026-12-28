@@ -445,6 +445,26 @@ cargo test                                      # core (schemir-core)
 cargo test --manifest-path src-tauri/Cargo.toml # app + integration (SQLite)
 ```
 
+Formatting and lints are enforced too, as two separate CI jobs — `fmt` compiles nothing, so it
+fails in seconds, while `clippy` needs a full build:
+
+```bash
+cargo fmt --check && cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+The style lives in `rustfmt.toml`, with the measurements behind it written inside. One file
+covers both workspaces, because rustfmt looks upward from each source file.
+
+Adopting `cargo fmt` meant one bulk reformat. It sits in a commit of its own, listed in
+`.git-blame-ignore-revs` so that `git blame` keeps pointing at whoever wrote each line. GitHub
+honours that file on its own; locally, enable it once:
+
+```bash
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 ---
 
 ## 🗺️ Roadmap & limitations
