@@ -1,0 +1,26 @@
+# Formato de la casa, medido y no elegido a ojo.
+#
+# De fabrica, `cargo fmt` reescribia 1035 sitios de un codigo de 17 600 lineas:
+# practicamente todo. Eso no es adoptar un formato, es tirar el que hay. Asi que
+# se probaron varios anchos contra el codigo que ya existia:
+#
+#     ancho 100 (el de fabrica)  ->  691 sitios
+#     ancho 120                  ->  501 sitios   <- el menos malo
+#     ancho 130                  ->  512 sitios
+#     ancho 140                  ->  546 sitios
+#
+# 120 es el minimo real, y encaja con el codigo: el percentil 99 de largo de
+# linea era 121 caracteres. Mas ancho no mejora porque entonces rustfmt empieza a
+# JUNTAR cosas que estaban partidas a mano.
+#
+# `use_small_heuristics = "Max"` es la otra mitad y pesa tanto como el ancho. Sin
+# ella, rustfmt parte un `DataTable { … }` de 95 caracteres —que cabe de sobra—
+# porque `struct_lit_width` vale 18 por defecto. Esta casa escribe los literales
+# de struct en una linea cuando caben, y esto es lo que lo permite.
+#
+# Ni aun asi reproduce el formato que habia: los 501 sitios se reformatearon de
+# una vez, en un commit aparte y SOLO con eso dentro, y su SHA esta en
+# `.git-blame-ignore-revs` para que `git blame` siga senalando a quien escribio
+# cada linea. De aqui en adelante lo comprueba CI.
+max_width = 120
+use_small_heuristics = "Max"

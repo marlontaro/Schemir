@@ -387,11 +387,7 @@ impl Index {
     /// igual, tratando lo que falte como ascendente y sin prefijo.
     pub fn key_columns(&self) -> impl Iterator<Item = (&str, bool, Option<u32>)> {
         self.columns.iter().enumerate().map(|(i, c)| {
-            (
-                c.as_str(),
-                self.descending.get(i).copied().unwrap_or(false),
-                self.prefixes.get(i).copied().flatten(),
-            )
+            (c.as_str(), self.descending.get(i).copied().unwrap_or(false), self.prefixes.get(i).copied().flatten())
         })
     }
 

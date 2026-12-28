@@ -176,8 +176,20 @@ fn literal(d: Dialect, kind: ColumnKind, value: &Option<String>) -> String {
         ColumnKind::Bool => {
             let truthy = matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "t" | "yes");
             match d {
-                Dialect::Postgres => if truthy { "TRUE".into() } else { "FALSE".into() },
-                _ => if truthy { "1".into() } else { "0".into() },
+                Dialect::Postgres => {
+                    if truthy {
+                        "TRUE".into()
+                    } else {
+                        "FALSE".into()
+                    }
+                }
+                _ => {
+                    if truthy {
+                        "1".into()
+                    } else {
+                        "0".into()
+                    }
+                }
             }
         }
         ColumnKind::Blob => match d {
@@ -254,7 +266,11 @@ fn normalized(kind: ColumnKind, v: &Option<String>) -> Option<String> {
         // `t`, `true`, `1`, `yes`: lo mismo dicho de cuatro maneras.
         ColumnKind::Bool => {
             let truthy = matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "t" | "yes" | "y");
-            if truthy { "1".into() } else { "0".into() }
+            if truthy {
+                "1".into()
+            } else {
+                "0".into()
+            }
         }
         // El hexadecimal, siempre en mayusculas. Los lectores ya lo piden asi,
         // pero una comparacion guardada de antes puede traerlo en minusculas.
@@ -409,7 +425,8 @@ pub fn compare_table_data(left: &DataTable, right: &DataTable, d: Dialect) -> Da
 
     out.columns = left.columns.iter().map(|c| c.name.clone()).collect();
 
-    let rmap: BTreeMap<String, &Vec<Option<String>>> = right.rows.iter().map(|r| (row_key(&right.columns, r, &rpk), r)).collect();
+    let rmap: BTreeMap<String, &Vec<Option<String>>> =
+        right.rows.iter().map(|r| (row_key(&right.columns, r, &rpk), r)).collect();
 
     let mut left_keys: BTreeSet<String> = BTreeSet::new();
     let mut inserts = String::new();
@@ -490,12 +507,7 @@ fn delete_stmt_right(d: Dialect, destino: &str, left: &DataTable, rrow: &[Option
         .zip(rpk)
         .map(|(name, &i)| {
             // La clasificación la tomamos de A (misma columna, misma tabla).
-            let kind = left
-                .columns
-                .iter()
-                .find(|c| &c.name == name)
-                .map(|c| c.kind)
-                .unwrap_or(ColumnKind::Text);
+            let kind = left.columns.iter().find(|c| &c.name == name).map(|c| c.kind).unwrap_or(ColumnKind::Text);
             let v = rrow.get(i).unwrap_or(&None);
             match v {
                 None => format!("{} IS NULL", d.quote(name)),
@@ -509,7 +521,13 @@ fn delete_stmt_right(d: Dialect, destino: &str, left: &DataTable, rrow: &[Option
 
 /// ¿Difieren los valores (no-PK) de dos filas emparejadas? Compara por nombre de
 /// columna; si B no tiene una columna de A, se considera distinta.
-fn row_values_differ(left: &DataTable, right: &DataTable, lrow: &[Option<String>], rrow: &[Option<String>], ridx: &BTreeMap<&str, usize>) -> bool {
+fn row_values_differ(
+    left: &DataTable,
+    right: &DataTable,
+    lrow: &[Option<String>],
+    rrow: &[Option<String>],
+    ridx: &BTreeMap<&str, usize>,
+) -> bool {
     for (i, c) in left.columns.iter().enumerate() {
         if left.pk.contains(&c.name) {
             continue;
@@ -532,7 +550,15 @@ fn row_values_differ(left: &DataTable, right: &DataTable, lrow: &[Option<String>
     false
 }
 
-fn assemble_dml(d: Dialect, origen: &str, destino: &str, inserts: &str, updates: &str, deletes: &str, cmp: &DataComparison) -> String {
+fn assemble_dml(
+    d: Dialect,
+    origen: &str,
+    destino: &str,
+    inserts: &str,
+    updates: &str,
+    deletes: &str,
+    cmp: &DataComparison,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "-- ============================================================");
     let _ = writeln!(out, "-- Sincronización de DATOS generada por Schemir");
@@ -684,12 +710,7 @@ fn digest_left(shape: &DataShape, row: &[Option<String>]) -> RowDigest {
 /// comparar. Cada valor se normaliza con la clase de SU lado: un booleano de
 /// PostgreSQL es un `tinyint(1)` en MySQL, y comparar `t` contra `1` a pelo
 /// diría que la fila cambió.
-fn digest_right(
-    izq: &DataShape,
-    der: &DataShape,
-    ridx: &BTreeMap<String, usize>,
-    row: &[Option<String>],
-) -> RowDigest {
+fn digest_right(izq: &DataShape, der: &DataShape, ridx: &BTreeMap<String, usize>, row: &[Option<String>]) -> RowDigest {
     let mut h = RowDigest::nuevo();
     for c in &izq.columns {
         if izq.pk.contains(&c.name) {
@@ -784,8 +805,8 @@ impl DataStreamCompare {
         }
         let lpk = pk_indices(&left.columns, &left.pk)
             .ok_or_else(|| "No se encontró la clave primaria en las columnas de A.".to_string())?;
-        let rpk = pk_indices(&right.columns, &left.pk)
-            .ok_or_else(|| "La clave primaria de A no existe en B.".to_string())?;
+        let rpk =
+            pk_indices(&right.columns, &left.pk).ok_or_else(|| "La clave primaria de A no existe en B.".to_string())?;
         let ridx = right.columns.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect();
         Ok(DataStreamCompare {
             d,
@@ -824,11 +845,7 @@ impl DataStreamCompare {
             None => {
                 self.only_in_left += 1;
                 if self.written < DML_STMT_CAP {
-                    let _ = writeln!(
-                        self.inserts,
-                        "{}",
-                        insert_stmt_shape(self.d, &self.right.table, &self.left, row)
-                    );
+                    let _ = writeln!(self.inserts, "{}", insert_stmt_shape(self.d, &self.right.table, &self.left, row));
                     self.written += 1;
                 }
                 if self.sample.len() < SAMPLE_CAP {
@@ -869,11 +886,7 @@ impl DataStreamCompare {
             }
             only_in_right += 1;
             if self.written < DML_STMT_CAP {
-                let _ = writeln!(
-                    deletes,
-                    "{}",
-                    delete_stmt_pk(self.d, &self.right.table, &self.left, &der.pk_raw)
-                );
+                let _ = writeln!(deletes, "{}", delete_stmt_pk(self.d, &self.right.table, &self.left, &der.pk_raw));
                 self.written += 1;
             }
             if self.sample.len() < SAMPLE_CAP {
@@ -885,11 +898,7 @@ impl DataStreamCompare {
                     .columns
                     .iter()
                     .map(|c| {
-                        self.left
-                            .pk
-                            .iter()
-                            .position(|p| *p == c.name)
-                            .and_then(|k| clave.get(k).cloned().flatten())
+                        self.left.pk.iter().position(|p| *p == c.name).and_then(|k| clave.get(k).cloned().flatten())
                     })
                     .collect();
                 self.sample.push(SampleRow { op: "delete".into(), cells, old_cells: None });
@@ -912,15 +921,8 @@ impl DataStreamCompare {
             paged: true,
         };
         out.dml_truncated = self.written < out.only_in_left + out.different + out.only_in_right;
-        out.dml = assemble_dml(
-            self.d,
-            &self.left.table,
-            &self.right.table,
-            &self.inserts,
-            &self.updates,
-            &deletes,
-            &out,
-        );
+        out.dml =
+            assemble_dml(self.d, &self.left.table, &self.right.table, &self.inserts, &self.updates, &deletes, &out);
         out
     }
 }
@@ -969,12 +971,7 @@ fn delete_stmt_pk(d: Dialect, destino: &str, shape: &DataShape, pk_vals: &[Optio
         .iter()
         .enumerate()
         .map(|(k, nombre)| {
-            let kind = shape
-                .columns
-                .iter()
-                .find(|c| c.name == *nombre)
-                .map(|c| c.kind)
-                .unwrap_or(ColumnKind::Text);
+            let kind = shape.columns.iter().find(|c| c.name == *nombre).map(|c| c.kind).unwrap_or(ColumnKind::Text);
             match pk_vals.get(k).unwrap_or(&None) {
                 None => format!("{} IS NULL", d.quote(nombre)),
                 v => format!("{} = {}", d.quote(nombre), literal(d, kind, v)),
@@ -1011,7 +1008,14 @@ mod tests {
         let mut v: Vec<String> = dml
             .lines()
             .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !l.starts_with("--") && !l.starts_with("BEGIN") && !l.starts_with("COMMIT") && !l.starts_with("GO") && !l.starts_with("SET "))
+            .filter(|l| {
+                !l.is_empty()
+                    && !l.starts_with("--")
+                    && !l.starts_with("BEGIN")
+                    && !l.starts_with("COMMIT")
+                    && !l.starts_with("GO")
+                    && !l.starts_with("SET ")
+            })
             .map(|l| l.to_string())
             .collect();
         v.sort();
@@ -1041,9 +1045,9 @@ mod tests {
             vec![Some("4".into()), Some("Solo en A".into()), None],
         ];
         let filas_b = vec![
-            vec![Some("1".into()), Some("Ana".into()), Some("10.5".into())],   // igual (1.50 == 1.5)
-            vec![Some("2".into()), Some("LUIS".into()), Some("20".into())],    // distinta
-            vec![Some("3".into()), None, Some("30".into())],                   // igual, con NULL
+            vec![Some("1".into()), Some("Ana".into()), Some("10.5".into())], // igual (1.50 == 1.5)
+            vec![Some("2".into()), Some("LUIS".into()), Some("20".into())],  // distinta
+            vec![Some("3".into()), None, Some("30".into())],                 // igual, con NULL
             vec![Some("9".into()), Some("Solo en B".into()), Some("90".into())], // sobra
         ];
         let cols = vec![
@@ -1051,12 +1055,23 @@ mod tests {
             DataColumn { name: "nombre".into(), kind: ColumnKind::Text },
             DataColumn { name: "precio".into(), kind: ColumnKind::Numeric },
         ];
-        let a = DataTable { table: "dbo.t".into(), columns: cols.clone(), pk: vec!["id".into()], rows: filas_a, truncated: false };
-        let b = DataTable { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()], rows: filas_b, truncated: false };
+        let a = DataTable {
+            table: "dbo.t".into(),
+            columns: cols.clone(),
+            pk: vec!["id".into()],
+            rows: filas_a,
+            truncated: false,
+        };
+        let b =
+            DataTable { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()], rows: filas_b, truncated: false };
 
         for d in [Dialect::SqlServer, Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let (enteras, pasadas) = por_los_dos_caminos(&a, &b, d);
-            assert_eq!((enteras.only_in_left, enteras.only_in_right, enteras.different, enteras.equal), (1, 1, 1, 2), "{d:?}");
+            assert_eq!(
+                (enteras.only_in_left, enteras.only_in_right, enteras.different, enteras.equal),
+                (1, 1, 1, 2),
+                "{d:?}"
+            );
             mismas_cuentas(&enteras, &pasadas, &format!("{d:?}"));
         }
     }
@@ -1121,14 +1136,20 @@ mod tests {
 
         let pegado = vec![Some("1".into()), Some("ab".into()), None];
         let partido = vec![Some("1".into()), Some("a".into()), Some("b".into())];
-        assert_ne!(digest_left(&forma, &pegado), digest_left(&forma, &partido),
-                   "«ab»+NULL y «a»+«b» no pueden dar el mismo resumen");
+        assert_ne!(
+            digest_left(&forma, &pegado),
+            digest_left(&forma, &partido),
+            "«ab»+NULL y «a»+«b» no pueden dar el mismo resumen"
+        );
 
         // Y un NULL no es una cadena vacía.
         let vacio = vec![Some("1".into()), Some(String::new()), Some("b".into())];
         let nulo = vec![Some("1".into()), None, Some("b".into())];
-        assert_ne!(digest_left(&forma, &vacio), digest_left(&forma, &nulo),
-                   "la cadena vacía y el NULL no son lo mismo");
+        assert_ne!(
+            digest_left(&forma, &vacio),
+            digest_left(&forma, &nulo),
+            "la cadena vacía y el NULL no son lo mismo"
+        );
 
         // Lo que sí tiene que coincidir: la misma fila dos veces.
         assert_eq!(digest_left(&forma, &partido), digest_left(&forma, &partido));
@@ -1144,7 +1165,13 @@ mod tests {
             DataColumn { name: "anio".into(), kind: ColumnKind::Numeric },
             DataColumn { name: "total".into(), kind: ColumnKind::Numeric },
         ];
-        let a = DataTable { table: "dbo.v".into(), columns: cols.clone(), pk: vec!["pais".into(), "anio".into()], rows: vec![], truncated: false };
+        let a = DataTable {
+            table: "dbo.v".into(),
+            columns: cols.clone(),
+            pk: vec!["pais".into(), "anio".into()],
+            rows: vec![],
+            truncated: false,
+        };
         let b = DataTable {
             table: "dbo.v".into(),
             columns: cols,
@@ -1159,9 +1186,16 @@ mod tests {
         let (enteras, pasadas) = por_los_dos_caminos(&a, &b, Dialect::Postgres);
         assert_eq!((pasadas.only_in_right, pasadas.only_in_left), (2, 0), "{pasadas:?}");
         mismas_cuentas(&enteras, &pasadas, "clave compuesta");
-        assert!(pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" = 'PE' AND "anio" = 2024;"#), "{}", pasadas.dml);
-        assert!(pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" IS NULL AND "anio" = 2025;"#),
-                "un NULL en la clave se compara con IS NULL, no con = NULL:\n{}", pasadas.dml);
+        assert!(
+            pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" = 'PE' AND "anio" = 2024;"#),
+            "{}",
+            pasadas.dml
+        );
+        assert!(
+            pasadas.dml.contains(r#"DELETE FROM "dbo"."v" WHERE "pais" IS NULL AND "anio" = 2025;"#),
+            "un NULL en la clave se compara con IS NULL, no con = NULL:\n{}",
+            pasadas.dml
+        );
     }
 
     /// Y los motivos para no comparar se dan ANTES de leir una sola fila, que es
@@ -1172,15 +1206,15 @@ mod tests {
         let sin_pk = DataShape { table: "dbo.t".into(), columns: cols.clone(), pk: vec![] };
         let con_pk = DataShape { table: "dbo.t".into(), columns: cols, pk: vec!["id".into()] };
         assert!(DataStreamCompare::new(sin_pk.clone(), con_pk.clone(), Dialect::Postgres)
-                    .unwrap_err().contains("clave primaria"));
+            .unwrap_err()
+            .contains("clave primaria"));
 
         let otra = DataShape {
             table: "dbo.t".into(),
             columns: vec![DataColumn { name: "otro".into(), kind: ColumnKind::Numeric }],
             pk: vec!["id".into()],
         };
-        assert!(DataStreamCompare::new(con_pk, otra, Dialect::Postgres)
-                    .unwrap_err().contains("no existe en B"));
+        assert!(DataStreamCompare::new(con_pk, otra, Dialect::Postgres).unwrap_err().contains("no existe en B"));
     }
 
     /// Una tabla de datos con las clases dadas.
@@ -1199,7 +1233,12 @@ mod tests {
     }
 
     /// Lo mismo, pero pudiendo decir CÓMO se llama la tabla.
-    fn tabla_en(nombre: &str, clases: &[(&str, ColumnKind)], pk: &[&str], filas: Vec<Vec<Option<String>>>) -> DataTable {
+    fn tabla_en(
+        nombre: &str,
+        clases: &[(&str, ColumnKind)],
+        pk: &[&str],
+        filas: Vec<Vec<Option<String>>>,
+    ) -> DataTable {
         DataTable { table: nombre.into(), ..tabla(clases, pk, filas) }
     }
 
@@ -1214,16 +1253,26 @@ mod tests {
     #[test]
     fn el_script_de_datos_apunta_al_destino_y_no_al_origen() {
         let cols = [("id", ColumnKind::Numeric), ("t", ColumnKind::Text)];
-        let a = tabla_en("origen.t", &cols, &["id"], vec![
-            vec![v("1"), v("queda")],      // igual
-            vec![v("2"), v("CAMBIA")],     // distinta
-            vec![v("3"), v("se inserta")], // solo en A
-        ]);
-        let b = tabla_en("destino.t", &cols, &["id"], vec![
-            vec![v("1"), v("queda")],
-            vec![v("2"), v("vieja")],
-            vec![v("4"), v("se borra")],   // solo en B
-        ]);
+        let a = tabla_en(
+            "origen.t",
+            &cols,
+            &["id"],
+            vec![
+                vec![v("1"), v("queda")],      // igual
+                vec![v("2"), v("CAMBIA")],     // distinta
+                vec![v("3"), v("se inserta")], // solo en A
+            ],
+        );
+        let b = tabla_en(
+            "destino.t",
+            &cols,
+            &["id"],
+            vec![
+                vec![v("1"), v("queda")],
+                vec![v("2"), v("vieja")],
+                vec![v("4"), v("se borra")], // solo en B
+            ],
+        );
         let c = compare_table_data(&a, &b, Dialect::Postgres);
         assert_eq!((c.equal, c.different, c.only_in_left, c.only_in_right), (1, 1, 1, 1), "{c:?}");
 
@@ -1311,12 +1360,7 @@ mod tests {
     fn la_ene_tambien_va_en_la_clave_de_texto() {
         let cols = [("codigo", ColumnKind::Text), ("valor", ColumnKind::Numeric)];
         let a = tabla_en("o.t", &cols, &["codigo"], vec![vec![v("añil 😀"), v("1")]]);
-        let b = tabla_en(
-            "d.t",
-            &cols,
-            &["codigo"],
-            vec![vec![v("añil 😀"), v("2")], vec![v("sobra 😀"), v("3")]],
-        );
+        let b = tabla_en("d.t", &cols, &["codigo"], vec![vec![v("añil 😀"), v("2")], vec![v("sobra 😀"), v("3")]]);
         let ss = compare_table_data(&a, &b, Dialect::SqlServer).dml;
         assert!(ss.contains("WHERE [codigo] = N'añil 😀'"), "el UPDATE no lleva «N» en la clave:\n{ss}");
         assert!(ss.contains("WHERE [codigo] = N'sobra 😀'"), "el DELETE no lleva «N» en la clave:\n{ss}");
@@ -1495,7 +1539,13 @@ mod tests {
     #[test]
     fn iguales_sin_dml() {
         let rows = vec![vec![num("1"), txt("Ana")]];
-        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: rows.clone(), truncated: false };
+        let a = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: rows.clone(),
+            truncated: false,
+        };
         let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows, truncated: false };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
         assert_eq!(c.equal, 1);
@@ -1512,7 +1562,13 @@ mod tests {
             rows: vec![vec![num("1"), txt("O'Brien")]],
             truncated: false,
         };
-        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let b = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: vec![],
+            truncated: false,
+        };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
         assert!(c.dml.contains("'O''Brien'"), "{}", c.dml);
     }
@@ -1523,11 +1579,17 @@ mod tests {
         // script, nunca el recuento, porque el recuento es la respuesta a «¿que
         // hay distinto?» y el script solo una de las formas de arreglarlo.
         let de_mas = 37;
-        let filas: Vec<Vec<Option<String>>> = (0..DML_STMT_CAP + de_mas)
-            .map(|i| vec![num(&i.to_string()), txt("Ana")])
-            .collect();
-        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
-        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let filas: Vec<Vec<Option<String>>> =
+            (0..DML_STMT_CAP + de_mas).map(|i| vec![num(&i.to_string()), txt("Ana")]).collect();
+        let a =
+            DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: vec![],
+            truncated: false,
+        };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
 
         assert_eq!(c.only_in_left, DML_STMT_CAP + de_mas, "la cuenta es la de verdad");
@@ -1543,8 +1605,15 @@ mod tests {
     #[test]
     fn el_script_entero_no_avisa_de_nada() {
         let filas: Vec<Vec<Option<String>>> = (0..5).map(|i| vec![num(&i.to_string()), txt("Ana")]).collect();
-        let a = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
-        let b = DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: vec![], truncated: false };
+        let a =
+            DataTable { table: "main.t".into(), columns: cols(), pk: vec!["id".into()], rows: filas, truncated: false };
+        let b = DataTable {
+            table: "main.t".into(),
+            columns: cols(),
+            pk: vec!["id".into()],
+            rows: vec![],
+            truncated: false,
+        };
         let c = compare_table_data(&a, &b, Dialect::Sqlite);
         assert!(!c.dml_truncated);
         assert!(!c.dml.contains("CORTADO"));

@@ -11,10 +11,13 @@
 
 use std::collections::BTreeMap;
 
-use schemir_core::{
-    ColumnKind, DataColumn, DataShape, DataTable, DATA_PAGE_ROWS, DATA_ROW_CAP, CheckConstraint, Column, ForeignKey, Identity, Grant, Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, Computed, UserType, UserTypeKind};
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
+use schemir_core::{
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DataTable, ForeignKey, Grant, Identity,
+    Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, UserType, UserTypeKind, DATA_PAGE_ROWS,
+    DATA_ROW_CAP,
+};
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config};
 
@@ -27,12 +30,7 @@ use super::{ConnectionConfig, DbResult};
 /// Separada, se puede comprobar en una prueba sin tener delante un servidor.
 fn pg_config(cfg: &ConnectionConfig) -> Config {
     let mut config = Config::new();
-    config
-        .host(&cfg.host)
-        .port(cfg.port)
-        .dbname(&cfg.database)
-        .user(&cfg.user)
-        .password(&cfg.password);
+    config.host(&cfg.host).port(cfg.port).dbname(&cfg.database).user(&cfg.user).password(&cfg.password);
     // El modo SSL, que hasta ahora no se fijaba en ninguna parte y se quedaba
     // en el valor por omisión de `tokio-postgres`: `Prefer`. Eso intenta cifrar
     // y, si el servidor contesta que no, SIGUE EN CLARO SIN DECIR NADA. O sea
@@ -59,10 +57,12 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Client> {
     // almacén del sistema, y sin eso la única salida sería confiar a ciegas.
     let mut tb = TlsConnector::builder();
     if !cfg.ca_file.trim().is_empty() {
-        let pem = std::fs::read(cfg.ca_file.trim())
-            .map_err(|e| -> super::DbError { format!("no se pudo leer el certificado de CA «{}»: {e}", cfg.ca_file.trim()).into() })?;
-        let ca = native_tls::Certificate::from_pem(&pem)
-            .map_err(|e| -> super::DbError { format!("el archivo «{}» no es un certificado PEM válido: {e}", cfg.ca_file.trim()).into() })?;
+        let pem = std::fs::read(cfg.ca_file.trim()).map_err(|e| -> super::DbError {
+            format!("no se pudo leer el certificado de CA «{}»: {e}", cfg.ca_file.trim()).into()
+        })?;
+        let ca = native_tls::Certificate::from_pem(&pem).map_err(|e| -> super::DbError {
+            format!("el archivo «{}» no es un certificado PEM válido: {e}", cfg.ca_file.trim()).into()
+        })?;
         tb.add_root_certificate(ca);
     }
     if cfg.tls.trusts_anything() {
@@ -157,8 +157,8 @@ fn postgres_kind(ty: &str) -> ColumnKind {
     match base {
         "boolean" | "bool" => ColumnKind::Bool,
         "bytea" => ColumnKind::Blob,
-        "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "numeric" | "decimal"
-        | "real" | "double precision" | "float4" | "float8" => ColumnKind::Numeric,
+        "smallint" | "integer" | "bigint" | "int2" | "int4" | "int8" | "numeric" | "decimal" | "real"
+        | "double precision" | "float4" | "float8" => ColumnKind::Numeric,
         _ => ColumnKind::Text,
     }
 }
@@ -203,9 +203,8 @@ async fn lee_la_forma(
     tabla: &str,
     qualified: &str,
 ) -> DbResult<(DataShape, Vec<(String, String)>)> {
-    let meta_sql = DATA_COLS_SQL
-        .replace("{ESQUEMA}", &quote_literal(esquema))
-        .replace("{TABLA}", &quote_literal(tabla));
+    let meta_sql =
+        DATA_COLS_SQL.replace("{ESQUEMA}", &quote_literal(esquema)).replace("{TABLA}", &quote_literal(tabla));
     let meta = client.query(meta_sql.as_str(), &[]).await?;
     if meta.is_empty() {
         return Err(format!("La tabla «{qualified}» no existe o no tiene columnas.").into());
@@ -292,11 +291,7 @@ fn page_select(
     };
     let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", quote_ident(n))).collect();
 
-    let mut sql = format!(
-        "SELECT {lista} FROM {}.{} AS t",
-        quote_ident(schema),
-        quote_ident(table)
-    );
+    let mut sql = format!("SELECT {lista} FROM {}.{} AS t", quote_ident(schema), quote_ident(table));
     if let Some(ultima) = after {
         let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
         for i in 0..cols_pk.len() {
@@ -331,10 +326,7 @@ pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResu
     let client = connect(cfg).await?;
     let (forma, _tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
     let cuenta = client
-        .query_one(
-            format!("SELECT COUNT(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)).as_str(),
-            &[],
-        )
+        .query_one(format!("SELECT COUNT(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)).as_str(), &[])
         .await?;
     Ok((forma, cuenta.get::<_, i64>("n")))
 }
@@ -354,9 +346,7 @@ pub async fn for_each_row(
         None => ("public".to_string(), qualified.to_string()),
     };
     let client = connect(cfg).await?;
-    client
-        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
-        .await?;
+    client.batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;").await?;
     let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
     if forma.pk.is_empty() {
         return Ok(forma);
@@ -364,11 +354,7 @@ pub async fn for_each_row(
 
     // Índices de la clave dentro de la fila que se devuelve, para saber por dónde
     // seguir en la página siguiente.
-    let pk_idx: Vec<usize> = forma
-        .pk
-        .iter()
-        .filter_map(|n| tipos.iter().position(|(c, _)| c == n))
-        .collect();
+    let pk_idx: Vec<usize> = forma.pk.iter().filter_map(|n| tipos.iter().position(|(c, _)| c == n)).collect();
 
     let mut ultima: Option<Vec<Option<String>>> = None;
     loop {
@@ -409,24 +395,14 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     // DMY'` daria `15/01/2024` y otro `2024-01-15`, y comparar dos bases
     // diria que todas las fechas son distintas. `extra_float_digits = 3`
     // pide todos los digitos, que es lo que evita discrepar por el ultimo.
-    client
-        .batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;")
-        .await?;
+    client.batch_execute("SET datestyle = 'ISO, YMD'; SET extra_float_digits = 3;").await?;
 
     let (forma, tipos) = lee_la_forma(&client, &esquema, &tabla, qualified).await?;
     let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que seria parcial y peligroso.
     let cuenta = client
-        .query_one(
-            format!(
-                "SELECT COUNT(*) AS n FROM {}.{}",
-                quote_ident(&esquema),
-                quote_ident(&tabla)
-            )
-            .as_str(),
-            &[],
-        )
+        .query_one(format!("SELECT COUNT(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)).as_str(), &[])
         .await?;
     let n: i64 = cuenta.get("n");
     if n > DATA_ROW_CAP {
@@ -434,10 +410,8 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     }
 
     let filas = client.query(data_select(&esquema, &tabla, &tipos).as_str(), &[]).await?;
-    let rows: Vec<Vec<Option<String>>> = filas
-        .iter()
-        .map(|r| (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect())
-        .collect();
+    let rows: Vec<Vec<Option<String>>> =
+        filas.iter().map(|r| (0..tipos.len()).map(|i| r.get::<_, Option<String>>(i)).collect()).collect();
 
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
 }
@@ -509,8 +483,10 @@ ORDER BY n.nspname, c.relname";
        min_value::text AS min_value, max_value::text AS max_value,
        is_cycled AS cycle, cache_value::text AS cache_size
 FROM {}.{}",
-                quote_literal(&e), quote_literal(&n),
-                quote_ident(&e), quote_ident(&n)
+                quote_literal(&e),
+                quote_literal(&n),
+                quote_ident(&e),
+                quote_ident(&n)
             )
         })
         .collect();
@@ -690,7 +666,8 @@ pub async fn apply_script(cfg: &ConnectionConfig, script: &str) -> DbResult<Stri
 fn tables_sql(version: i32) -> String {
     let identidad = if version >= 100000 { "a.attidentity::text" } else { "''::text" };
     let generada = if version >= 120000 { "a.attgenerated::text" } else { "''::text" };
-    format!("\
+    format!(
+        "\
 SELECT
     n.nspname AS schema_name,
     c.relname AS table_name,
@@ -714,7 +691,8 @@ LEFT JOIN (
 ) pk ON pk.indrelid = c.oid AND pk.attnum = a.attnum
 WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
   AND n.nspname NOT IN ('pg_catalog','information_schema')
-ORDER BY n.nspname, c.relname, a.attnum")
+ORDER BY n.nspname, c.relname, a.attnum"
+    )
 }
 
 /// ¿Este valor por defecto es el `nextval(...)` de una columna `serial`?
@@ -733,7 +711,10 @@ async fn read_tables(client: &Client, version: i32) -> DbResult<Vec<Table>> {
         let key = format!("{schema}.{table}");
         if !map.contains_key(&key) {
             order.push(key.clone());
-            map.insert(key.clone(), Table { schema: schema.clone(), name: table.clone(), columns: Vec::new(), pk_name: None });
+            map.insert(
+                key.clone(),
+                Table { schema: schema.clone(), name: table.clone(), columns: Vec::new(), pk_name: None },
+            );
         }
         if let Some(t) = map.get_mut(&key) {
             // PostgreSQL marca la identidad en `attidentity`: 'a' = GENERATED
@@ -754,18 +735,14 @@ async fn read_tables(client: &Client, version: i32) -> DbResult<Vec<Table>> {
             //
             // PostgreSQL solo sabe hacerlas guardadas, de ahi el `true` fijo.
             let generado: String = row.get("generated_kind");
-            let computed = (!generado.trim().is_empty()).then(|| Computed {
-                expression: default_value.clone().unwrap_or_default(),
-                persisted: true,
-            });
+            let computed = (!generado.trim().is_empty())
+                .then(|| Computed { expression: default_value.clone().unwrap_or_default(), persisted: true });
             let default_value = if computed.is_some() { None } else { default_value };
 
             let (identity, default_value) = match identity_kind.as_str() {
                 "a" => (Some(Identity { seed: 1, increment: 1, always: true }), None),
                 "d" => (Some(Identity::simple()), None),
-                _ if default_value.as_deref().is_some_and(is_nextval) => {
-                    (Some(Identity::simple()), None)
-                }
+                _ if default_value.as_deref().is_some_and(is_nextval) => (Some(Identity::simple()), None),
                 _ => (None, default_value),
             };
             t.columns.push(Column {
@@ -819,14 +796,16 @@ fn routines_sql(version: i32) -> String {
     } else {
         ("'f'::text", "NOT p.proisagg AND NOT p.proiswindow")
     };
-    format!("\
+    format!(
+        "\
 SELECT n.nspname AS schema_name, p.proname AS name, {clase} AS kind,
        pg_get_functiondef(p.oid) AS definition
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname NOT IN ('pg_catalog','information_schema')
   AND {filtro}
-ORDER BY n.nspname, p.proname")
+ORDER BY n.nspname, p.proname"
+    )
 }
 
 async fn read_routines(client: &Client, version: i32) -> DbResult<(Vec<Routine>, Vec<Routine>, Vec<Routine>)> {
@@ -886,7 +865,17 @@ async fn read_foreign_keys(client: &Client) -> DbResult<Vec<ForeignKey>> {
             // PostgreSQL deriva el nombre automático de la tabla y las columnas
             // (`pedidos_idcliente_fkey`), igual en las dos bases, así que el nombre
             // sirve para emparejar y no hace falta marcar nada.
-            map.insert(name.clone(), ForeignKey { name: name.clone(), system_named: false, from_table, from_columns: Vec::new(), to_table, to_columns: Vec::new() });
+            map.insert(
+                name.clone(),
+                ForeignKey {
+                    name: name.clone(),
+                    system_named: false,
+                    from_table,
+                    from_columns: Vec::new(),
+                    to_table,
+                    to_columns: Vec::new(),
+                },
+            );
         }
         if let Some(fk) = map.get_mut(&name) {
             fk.from_columns.push(row.get("from_col"));
@@ -1132,31 +1121,43 @@ mod tests {
     async fn lee_el_esquema_de_un_servidor_anterior_a_la_10() {
         let cfg = match cfg_del_viejo() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_PG_VIEJO_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_PG_VIEJO_HOST: no se hace nada");
+                return;
+            }
         };
         {
             let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-viejo.sql");
             let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
-            connect(&cfg).await.expect("no se pudo conectar")
-                .batch_execute(&sql).await.expect("no se pudo sembrar el escenario viejo");
+            connect(&cfg)
+                .await
+                .expect("no se pudo conectar")
+                .batch_execute(&sql)
+                .await
+                .expect("no se pudo sembrar el escenario viejo");
         }
 
         // Si esto apunta por error al servidor moderno, la prueba no prueba nada
         // de lo que dice probar, así que se para aquí y lo dice.
         let client = connect(&cfg).await.expect("no se pudo conectar");
         let version = server_version_num(&client).await.expect("no se pudo leer la versión");
-        assert!(version < 100000,
-                "SCHEMIR_PG_VIEJO_* apunta a un servidor {version}, que NO es anterior a la 10");
+        assert!(version < 100000, "SCHEMIR_PG_VIEJO_* apunta a un servidor {version}, que NO es anterior a la 10");
 
         let esquema = read_schema(&cfg).await.expect("no se pudo leer el esquema");
         let del_viejo = |n: &str| esquema.tables.iter().any(|t| t.schema == "viejo" && t.name == n);
-        assert!(del_viejo("cliente") && del_viejo("pedido"),
-                "faltan tablas: {:?}", esquema.tables.iter().map(|t| format!("{}.{}", t.schema, t.name)).collect::<Vec<_>>());
+        assert!(
+            del_viejo("cliente") && del_viejo("pedido"),
+            "faltan tablas: {:?}",
+            esquema.tables.iter().map(|t| format!("{}.{}", t.schema, t.name)).collect::<Vec<_>>()
+        );
 
         // La función: es lo que se perdía por `prokind`. Los procedimientos no se
         // miran porque antes de la 11 no existen.
-        assert!(esquema.functions.iter().any(|f| f.name == "fn_saldo"),
-                "falta la función: {:?}", esquema.functions.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert!(
+            esquema.functions.iter().any(|f| f.name == "fn_saldo"),
+            "falta la función: {:?}",
+            esquema.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
         assert!(esquema.views.iter().any(|v| v.name == "v_cliente"), "falta la vista");
         assert!(esquema.foreign_keys.iter().any(|f| f.name == "fk_pedido_cliente"), "falta la foránea");
         assert!(esquema.checks.iter().any(|c| c.name == "ck_cliente_saldo"), "falta el check");
@@ -1167,15 +1168,20 @@ mod tests {
         // que esto se lee consultando la secuencia como si fuera una tabla: una
         // con los valores de serie no distinguiría un lector que los trae de uno
         // que los inventa, y por eso la semilla los cambia todos.
-        let folio = esquema.sequences.iter().find(|s| s.name == "folio")
-            .unwrap_or_else(|| panic!("falta la secuencia «folio»: {:?}",
-                                      esquema.sequences.iter().map(|s| &s.name).collect::<Vec<_>>()));
+        let folio = esquema.sequences.iter().find(|s| s.name == "folio").unwrap_or_else(|| {
+            panic!("falta la secuencia «folio»: {:?}", esquema.sequences.iter().map(|s| &s.name).collect::<Vec<_>>())
+        });
         let opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "(sin valor)".into());
         assert_eq!(
-            (folio.start.clone(), folio.increment.clone(), opt(&folio.min_value),
-             opt(&folio.max_value), opt(&folio.cache), folio.cycle),
-            ("100".to_string(), "5".to_string(), "10".to_string(),
-             "9999".to_string(), "3".to_string(), true),
+            (
+                folio.start.clone(),
+                folio.increment.clone(),
+                opt(&folio.min_value),
+                opt(&folio.max_value),
+                opt(&folio.cache),
+                folio.cycle
+            ),
+            ("100".to_string(), "5".to_string(), "10".to_string(), "9999".to_string(), "3".to_string(), true),
             "la secuencia se leyó mal: {folio:?}"
         );
 
@@ -1187,8 +1193,10 @@ mod tests {
         let cliente = esquema.tables.iter().find(|t| t.schema == "viejo" && t.name == "cliente").unwrap();
         let id = cliente.columns.iter().find(|c| c.name == "id").expect("falta la columna id");
         assert!(id.identity.is_some(), "el `serial` tenía que leerse como identidad, igual que en un 17");
-        assert!(esquema.sequences.iter().any(|s| s.name == "cliente_id_seq"),
-                "falta la secuencia que el `serial` crea por detrás");
+        assert!(
+            esquema.sequences.iter().any(|s| s.name == "cliente_id_seq"),
+            "falta la secuencia que el `serial` crea por detrás"
+        );
 
         // Y la comprobación de verdad, si hay también un servidor moderno: la
         // MISMA semilla, leída de un 9.6 y de un 17, tiene que dar el mismo
@@ -1197,7 +1205,10 @@ mod tests {
         // versión del servidor y no por el esquema.
         let moderno = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_PG_HOST: no se compara contra un servidor moderno"); return; }
+            None => {
+                println!("sin SCHEMIR_PG_HOST: no se compara contra un servidor moderno");
+                return;
+            }
         };
         // La copia moderna va en una base PROPIA, no en un esquema aparte de la
         // compartida, y esto costó entenderlo: en PostgreSQL `read_schema` lee
@@ -1211,32 +1222,52 @@ mod tests {
             let admin = connect(&moderno).await.expect("no se pudo conectar al moderno");
             // Cada una en su sentencia: PostgreSQL no admite `CREATE DATABASE`
             // dentro de un bloque de transacción, y un lote de varias lo es.
-            admin.batch_execute("DROP DATABASE IF EXISTS schemir_viejo").await
+            admin
+                .batch_execute("DROP DATABASE IF EXISTS schemir_viejo")
+                .await
                 .expect("no se pudo tirar la base de la prueba");
-            admin.batch_execute("CREATE DATABASE schemir_viejo").await
-                .expect("no se pudo crear la base de la prueba");
+            admin.batch_execute("CREATE DATABASE schemir_viejo").await.expect("no se pudo crear la base de la prueba");
             ConnectionConfig { database: "schemir_viejo".into(), ..moderno }
         };
         {
             let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-viejo.sql");
             let sql = std::fs::read_to_string(ruta).unwrap();
-            connect(&moderno).await.expect("no se pudo conectar a schemir_viejo")
-                .batch_execute(&sql).await.expect("la semilla no corre en el servidor moderno");
+            connect(&moderno)
+                .await
+                .expect("no se pudo conectar a schemir_viejo")
+                .batch_execute(&sql)
+                .await
+                .expect("la semilla no corre en el servidor moderno");
         }
         let nuevo = read_schema(&moderno).await.expect("no se pudo leer el moderno");
         let solo_viejo = |e: &schemir_core::Schema| {
-            let mut v: Vec<String> = e.tables.iter().filter(|t| t.schema == "viejo")
-                .flat_map(|t| t.columns.iter().map(move |c| format!(
-                    "{}.{} {} {} nulo={} identidad={}",
-                    t.name, c.name, c.data_type, c.default_value.clone().unwrap_or_default(),
-                    c.is_nullable, c.identity.is_some())))
+            let mut v: Vec<String> = e
+                .tables
+                .iter()
+                .filter(|t| t.schema == "viejo")
+                .flat_map(|t| {
+                    t.columns.iter().map(move |c| {
+                        format!(
+                            "{}.{} {} {} nulo={} identidad={}",
+                            t.name,
+                            c.name,
+                            c.data_type,
+                            c.default_value.clone().unwrap_or_default(),
+                            c.is_nullable,
+                            c.identity.is_some()
+                        )
+                    })
+                })
                 .collect();
             v.sort();
             v
         };
         let (a, b) = (solo_viejo(&esquema), solo_viejo(&nuevo));
         assert_eq!(a, b, "el mismo esquema se lee distinto en un {version} que en un servidor moderno");
-        println!("las columnas del esquema «viejo» se leen igual en el {version} y en el moderno: {} columnas", a.len());
+        println!(
+            "las columnas del esquema «viejo» se leen igual en el {version} y en el moderno: {} columnas",
+            a.len()
+        );
     }
 
     /// Sin servidor: que cada versión pida lo que puede pedir.
@@ -1261,8 +1292,10 @@ mod tests {
         // Y las columnas que la consulta promete salen con el mismo nombre en las
         // dos formas, porque quien las lee las pide por nombre.
         for v in [90624, 100000, 120000, 170002] {
-            assert!(tables_sql(v).contains("AS identity_kind") && tables_sql(v).contains("AS generated_kind"),
-                    "la versión {v} dejó de dar alguna de las dos columnas");
+            assert!(
+                tables_sql(v).contains("AS identity_kind") && tables_sql(v).contains("AS generated_kind"),
+                "la versión {v} dejó de dar alguna de las dos columnas"
+            );
             assert!(routines_sql(v).contains("AS kind"), "la versión {v} dejó de dar «kind»");
         }
     }
@@ -1275,8 +1308,10 @@ mod tests {
 
     async fn cuenta_filas(cfg: &ConnectionConfig, esq: &str, tabla: &str) -> i64 {
         let client = connect(cfg).await.expect("no se pudo conectar");
-        let f = client.query_one(format!("SELECT count(*) FROM {esq}.{tabla}").as_str(), &[])
-            .await.expect("no se pudo contar");
+        let f = client
+            .query_one(format!("SELECT count(*) FROM {esq}.{tabla}").as_str(), &[])
+            .await
+            .expect("no se pudo contar");
         f.get(0)
     }
 
@@ -1289,7 +1324,8 @@ mod tests {
         let client = connect(cfg).await.expect("no se pudo conectar");
         let f = client
             .query_one(format!("INSERT INTO {esq}.{tabla} (nombre) VALUES ('sin id') RETURNING id").as_str(), &[])
-            .await.expect("el INSERT sin id falló: la identidad no quedó puesta");
+            .await
+            .expect("el INSERT sin id falló: la identidad no quedó puesta");
         f.get::<_, i32>(0) as i64
     }
 
@@ -1310,7 +1346,10 @@ mod tests {
         const ESQ: &str = "identidad";
         let cfg = match cfg_del_guardia() {
             Some(c) => c,
-            None => { println!("sin servidor: no se hace nada"); return; }
+            None => {
+                println!("sin servidor: no se hace nada");
+                return;
+            }
         };
         prepara_escenario(&cfg, ESQ).await;
 
@@ -1333,9 +1372,16 @@ mod tests {
 
         // 1) El catálogo lo ve.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let id = despues.tables.iter().find(|t| t.name == "sin_identidad" && t.schema == ESQ)
+        let id = despues
+            .tables
+            .iter()
+            .find(|t| t.name == "sin_identidad" && t.schema == ESQ)
             .expect("falta sin_identidad")
-            .columns.iter().find(|c| c.name == "id").expect("falta id").clone();
+            .columns
+            .iter()
+            .find(|c| c.name == "id")
+            .expect("falta id")
+            .clone();
         assert!(id.identity.is_some(), "el DDL se aplicó pero la columna no quedó como identidad");
 
         // 2) Y, que es lo que de verdad importa, el motor numera solo.
@@ -1391,7 +1437,10 @@ mod tests {
         const ESQ: &str = "guardia";
         let cfg = match cfg_del_guardia() {
             Some(c) => c,
-            None => { println!("sin servidor: no se hace nada"); return; }
+            None => {
+                println!("sin servidor: no se hace nada");
+                return;
+            }
         };
         prepara_escenario(&cfg, ESQ).await;
 
@@ -1429,22 +1478,34 @@ mod tests {
 
         // Lo que de verdad importa: el dato sigue ahí.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n && t.schema == ESQ)
-            .unwrap_or_else(|| panic!("falta la tabla {n} en {ESQ}")).clone();
-        assert!(tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
-                "el guardia no frenó el DROP: la columna con datos se perdió");
+        let tabla = |n: &str| {
+            despues
+                .tables
+                .iter()
+                .find(|t| t.name == n && t.schema == ESQ)
+                .unwrap_or_else(|| panic!("falta la tabla {n} en {ESQ}"))
+                .clone()
+        };
+        assert!(
+            tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
+            "el guardia no frenó el DROP: la columna con datos se perdió"
+        );
         let filas = cuenta_filas(&cfg, ESQ, "con_filas").await;
         assert_eq!(filas, 1, "la fila no está: se perdieron datos");
 
         // Y la segunda pregunta, que se reporta en vez de afirmarse: lo que
         // pasó antes del guardia, ¿se revirtió?
         let se_quedo = tabla("antes").columns.iter().any(|c| c.name == "marca");
-        println!("lo de ANTES del guardia: la columna «marca» {}",
-                 if se_quedo { "SE QUEDO APLICADA (no hubo vuelta atras)" } else { "se revirtio" });
+        println!(
+            "lo de ANTES del guardia: la columna «marca» {}",
+            if se_quedo { "SE QUEDO APLICADA (no hubo vuelta atras)" } else { "se revirtio" }
+        );
         REVIERTE_LO_ANTERIOR.with(|esperado| {
             if let Some(esp) = *esperado {
-                assert_eq!(!se_quedo, esp,
-                    "cambió si este motor revierte lo anterior o no; estaba documentado al revés");
+                assert_eq!(
+                    !se_quedo, esp,
+                    "cambió si este motor revierte lo anterior o no; estaba documentado al revés"
+                );
             }
         });
     }
@@ -1462,11 +1523,9 @@ mod tests {
     }
 
     async fn aplica_semilla(cfg: &ConnectionConfig, ruta: &str) {
-        let sql = std::fs::read_to_string(ruta)
-            .unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
         let client = connect(cfg).await.expect("no se pudo conectar");
-        client.batch_execute(&sql).await
-            .unwrap_or_else(|e| panic!("no se pudo sembrar {ruta}: {e}"));
+        client.batch_execute(&sql).await.unwrap_or_else(|e| panic!("no se pudo sembrar {ruta}: {e}"));
     }
 
     /// Los índices por EXPRESIÓN de PostgreSQL: leerlos y volver a crearlos.
@@ -1493,8 +1552,11 @@ mod tests {
             };
             let cual = {
                 let c = connect(&cfg).await.expect("no se pudo conectar");
-                let v: String = c.query_one("SELECT current_setting('server_version') AS v", &[]).await
-                    .expect("no se pudo preguntar la versión").get("v");
+                let v: String = c
+                    .query_one("SELECT current_setting('server_version') AS v", &[])
+                    .await
+                    .expect("no se pudo preguntar la versión")
+                    .get("v");
                 v
             };
             let cual = &cual;
@@ -1503,26 +1565,41 @@ mod tests {
             // la compartida le revienta la lectura a otra prueba.
             let cfg = {
                 let admin = connect(&cfg).await.expect("no se pudo conectar");
-                admin.batch_execute("DROP DATABASE IF EXISTS schemir_expresion").await
+                admin
+                    .batch_execute("DROP DATABASE IF EXISTS schemir_expresion")
+                    .await
                     .expect("no se pudo tirar la base de la prueba");
-                admin.batch_execute("CREATE DATABASE schemir_expresion").await
+                admin
+                    .batch_execute("CREATE DATABASE schemir_expresion")
+                    .await
                     .expect("no se pudo crear la base de la prueba");
                 ConnectionConfig { database: "schemir_expresion".into(), ..cfg }
             };
-            aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-expresion.sql")).await;
+            aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-expresion.sql"))
+                .await;
 
             let antes = read_schema(&cfg).await.expect("no se pudo leer el esquema");
-            let idx = |e: &schemir_core::Schema, n: &str| e.indexes.iter()
-                .find(|i| i.name == n)
-                .unwrap_or_else(|| panic!("falta el índice {n} en el {cual}: {:?}",
-                                          e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>()))
-                .clone();
+            let idx = |e: &schemir_core::Schema, n: &str| {
+                e.indexes
+                    .iter()
+                    .find(|i| i.name == n)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "falta el índice {n} en el {cual}: {:?}",
+                            e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>()
+                        )
+                    })
+                    .clone()
+            };
 
             // Solo expresión: antes venía sin ninguna columna.
             let minus = idx(&antes, "ix_minus");
             assert_eq!(minus.columns.len(), 1, "{cual}: {minus:?}");
-            assert!(schemir_core::Index::es_expresion(&minus.columns[0]),
-                    "{cual}: la expresión tiene que venir entre paréntesis: {:?}", minus.columns[0]);
+            assert!(
+                schemir_core::Index::es_expresion(&minus.columns[0]),
+                "{cual}: la expresión tiene que venir entre paréntesis: {:?}",
+                minus.columns[0]
+            );
             assert!(minus.columns[0].contains("lower"), "{cual}: {:?}", minus.columns[0]);
 
             // El mixto, que es donde el filtro dejaba OTRO índice.
@@ -1538,25 +1615,36 @@ mod tests {
             println!("{cual}: ix_minus={:?} ix_mixto={:?}", minus.columns, mixto.columns);
 
             // Se tiran y se le pide a Schemir que los reponga.
-            apply_script(&cfg, "DROP INDEX expr.ix_minus; DROP INDEX expr.ix_mixto;
-                                DROP INDEX expr.ix_junto; DROP INDEX expr.ix_correo_unico;").await
-                .expect("no se pudieron tirar los índices");
+            apply_script(
+                &cfg,
+                "DROP INDEX expr.ix_minus; DROP INDEX expr.ix_mixto;
+                                DROP INDEX expr.ix_junto; DROP INDEX expr.ix_correo_unico;",
+            )
+            .await
+            .expect("no se pudieron tirar los índices");
             let sin = read_schema(&cfg).await.expect("no se pudo releer");
             assert_eq!(sin.indexes.len(), antes.indexes.len() - 4, "{cual}: el DROP no se los llevó");
 
             let o = schemir_core::CompareOptions::default();
             let script = schemir_core::generate_sync_script_opts(&antes, &sin, DIALECTO, &o);
             println!("--- script ({cual}) ---\n{}\n--------------", script.trim());
-            apply_script(&cfg, &script).await
+            apply_script(&cfg, &script)
+                .await
                 .unwrap_or_else(|e| panic!("{cual}: el motor RECHAZÓ el CREATE INDEX: {e}\n{script}"));
 
             // Y que lo repuesto sea LO MISMO, no algo parecido.
             let despues = read_schema(&cfg).await.expect("no se pudo releer");
             for n in ["ix_minus", "ix_mixto", "ix_junto", "ix_correo_unico"] {
-                assert_eq!(idx(&despues, n).key_signature(), idx(&antes, n).key_signature(),
-                           "{cual}: el índice {n} volvió distinto");
-                assert_eq!(idx(&despues, n).is_unique, idx(&antes, n).is_unique,
-                           "{cual}: el índice {n} cambió de único a no único o al revés");
+                assert_eq!(
+                    idx(&despues, n).key_signature(),
+                    idx(&antes, n).key_signature(),
+                    "{cual}: el índice {n} volvió distinto"
+                );
+                assert_eq!(
+                    idx(&despues, n).is_unique,
+                    idx(&antes, n).is_unique,
+                    "{cual}: el índice {n} cambió de único a no único o al revés"
+                );
             }
             println!("{cual}: los cuatro índices por expresión volvieron iguales");
         }
@@ -1578,7 +1666,10 @@ mod tests {
     async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
         let cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_PG_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_PG_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_la_sincronizacion(&cfg).await;
 
@@ -1598,7 +1689,8 @@ mod tests {
         assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
         println!("--- script de datos ---\n{}\n-----------------------", antes.dml.trim());
 
-        apply_script(&cfg, &antes.dml).await
+        apply_script(&cfg, &antes.dml)
+            .await
             .unwrap_or_else(|e| panic!("el motor RECHAZÓ el script de datos: {e}\n{}", antes.dml));
 
         // Y ahora lo que de verdad se quería saber. Se relee del servidor: dar
@@ -1622,14 +1714,17 @@ mod tests {
     async fn lee_las_filas_de_un_servidor_de_verdad() {
         let cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_PG_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_PG_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_las_filas(&cfg).await;
         let a = read_table_data(&cfg, "prueba_a.tipos").await.expect("no se pudo leer A");
         let b = read_table_data(&cfg, "prueba_b.tipos").await.expect("no se pudo leer B");
 
-        let clase = |n: &str| a.columns.iter().find(|c| c.name == n)
-            .unwrap_or_else(|| panic!("falta la columna {n}")).kind;
+        let clase =
+            |n: &str| a.columns.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("falta la columna {n}")).kind;
 
         // `money` y los arrays NO son numericos para escribirlos: lo numerico
         // va sin comillas en el INSERT, y ni `{1,2,3}` ni `$12.34` son SQL
@@ -1644,8 +1739,11 @@ mod tests {
         assert!(t.contains("líneas") && t.contains('\u{1F600}'), "texto mal leido: {t:?}");
 
         let cmp = schemir_core::compare_table_data(&a, &b, DIALECTO);
-        assert_eq!((cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right), (3, 0, 0, 0),
-                   "dos tablas identicas no salieron iguales: {cmp:?}");
+        assert_eq!(
+            (cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right),
+            (3, 0, 0, 0),
+            "dos tablas identicas no salieron iguales: {cmp:?}"
+        );
     }
 
     /// Sin servidor: la clasificacion sola, que es donde estaba el fallo.
@@ -1660,7 +1758,6 @@ mod tests {
         assert_eq!(postgres_kind("bytea"), ColumnKind::Blob);
         assert_eq!(postgres_kind("boolean"), ColumnKind::Bool);
     }
-
 
     fn cfg_de(tls: crate::db::TlsMode) -> ConnectionConfig {
         ConnectionConfig {
@@ -1735,9 +1832,8 @@ mod tests {
         assert_eq!(quote_ident("con\"comilla"), "\"con\"\"comilla\"");
         assert_eq!(quote_literal("O'Brien"), "'O''Brien'");
         assert_eq!(quote_literal("'; DROP TABLE x --"), "'''; DROP TABLE x --'");
-        let sql = DATA_COLS_SQL
-            .replace("{ESQUEMA}", &quote_literal("public"))
-            .replace("{TABLA}", &quote_literal("o'hara"));
+        let sql =
+            DATA_COLS_SQL.replace("{ESQUEMA}", &quote_literal("public")).replace("{TABLA}", &quote_literal("o'hara"));
         assert!(sql.contains("c.relname = 'o''hara'"), "{sql}");
         assert!(!sql.contains('{'), "sin rellenar: {sql}");
     }

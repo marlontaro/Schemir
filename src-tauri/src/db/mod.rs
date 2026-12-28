@@ -3,8 +3,8 @@
 //! según el motor elegido.
 
 pub mod mysql;
-pub mod row;
 pub mod postgres;
+pub mod row;
 pub mod sqlite;
 pub mod sqlserver;
 
@@ -119,10 +119,21 @@ fn tls_hint(cfg: &ConnectionConfig, e: String) -> String {
     // Lo que dicen los tres drivers cuando el certificado no les convence. No
     // hay un tipo de error común entre ellos, así que se mira el texto: es
     // burdo, pero fallar aquí solo deja el error sin pista, no lo estropea.
-    let es_cert = ["certificate", "certificado", "self-signed", "self signed", "unknown ca",
-                   "hostname", "not trusted", "tls", "ssl", "verify failed", "verificar"]
-        .iter()
-        .any(|p| b.contains(p));
+    let es_cert = [
+        "certificate",
+        "certificado",
+        "self-signed",
+        "self signed",
+        "unknown ca",
+        "hostname",
+        "not trusted",
+        "tls",
+        "ssl",
+        "verify failed",
+        "verificar",
+    ]
+    .iter()
+    .any(|p| b.contains(p));
     if !es_cert {
         return e;
     }
@@ -185,15 +196,9 @@ pub async fn read_table_data(cfg: &ConnectionConfig, table: &str) -> Result<Data
                 .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
                 .map_err(|e| tls_hint(cfg, e.to_string()))
         }
-        EngineKind::SqlServer => sqlserver::read_table_data(cfg, table)
-            .await
-            .map_err(|e| tls_hint(cfg, e.to_string())),
-        EngineKind::Postgres => postgres::read_table_data(cfg, table)
-            .await
-            .map_err(|e| tls_hint(cfg, e.to_string())),
-        EngineKind::MySql => mysql::read_table_data(cfg, table)
-            .await
-            .map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::SqlServer => sqlserver::read_table_data(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::Postgres => postgres::read_table_data(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::MySql => mysql::read_table_data(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
     }
 }
 
@@ -211,7 +216,9 @@ pub async fn read_table_shape(cfg: &ConnectionConfig, table: &str) -> Result<(Da
                 .map_err(|e| format!("fallo en el hilo de SQLite: {e}"))?
                 .map_err(|e| tls_hint(cfg, e.to_string()))
         }
-        EngineKind::SqlServer => sqlserver::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
+        EngineKind::SqlServer => {
+            sqlserver::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string()))
+        }
         EngineKind::Postgres => postgres::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
         EngineKind::MySql => mysql::read_table_shape(cfg, table).await.map_err(|e| tls_hint(cfg, e.to_string())),
     }
@@ -296,27 +303,41 @@ async fn mete_un_lado(
             Ok(cmp)
         }
         EngineKind::SqlServer => {
-            sqlserver::for_each_row(cfg, table, |fila| {
-                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
-            })
+            sqlserver::for_each_row(
+                cfg,
+                table,
+                |fila| {
+                    if izquierdo {
+                        cmp.feed_left(fila)
+                    } else {
+                        cmp.feed_right(fila)
+                    }
+                },
+            )
             .await
             .map_err(|e| tls_hint(cfg, e.to_string()))?;
             Ok(cmp)
         }
         EngineKind::Postgres => {
-            postgres::for_each_row(cfg, table, |fila| {
-                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
-            })
+            postgres::for_each_row(
+                cfg,
+                table,
+                |fila| {
+                    if izquierdo {
+                        cmp.feed_left(fila)
+                    } else {
+                        cmp.feed_right(fila)
+                    }
+                },
+            )
             .await
             .map_err(|e| tls_hint(cfg, e.to_string()))?;
             Ok(cmp)
         }
         EngineKind::MySql => {
-            mysql::for_each_row(cfg, table, |fila| {
-                if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) }
-            })
-            .await
-            .map_err(|e| tls_hint(cfg, e.to_string()))?;
+            mysql::for_each_row(cfg, table, |fila| if izquierdo { cmp.feed_left(fila) } else { cmp.feed_right(fila) })
+                .await
+                .map_err(|e| tls_hint(cfg, e.to_string()))?;
             Ok(cmp)
         }
     }
@@ -466,9 +487,8 @@ mod tests {
     async fn siembra_sqlite(a: &ConnectionConfig, b: &ConnectionConfig, ruta: &str) {
         const MARCA: &str = "-- ===== SOLO EN B =====";
         let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
-        let (hasta_la_marca, _) = sql
-            .split_once(MARCA)
-            .unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
+        let (hasta_la_marca, _) =
+            sql.split_once(MARCA).unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
 
         for (cfg, trozo) in [(a, hasta_la_marca), (b, sql.as_str())] {
             let _ = std::fs::remove_file(&cfg.path);
@@ -477,9 +497,7 @@ mod tests {
             // propósito: una ruta mal escrita no debe acabar creando una base
             // nueva en silencio.
             rusqlite::Connection::open(&cfg.path).unwrap_or_else(|e| panic!("creando {}: {e}", cfg.path));
-            apply_script(cfg, trozo)
-                .await
-                .unwrap_or_else(|e| panic!("sembrando {}: {e}", cfg.path));
+            apply_script(cfg, trozo).await.unwrap_or_else(|e| panic!("sembrando {}: {e}", cfg.path));
         }
     }
 
@@ -498,9 +516,8 @@ mod tests {
     async fn siembra(a: &ConnectionConfig, b: &ConnectionConfig, ruta: &str) {
         const MARCA: &str = "-- ===== SOLO EN B =====";
         let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
-        let (hasta_la_marca, _) = sql
-            .split_once(MARCA)
-            .unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
+        let (hasta_la_marca, _) =
+            sql.split_once(MARCA).unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
 
         // GUARDIA, la misma que `sqlserver::tests::prepara_escenario` y por el
         // mismo motivo: debajo se TIRAN las dos bases, el servidor lo dicen unas
@@ -626,9 +643,7 @@ mod tests {
     ) {
         let (fi, _) = read_table_shape(izq, tabla).await.expect("la forma de A");
         let (fd, _) = read_table_shape(der, tabla).await.expect("la forma de B");
-        let cmp = compare_table_data_paged(izq, der, tabla, fi, fd, d)
-            .await
-            .expect("la comparación por pasadas");
+        let cmp = compare_table_data_paged(izq, der, tabla, fi, fd, d).await.expect("la comparación por pasadas");
         assert!(!cmp.dml.trim().is_empty(), "«{tabla}»: no escribió ningún guion");
         assert!(!cmp.dml_truncated, "«{tabla}»: el guion salió cortado, la prueba no valdría");
 
@@ -638,9 +653,7 @@ mod tests {
 
         let (fi, _) = read_table_shape(izq, tabla).await.expect("la forma de A, otra vez");
         let (fd, _) = read_table_shape(der, tabla).await.expect("la forma de B, otra vez");
-        let otra = compare_table_data_paged(izq, der, tabla, fi, fd, d)
-            .await
-            .expect("la segunda comparación");
+        let otra = compare_table_data_paged(izq, der, tabla, fi, fd, d).await.expect("la segunda comparación");
         println!(
             "  {tabla} -> tras aplicar: solo A {}, solo B {}, distintas {}",
             otra.only_in_left, otra.only_in_right, otra.different
@@ -672,7 +685,8 @@ mod tests {
             &std::env::var("SCHEMIR_PG_GRANDE_A").unwrap_or_else(|_| "schemir_grande_a".into()),
             &std::env::var("SCHEMIR_PG_GRANDE_B").unwrap_or_else(|_| "schemir_grande_b".into()),
         ) {
-            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-tabla-grande.sql")).await;
+            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-tabla-grande.sql"))
+                .await;
             println!("PostgreSQL:");
             comprueba(
                 &a,
@@ -748,7 +762,8 @@ mod tests {
             &std::env::var("SCHEMIR_MSSQL_GRANDE_A").unwrap_or_else(|_| "schemir_grande_a".into()),
             &std::env::var("SCHEMIR_MSSQL_GRANDE_B").unwrap_or_else(|_| "schemir_grande_b".into()),
         ) {
-            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlserver-tabla-grande.sql")).await;
+            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlserver-tabla-grande.sql"))
+                .await;
             println!("SQL Server:");
             comprueba(
                 &a,
@@ -823,7 +838,8 @@ mod tests {
         // hay cortes— sino que el recorrido entero aguante el volumen.
         {
             let (a, b) = dos_ficheros_sqlite("schemir_grande_a.db", "schemir_grande_b.db");
-            siembra_sqlite(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlite-tabla-grande.sql")).await;
+            siembra_sqlite(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlite-tabla-grande.sql"))
+                .await;
             println!("SQLite:");
             comprueba(
                 &a,

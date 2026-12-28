@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Grant, Identity, Index, Routine, Schema, Sequence, Table, Trigger, UserType};
+use crate::model::{
+    CheckConstraint, Column, Computed, ForeignKey, Grant, Identity, Index, Routine, Schema, Sequence, Table, Trigger,
+    UserType,
+};
 use crate::Dialect;
 
 /// Estado de un objeto al comparar los dos esquemas.
@@ -244,10 +247,7 @@ pub fn compare_schemas_opts(left: &Schema, right: &Schema, o: &CompareOptions) -
 }
 
 /// Devuelve los nombres presentes en cualquiera de los dos lados, ordenados y sin repetir.
-fn union_keys<'a, T>(
-    left: &'a BTreeMap<String, T>,
-    right: &'a BTreeMap<String, T>,
-) -> Vec<String> {
+fn union_keys<'a, T>(left: &'a BTreeMap<String, T>, right: &'a BTreeMap<String, T>) -> Vec<String> {
     let mut names: Vec<String> = left.keys().chain(right.keys()).cloned().collect();
     names.sort();
     names.dedup();
@@ -255,32 +255,20 @@ fn union_keys<'a, T>(
 }
 
 fn diff_tables(left: &[Table], right: &[Table], o: &CompareOptions, out: &mut Vec<ObjectDiff>) {
-    let left_map: BTreeMap<String, &Table> =
-        left.iter().map(|t| (t.qualified_name(), t)).collect();
-    let right_map: BTreeMap<String, &Table> =
-        right.iter().map(|t| (t.qualified_name(), t)).collect();
+    let left_map: BTreeMap<String, &Table> = left.iter().map(|t| (t.qualified_name(), t)).collect();
+    let right_map: BTreeMap<String, &Table> = right.iter().map(|t| (t.qualified_name(), t)).collect();
 
     for name in union_keys(&left_map, &right_map) {
         let diff = match (left_map.get(&name), right_map.get(&name)) {
-            (Some(_), None) => ObjectDiff {
-                object_type: "Tabla".into(),
-                name,
-                status: DiffStatus::OnlyInLeft,
-                details: vec![],
-            },
-            (None, Some(_)) => ObjectDiff {
-                object_type: "Tabla".into(),
-                name,
-                status: DiffStatus::OnlyInRight,
-                details: vec![],
-            },
+            (Some(_), None) => {
+                ObjectDiff { object_type: "Tabla".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: "Tabla".into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let details = diff_columns(&l.columns, &r.columns, o);
-                let status = if details.is_empty() {
-                    DiffStatus::Equal
-                } else {
-                    DiffStatus::Different
-                };
+                let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Tabla".into(), name, status, details }
             }
             (None, None) => unreachable!("una clave de la unión siempre existe en algún lado"),
@@ -290,24 +278,18 @@ fn diff_tables(left: &[Table], right: &[Table], o: &CompareOptions, out: &mut Ve
 }
 
 fn diff_columns(left: &[Column], right: &[Column], o: &CompareOptions) -> Vec<FieldDiff> {
-    let left_map: BTreeMap<String, &Column> =
-        left.iter().map(|c| (c.name.clone(), c)).collect();
-    let right_map: BTreeMap<String, &Column> =
-        right.iter().map(|c| (c.name.clone(), c)).collect();
+    let left_map: BTreeMap<String, &Column> = left.iter().map(|c| (c.name.clone(), c)).collect();
+    let right_map: BTreeMap<String, &Column> = right.iter().map(|c| (c.name.clone(), c)).collect();
 
     let mut diffs = Vec::new();
     for name in union_keys(&left_map, &right_map) {
         match (left_map.get(&name), right_map.get(&name)) {
-            (Some(l), None) => diffs.push(FieldDiff {
-                field: format!("columna: {name}"),
-                left: Some(describe_column(l)),
-                right: None,
-            }),
-            (None, Some(r)) => diffs.push(FieldDiff {
-                field: format!("columna: {name}"),
-                left: None,
-                right: Some(describe_column(r)),
-            }),
+            (Some(l), None) => {
+                diffs.push(FieldDiff { field: format!("columna: {name}"), left: Some(describe_column(l)), right: None })
+            }
+            (None, Some(r)) => {
+                diffs.push(FieldDiff { field: format!("columna: {name}"), left: None, right: Some(describe_column(r)) })
+            }
             (Some(l), Some(r)) if !columns_equal(l, r, o) => diffs.push(FieldDiff {
                 field: format!("columna: {name}"),
                 left: Some(describe_column(l)),
@@ -395,17 +377,18 @@ pub(crate) fn strip_wrapping_parens(s: &str) -> &str {
 }
 
 pub(crate) fn columns_equal(a: &Column, b: &Column, o: &CompareOptions) -> bool {
-    let type_eq = if o.ignore_case {
-        a.data_type.eq_ignore_ascii_case(&b.data_type)
-    } else {
-        a.data_type == b.data_type
-    };
+    let type_eq =
+        if o.ignore_case { a.data_type.eq_ignore_ascii_case(&b.data_type) } else { a.data_type == b.data_type };
     let default_eq = o.ignore_column_default
         || if o.normalize_defaults {
             let limpio = |d: &Option<String>| {
                 d.as_deref().map(|x| {
                     let y = strip_wrapping_parens(x);
-                    if o.ignore_case { y.to_lowercase() } else { y.to_string() }
+                    if o.ignore_case {
+                        y.to_lowercase()
+                    } else {
+                        y.to_string()
+                    }
                 })
             };
             limpio(&a.default_value) == limpio(&b.default_value)
@@ -426,11 +409,7 @@ pub(crate) fn columns_equal(a: &Column, b: &Column, o: &CompareOptions) -> bool 
         };
         limpio(&a.computed) == limpio(&b.computed)
     };
-    type_eq
-        && a.is_nullable == b.is_nullable
-        && default_eq
-        && a.identity == b.identity
-        && calculada_eq
+    type_eq && a.is_nullable == b.is_nullable && default_eq && a.identity == b.identity && calculada_eq
 }
 
 /// Cómo se autogenera una columna, para la vista de diferencias.
@@ -461,25 +440,17 @@ fn describe_column(c: &Column) -> String {
 }
 
 fn diff_routines(type_label: &str, left: &[Routine], right: &[Routine], o: &CompareOptions, out: &mut Vec<ObjectDiff>) {
-    let left_map: BTreeMap<String, &Routine> =
-        left.iter().map(|r| (r.qualified_name(), r)).collect();
-    let right_map: BTreeMap<String, &Routine> =
-        right.iter().map(|r| (r.qualified_name(), r)).collect();
+    let left_map: BTreeMap<String, &Routine> = left.iter().map(|r| (r.qualified_name(), r)).collect();
+    let right_map: BTreeMap<String, &Routine> = right.iter().map(|r| (r.qualified_name(), r)).collect();
 
     for name in union_keys(&left_map, &right_map) {
         let diff = match (left_map.get(&name), right_map.get(&name)) {
-            (Some(_), None) => ObjectDiff {
-                object_type: type_label.into(),
-                name,
-                status: DiffStatus::OnlyInLeft,
-                details: vec![],
-            },
-            (None, Some(_)) => ObjectDiff {
-                object_type: type_label.into(),
-                name,
-                status: DiffStatus::OnlyInRight,
-                details: vec![],
-            },
+            (Some(_), None) => {
+                ObjectDiff { object_type: type_label.into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: type_label.into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let same = normalize_def(&l.definition, o) == normalize_def(&r.definition, o);
                 let details = if same {
@@ -552,10 +523,7 @@ pub(crate) fn pair_objects<'a, T>(
             }
         }
         let por_estructura = por_forma.get(shape_of(l).as_str()).and_then(|cands| {
-            cands
-                .iter()
-                .copied()
-                .find(|&i| !usado[i] && (engine_named(l) || engine_named(&right[i])))
+            cands.iter().copied().find(|&i| !usado[i] && (engine_named(l) || engine_named(&right[i])))
         });
         match por_estructura {
             Some(i) => {
@@ -636,8 +604,18 @@ pub(crate) fn check_shape(c: &CheckConstraint, o: &CompareOptions) -> String {
 fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>, o: &CompareOptions) {
     for (izq, der) in pair_objects(left, right, index_name_key, |i| index_shape(i, o), |i| i.system_named) {
         let diff = match (izq, der) {
-            (Some(l), None) => ObjectDiff { object_type: "Índice".into(), name: index_name_key(l), status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(r)) => ObjectDiff { object_type: "Índice".into(), name: index_name_key(r), status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), None) => ObjectDiff {
+                object_type: "Índice".into(),
+                name: index_name_key(l),
+                status: DiffStatus::OnlyInLeft,
+                details: vec![],
+            },
+            (None, Some(r)) => ObjectDiff {
+                object_type: "Índice".into(),
+                name: index_name_key(r),
+                status: DiffStatus::OnlyInRight,
+                details: vec![],
+            },
             (Some(l), Some(r)) => {
                 let name = index_name_key(l);
                 let mut details = vec![];
@@ -648,7 +626,11 @@ fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>, o: &
                 // tres tienen que mirar LO MISMO, o un indice se emparejaria
                 // por un criterio y se declararia diferente por otro.
                 let clave = |i: &Index| {
-                    if o.ignore_index_extras { i.columns.join(",") } else { i.key_signature() }
+                    if o.ignore_index_extras {
+                        i.columns.join(",")
+                    } else {
+                        i.key_signature()
+                    }
                 };
                 if clave(l) != clave(r) {
                     details.push(FieldDiff {
@@ -658,13 +640,21 @@ fn diff_indexes(left: &[Index], right: &[Index], out: &mut Vec<ObjectDiff>, o: &
                     });
                 }
                 if !o.ignore_index_extras && l.include != r.include {
-                    details.push(FieldDiff { field: "incluidas".into(), left: Some(l.include.join(", ")), right: Some(r.include.join(", ")) });
+                    details.push(FieldDiff {
+                        field: "incluidas".into(),
+                        left: Some(l.include.join(", ")),
+                        right: Some(r.include.join(", ")),
+                    });
                 }
                 if !o.ignore_index_extras && l.filter != r.filter {
                     details.push(FieldDiff { field: "filtro".into(), left: l.filter.clone(), right: r.filter.clone() });
                 }
                 if l.is_unique != r.is_unique {
-                    details.push(FieldDiff { field: "único".into(), left: Some(yesno(l.is_unique)), right: Some(yesno(r.is_unique)) });
+                    details.push(FieldDiff {
+                        field: "único".into(),
+                        left: Some(yesno(l.is_unique)),
+                        right: Some(yesno(r.is_unique)),
+                    });
                 }
                 let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Índice".into(), name, status, details }
@@ -684,12 +674,26 @@ pub(crate) fn fk_sig(f: &ForeignKey) -> String {
 fn diff_foreign_keys(left: &[ForeignKey], right: &[ForeignKey], out: &mut Vec<ObjectDiff>) {
     for (izq, der) in pair_objects(left, right, fk_name_key, fk_sig, |f| f.system_named) {
         let diff = match (izq, der) {
-            (Some(l), None) => ObjectDiff { object_type: "Clave foránea".into(), name: l.name.clone(), status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(r)) => ObjectDiff { object_type: "Clave foránea".into(), name: r.name.clone(), status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), None) => ObjectDiff {
+                object_type: "Clave foránea".into(),
+                name: l.name.clone(),
+                status: DiffStatus::OnlyInLeft,
+                details: vec![],
+            },
+            (None, Some(r)) => ObjectDiff {
+                object_type: "Clave foránea".into(),
+                name: r.name.clone(),
+                status: DiffStatus::OnlyInRight,
+                details: vec![],
+            },
             (Some(l), Some(r)) => {
                 let name = l.name.clone();
                 let (ls, rs) = (fk_sig(l), fk_sig(r));
-                let details = if ls != rs { vec![FieldDiff { field: "definición".into(), left: Some(ls), right: Some(rs) }] } else { vec![] };
+                let details = if ls != rs {
+                    vec![FieldDiff { field: "definición".into(), left: Some(ls), right: Some(rs) }]
+                } else {
+                    vec![]
+                };
                 let status = if details.is_empty() { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Clave foránea".into(), name, status, details }
             }
@@ -704,12 +708,30 @@ fn diff_foreign_keys(left: &[ForeignKey], right: &[ForeignKey], out: &mut Vec<Ob
 fn diff_checks(left: &[CheckConstraint], right: &[CheckConstraint], o: &CompareOptions, out: &mut Vec<ObjectDiff>) {
     for (izq, der) in pair_objects(left, right, check_name_key, |c| check_shape(c, o), |c| c.system_named) {
         let diff = match (izq, der) {
-            (Some(l), None) => ObjectDiff { object_type: "Restricción".into(), name: l.name.clone(), status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(r)) => ObjectDiff { object_type: "Restricción".into(), name: r.name.clone(), status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(l), None) => ObjectDiff {
+                object_type: "Restricción".into(),
+                name: l.name.clone(),
+                status: DiffStatus::OnlyInLeft,
+                details: vec![],
+            },
+            (None, Some(r)) => ObjectDiff {
+                object_type: "Restricción".into(),
+                name: r.name.clone(),
+                status: DiffStatus::OnlyInRight,
+                details: vec![],
+            },
             (Some(l), Some(r)) => {
                 let name = l.name.clone();
                 let same = normalize_def(&l.definition, o) == normalize_def(&r.definition, o);
-                let details = if same { vec![] } else { vec![FieldDiff { field: "definición".into(), left: Some(l.definition.clone()), right: Some(r.definition.clone()) }] };
+                let details = if same {
+                    vec![]
+                } else {
+                    vec![FieldDiff {
+                        field: "definición".into(),
+                        left: Some(l.definition.clone()),
+                        right: Some(r.definition.clone()),
+                    }]
+                };
                 let status = if same { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Restricción".into(), name, status, details }
             }
@@ -725,11 +747,23 @@ fn diff_triggers(left: &[Trigger], right: &[Trigger], o: &CompareOptions, out: &
     let rm: BTreeMap<String, &Trigger> = right.iter().map(|t| (t.key(), t)).collect();
     for name in union_keys(&lm, &rm) {
         let diff = match (lm.get(&name), rm.get(&name)) {
-            (Some(_), None) => ObjectDiff { object_type: "Disparador".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(_)) => ObjectDiff { object_type: "Disparador".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(_), None) => {
+                ObjectDiff { object_type: "Disparador".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: "Disparador".into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let same = normalize_def(&l.definition, o) == normalize_def(&r.definition, o);
-                let details = if same { vec![] } else { vec![FieldDiff { field: "definición".into(), left: Some(l.definition.clone()), right: Some(r.definition.clone()) }] };
+                let details = if same {
+                    vec![]
+                } else {
+                    vec![FieldDiff {
+                        field: "definición".into(),
+                        left: Some(l.definition.clone()),
+                        right: Some(r.definition.clone()),
+                    }]
+                };
                 let status = if same { DiffStatus::Equal } else { DiffStatus::Different };
                 ObjectDiff { object_type: "Disparador".into(), name, status, details }
             }
@@ -750,8 +784,12 @@ fn diff_sequences(left: &[Sequence], right: &[Sequence], out: &mut Vec<ObjectDif
     let rm: BTreeMap<String, &Sequence> = right.iter().map(|x| (x.qualified_name(), x)).collect();
     for name in union_keys(&lm, &rm) {
         let diff = match (lm.get(&name), rm.get(&name)) {
-            (Some(_), None) => ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(_)) => ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(_), None) => {
+                ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: "Secuencia".into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let mut details = Vec::new();
                 let mut campo = |n: &str, a: Option<String>, b: Option<String>| {
@@ -780,8 +818,12 @@ fn diff_user_types(left: &[UserType], right: &[UserType], o: &CompareOptions, ou
     let rm: BTreeMap<String, &UserType> = right.iter().map(|x| (x.qualified_name(), x)).collect();
     for name in union_keys(&lm, &rm) {
         let diff = match (lm.get(&name), rm.get(&name)) {
-            (Some(_), None) => ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(_)) => ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(_), None) => {
+                ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: "Tipo".into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let mut details = Vec::new();
                 let mut campo = |n: &str, a: Option<String>, b: Option<String>| {
@@ -826,8 +868,12 @@ fn diff_grants(left: &[Grant], right: &[Grant], out: &mut Vec<ObjectDiff>) {
             format!("{}: {} ON {}", g.grantee, g.privilege, g.object)
         };
         let diff = match (lm.get(&clave), rm.get(&clave)) {
-            (Some(_), None) => ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] },
-            (None, Some(_)) => ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInRight, details: vec![] },
+            (Some(_), None) => {
+                ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInLeft, details: vec![] }
+            }
+            (None, Some(_)) => {
+                ObjectDiff { object_type: "Permiso".into(), name, status: DiffStatus::OnlyInRight, details: vec![] }
+            }
             (Some(l), Some(r)) => {
                 let same = l.with_grant == r.with_grant;
                 let details = if same {
@@ -852,7 +898,8 @@ fn diff_grants(left: &[Grant], right: &[Grant], out: &mut Vec<ObjectDiff>) {
 /// La comparte `script.rs` para que el DDL use exactamente la misma convención
 /// que el diff (si no, una tabla podría crearse con la PK en otro orden).
 pub(crate) fn pk_columns(t: &Table) -> Vec<String> {
-    let mut v: Vec<(i32, &str)> = t.columns.iter().filter(|c| c.is_primary_key).map(|c| (c.ordinal, c.name.as_str())).collect();
+    let mut v: Vec<(i32, &str)> =
+        t.columns.iter().filter(|c| c.is_primary_key).map(|c| (c.ordinal, c.name.as_str())).collect();
     v.sort();
     v.into_iter().map(|(_, n)| n.to_string()).collect()
 }
@@ -878,7 +925,12 @@ fn diff_primary_keys(left: &[Table], right: &[Table], out: &mut Vec<ObjectDiff>)
                 }]
             };
             let status = if same { DiffStatus::Equal } else { DiffStatus::Different };
-            out.push(ObjectDiff { object_type: "Clave primaria".into(), name: format!("PK · {name}"), status, details });
+            out.push(ObjectDiff {
+                object_type: "Clave primaria".into(),
+                name: format!("PK · {name}"),
+                status,
+                details,
+            });
         }
     }
 }
@@ -886,16 +938,8 @@ fn diff_primary_keys(left: &[Table], right: &[Table], out: &mut Vec<ObjectDiff>)
 /// Normaliza una definición SQL para compararla según las opciones activas
 /// (quitar comentarios, colapsar espacios e ignorar may/min).
 pub(crate) fn normalize_def(sql: &str, o: &CompareOptions) -> String {
-    let mut s = if o.ignore_comments {
-        strip_sql_comments(sql)
-    } else {
-        sql.to_string()
-    };
-    s = if o.ignore_whitespace {
-        s.split_whitespace().collect::<Vec<_>>().join(" ")
-    } else {
-        s.trim().to_string()
-    };
+    let mut s = if o.ignore_comments { strip_sql_comments(sql) } else { sql.to_string() };
+    s = if o.ignore_whitespace { s.split_whitespace().collect::<Vec<_>>().join(" ") } else { s.trim().to_string() };
     if o.ignore_case {
         s = s.to_lowercase();
     }
@@ -1153,14 +1197,8 @@ mod tests {
 
     #[test]
     fn resumen_cuenta_por_estado() {
-        let left = Schema {
-            tables: vec![table("A", vec![]), table("B", vec![])],
-            ..Default::default()
-        };
-        let right = Schema {
-            tables: vec![table("B", vec![]), table("C", vec![])],
-            ..Default::default()
-        };
+        let left = Schema { tables: vec![table("A", vec![]), table("B", vec![])], ..Default::default() };
+        let right = Schema { tables: vec![table("B", vec![]), table("C", vec![])], ..Default::default() };
         let s = compare_schemas(&left, &right).summary();
         assert_eq!(s.only_in_left, 1); // A
         assert_eq!(s.only_in_right, 1); // C
@@ -1172,7 +1210,18 @@ mod tests {
     fn indice_solo_en_izquierda() {
         use crate::model::Index;
         let left = Schema {
-            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index {
+                prefixes: vec![],
+                name: "ix1".into(),
+                system_named: false,
+                table: "dbo.C".into(),
+                columns: vec!["a".into()],
+                is_unique: true,
+                is_constraint: false,
+                include: vec![],
+                filter: None,
+                descending: vec![],
+            }],
             ..Default::default()
         };
         let r = compare_schemas(&left, &Schema::default());
@@ -1218,13 +1267,12 @@ mod tests {
             to_table: format!("{esquema}.cliente"),
             to_columns: vec!["id".into()],
         };
-        let uno = Schema {
-            foreign_keys: vec![fk("tienda"), fk("tienda_dst")],
-            ..Default::default()
-        };
+        let uno = Schema { foreign_keys: vec![fk("tienda"), fk("tienda_dst")], ..Default::default() };
         // Comparado consigo mismo no puede salir NADA distinto.
         let r = compare_schemas(&uno, &uno.clone());
-        let raras: Vec<_> = r.objects.iter()
+        let raras: Vec<_> = r
+            .objects
+            .iter()
             .filter(|o| o.object_type == "Clave foránea" && o.status != DiffStatus::Equal)
             .map(|o| format!("{} ({:?})", o.name, o.status))
             .collect();
@@ -1249,7 +1297,9 @@ mod tests {
         };
         let uno = Schema { checks: vec![ck("tienda"), ck("tienda_dst")], ..Default::default() };
         let r = compare_schemas(&uno, &uno.clone());
-        let raras: Vec<_> = r.objects.iter()
+        let raras: Vec<_> = r
+            .objects
+            .iter()
             .filter(|o| o.object_type == "Restricción" && o.status != DiffStatus::Equal)
             .map(|o| format!("{} ({:?})", o.name, o.status))
             .collect();
@@ -1490,5 +1540,4 @@ mod tests {
             "quitar parentesis no puede tapar que uno vale 1 y el otro 2"
         );
     }
-
 }
