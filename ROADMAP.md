@@ -886,6 +886,49 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### Las tablas de millones de filas ya se comparan
+
+Hasta ahora, pasar de 100 000 filas era rendirse: el lector devolvía la tabla marcada y la
+pantalla decía que no se podía comparar. La tabla grande era justo la que no se podía mirar.
+
+**Cómo.** Dos pasadas. Primero se recorre el lado B entero y de cada fila se guardan dos
+cosas: su clave y un resumen de 128 bits de sus valores. Después se recorre A y cada fila se
+busca por su clave: si no está, sobra en A; si está, se comparan los resúmenes. Lo que quede
+sin visitar de B es lo que sobra en B. Hay una prueba que exige que este camino devuelva las
+MISMAS cuentas y el MISMO script que la comparación de siempre, en los cuatro dialectos.
+
+**Por qué 128 bits.** El error grave de un comparador no es decir que algo cambió cuando no
+cambió —eso se ve al mirar—, es decir que dos filas son IGUALES cuando no lo son: esa fila no
+entra en el script y nadie se entera. Con 64 bits, sobre un millón de filas, la probabilidad
+de una colisión es de una entre treinta y siete millones; con 128 es de una entre 10²⁷. No es
+cero, y queda dicho.
+
+**Cómo se lee sin tener la tabla entera.** Por páginas sobre la clave primaria, y comparando
+su forma de TEXTO, que es la que ya se selecciona: así no hay que acertar con cómo se escribe
+un literal de cada tipo en cada motor. Para paginar basta con que el orden sea TOTAL y el
+mismo durante todo el recorrido, no que sea el orden natural del tipo. Por eso el orden va en
+intercalación binaria —`COLLATE "C"`, `CAST(… AS BINARY)`, `COLLATE Latin1_General_BIN2`—: con
+una que ignore mayúsculas, `'a'` y `'A'` empatan, el orden deja de ser total y en el corte
+entre dos páginas una fila puede repetirse o perderse.
+
+SQLite no pagina, y no por descuido: `query_map` ya devuelve las filas según se consumen. Lo
+que las juntaba todas era el `.collect()` del final.
+
+**Lo que NO es.** El apartado de «Funcionalidad grande» prometía *memoria constante*, y esto
+no lo es: se guarda una entrada por fila del lado B —su clave y dieciséis bytes—, así que la
+memoria es proporcional al NÚMERO DE CLAVES, no al tamaño de las filas. Para diez millones de
+filas con clave corta son unos cientos de megas. Constante de verdad pedía un merge join por
+orden de clave, que exige que los dos servidores ordenen IGUAL, y no lo hacen: el orden del
+texto depende de la intercalación, y un `uniqueidentifier` de SQL Server no ordena por sus
+bytes en el orden en que se escriben.
+
+Y una pérdida que se nota en la pantalla: de una fila que cambió, la cuadrícula no puede
+enseñar los valores ANTERIORES, porque de ese lado solo se guardó el resumen. Por eso las
+tablas que caben siguen yendo por el camino de siempre, que sí los tiene; lo que cambia es
+que pasarse ya no significa rendirse. El aviso va en azul y no en ámbar: no hay nada que
+corregir, solo algo que saber.
+
+
 - **La 0.2.1 recoge todo lo que entró después de la 0.2.0**, que es bastante más de lo que
   el número sugiere. El salto de número se decidió así; lo que lleva dentro es esto:
 
@@ -1724,6 +1767,19 @@ _Última actualización: diciembre 2026._
 
 ## ⚠️ Pendiente de verificar
 
+- **La comparación por pasadas, contra una tabla grande de verdad.** Lo que está probado es la
+  EQUIVALENCIA: una prueba de tabla exige que el camino por pasadas dé las mismas cuentas y el
+  mismo script que el de siempre, en los cuatro dialectos. Lo que NO se ha probado es el
+  camino entero contra un servidor con millones de filas: que el corte entre páginas no se
+  salte ni repita ninguna, que la memoria se quede donde se espera, y cuánto tarda. Hasta que
+  eso se haga contra PostgreSQL, MySQL y SQL Server, esto está escrito pero no medido.
+- **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
+  columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
+  columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
+  comparación por pasadas eso no le afecta, porque SQLite no pagina; queda apuntado porque si
+  algún día paginara, la cadena de `OR` sobre la clave no sabría qué hacer con ese NULL.
+
+
 - **SQL Server ya está verificado de punta a punta contra una base real**, además de SQLite.
   Se leyó un esquema de 151 objetos en uso (25 tablas, 21 vistas, 22 procedimientos, 23
   funciones, 31 foráneas, 30 índices) con autenticación de Windows, en ~1,1 s por los dos
@@ -1865,10 +1921,6 @@ _Última actualización: diciembre 2026._
 - **Comparar tablas que se llaman distinto en cada lado.** Hoy se compara una tabla contra la
   del mismo nombre. Emparejar `dbo.pedido` con `ventas.orders` es otra cosa: el usuario
   tendría que decirlo tabla por tabla, y hace falta dónde decirlo.
-- **Comparar filas de tablas de millones de registros.** Hoy se cargan hasta 100k filas en
-  memoria. Lo que hace falta es recorrerlas en orden de clave primaria comparando un resumen
-  de cada fila: memoria constante y casi nada de datos por la red. El esquema no se ve
-  afectado.
 - **El `DENY` de SQL Server.** Se deja fuera a propósito porque allí un `DENY` gana a
   cualquier `GRANT`, y traducirlo a la falta de un permiso diría algo distinto de lo que es.
   Hace falta poder expresarlo tal cual.
