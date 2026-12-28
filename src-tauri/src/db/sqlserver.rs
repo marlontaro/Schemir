@@ -559,7 +559,18 @@ fn data_cast(col: &str, ty: &str) -> String {
     let estilo = match ty.to_lowercase().as_str() {
         "datetimeoffset" => Some(127),
         "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
-        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(1),
+        // Estilo 2 y no 1: los dos dan el hexadecimal, pero el 1 le pone `0x`
+        // delante y el 2 no. Y el `0x` lo pone YA el generador (ver arriba), asi
+        // que con el estilo 1 salia DOS veces. Lo caro es que SQL Server no se
+        // queja: lee `0x0` como constante binaria valida —el byte 0x00— y se
+        // traga el resto como alias de columna, asi que `SELECT 0x0xAB01`
+        // devuelve `0x00` tan tranquilo. Un DELETE por clave binaria acababa
+        // siendo `WHERE [clave] = 0x00`, que no casa con nada y NO da error:
+        // la sincronizacion decia que habia ido bien sin haber tocado una fila.
+        // Ademas el `0x` sobraba al comparar contra los otros motores, que
+        // devuelven el hexadecimal pelado, y hacia salir como distintas filas
+        // que eran iguales.
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(2),
         "float" | "real" => Some(2),
         _ => None,
     };
@@ -629,15 +640,17 @@ async fn lee_la_forma(
 /// la COLUMNA —`nvarchar` manda más— y entonces el índice se queda fuera; al
 /// revés no pasa nada, porque es el literal el que sube.
 ///
-/// Los binarios van aparte porque su texto es el hexadecimal con `0x` delante que
-/// escribió `CONVERT(…, 1)`, y el mismo estilo 1 es el que lo deshace.
+/// Los binarios van aparte porque su texto es el hexadecimal PELADO que escribió
+/// `CONVERT(…, 2)`, y el mismo estilo 2 es el que lo deshace. Tiene que ser el
+/// mismo que el del lector: con estilos distintos el corte de página buscaría una
+/// clave que no es la que se leyó.
 fn pk_cut(col_ty: &str, valor: &str) -> String {
     let es_binario = matches!(
         col_ty.to_lowercase().as_str(),
         "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
     );
     if es_binario {
-        format!("CONVERT(varbinary(max), {}, 1)", quote_literal(valor))
+        format!("CONVERT(varbinary(max), {}, 2)", quote_literal(valor))
     } else {
         quote_literal(valor)
     }
@@ -1471,11 +1484,32 @@ mod tests {
         assert!(!luego.contains("N'1500000'"), "el literal lleva N: {luego}");
     }
 
+    /// El hexadecimal sale PELADO, porque el `0x` lo pone el generador.
+    ///
+    /// Esta prueba vigila un contrato que vive partido entre dos cajones: el
+    /// lector esta aqui y quien escribe el literal esta en `schemir-core`, que
+    /// para un `Blob` en SQL Server escribe `0x{texto}`. Si el lector devolviera
+    /// el texto con `0x`, el literal saldria con el prefijo DOS veces, y eso no
+    /// falla: SQL Server lee `0x0` como el byte 0x00 y toma el resto por un
+    /// alias, asi que `SELECT 0x0xAB01` contesta `0x00` sin una queja. Por eso
+    /// se fija aqui con nombre y motivo, y no como un numero suelto.
+    #[test]
+    fn el_hexadecimal_de_un_binario_sale_sin_el_prefijo() {
+        for ty in ["binary", "varbinary", "image", "rowversion", "timestamp"] {
+            let sql = data_cast("foto", ty);
+            assert!(sql.contains(", 2)"), "«{ty}» tenía que ir con el estilo 2: {sql}");
+            assert!(!sql.contains(", 1)"), "«{ty}» pedía el estilo 1, que pone «0x»: {sql}");
+        }
+        // Y el corte de página lo deshace con el MISMO estilo: con estilos
+        // distintos buscaría una clave que no es la que se leyó.
+        assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
+    }
+
     /// Una clave binaria vuelve de su hexadecimal con el mismo estilo que la
     /// escribio. NO esta comprobado contra un servidor: aqui solo se fija la forma.
     #[test]
     fn una_clave_binaria_se_deshace_del_hexadecimal() {
-        assert_eq!(pk_cut("varbinary", "0xAB01"), "CONVERT(varbinary(max), '0xAB01', 1)");
+        assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
         assert_eq!(pk_cut("int", "42"), "'42'");
     }
     /// El fallo que esto arregla: `key_ordinal` vale 0 en las columnas
@@ -1591,8 +1625,9 @@ mod tests {
         // acuerdo sobre la misma fila.
         assert!(sql.contains("CONVERT(nvarchar(max), [alta], 126) AS [alta]"), "{sql}");
         assert!(sql.contains("CONVERT(nvarchar(max), [huso], 127) AS [huso]"), "{sql}");
-        // El binario como `0x…`, que es como se vuelve a escribir en el script.
-        assert!(sql.contains("CONVERT(nvarchar(max), [foto], 1) AS [foto]"), "{sql}");
+        // El binario PELADO, sin `0x`: el prefijo lo pone el generador, y pedirlo
+        // aqui tambien lo dejaba por duplicado.
+        assert!(sql.contains("CONVERT(nvarchar(max), [foto], 2) AS [foto]"), "{sql}");
         // Y el float con digitos fijos, para que no discrepen por el ultimo.
         assert!(sql.contains("CONVERT(nvarchar(max), [ratio], 2) AS [ratio]"), "{sql}");
         assert!(sql.ends_with("FROM [dbo].[cliente]"), "{sql}");
