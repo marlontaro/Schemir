@@ -1729,12 +1729,67 @@ mod tests {
         })
     }
 
+    /// La guardia salta ANTES de mandar nada, y por eso esta prueba no lleva
+    /// `#[ignore]`: no necesita servidor. Si algún día alguien la quita, esto se
+    /// pone rojo sin que haga falta tener un SQL Server a mano, que es
+    /// justamente cuando conviene enterarse.
+    #[test]
+    #[should_panic(expected = "se niega a tirarla")]
+    fn no_se_tira_una_base_que_no_parezca_de_prueba() {
+        let cfg = ConnectionConfig {
+            engine: EngineKind::SqlServer,
+            host: "no.se.usa".into(),
+            port: 1433,
+            database: "db_de_un_cliente".into(),
+            user: String::new(),
+            password: String::new(),
+            windows_auth: true,
+            tls: crate::db::TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        };
+        prepara_escenario(&cfg);
+    }
+
+    /// Y que la guardia no estorbe a los nombres que las pruebas ya usan.
+    #[test]
+    fn los_nombres_de_prueba_pasan_la_guardia() {
+        for n in ["schemir_buffer", "schemir_transporte", "schemir_grande_a"] {
+            assert!(n.starts_with("schemir_"), "«{n}» no pasaría la guardia");
+        }
+    }
+
     /// Rehace el escenario desde cero en cada pasada.
     ///
     /// La primera versión de estas pruebas daba por hecho que el escenario ya
     /// estaba, y entonces solo corría en la máquina donde se sembró a mano:
     /// una prueba que solo corre en un sitio no es una prueba, es un recuerdo.
     fn prepara_escenario(cfg: &ConnectionConfig) {
+        // GUARDIA, y conviene saber contra qué. Lo que viene debajo echa a todo
+        // el mundo de la base y la TIRA:
+        //
+        //     ALTER DATABASE <base> SET SINGLE_USER WITH ROLLBACK IMMEDIATE
+        //     DROP DATABASE <base>
+        //
+        // Contra una base de prueba eso es lo correcto. Contra la base de un
+        // cliente es irreparable, y no hay confirmación que valga porque esto
+        // corre sin nadie delante. El servidor lo dicen unas variables de
+        // entorno, así que nada impide apuntar estas pruebas a una máquina que
+        // tenga bases de verdad —en la de desarrollo de este proyecto conviven
+        // las dos cosas—, y entonces lo único que separa una siembra de un
+        // desastre es que el nombre de la base esté bien escrito.
+        //
+        // Así que el nombre tiene que llevar el prefijo. No es una convención
+        // nueva: las pruebas que ya existen piden `schemir_buffer` y
+        // `schemir_transporte`, y esto solo la vuelve obligatoria. Falla ANTES
+        // de mandar nada, así que una base mal nombrada no se toca.
+        assert!(
+            cfg.database.starts_with("schemir_"),
+            "«{}» no empieza por «schemir_», así que esta prueba se niega a tirarla: \
+             rehace la base desde cero y no hay forma de distinguir una base de \
+             prueba de la de un cliente salvo por el nombre.",
+            cfg.database
+        );
         let base = quote_ident(&cfg.database);
         let mut maestra = cfg.clone();
         maestra.database = "master".into();
