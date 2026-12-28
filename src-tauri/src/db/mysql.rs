@@ -118,7 +118,6 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     Ok(format!("Conexión OK · MySQL {version} · {tables} tablas"))
 }
 
-/// Lee el esquema completo.
 // ─────────────────────────── Datos de las filas ─────────────────────────────
 
 /// Un texto como literal SQL. En MySQL se escapa tambien la contrabarra, que
@@ -326,7 +325,7 @@ pub async fn for_each_row(
         let anterior = ultima.take();
         for mut r in filas {
             let mut fila = Vec::with_capacity(tipos.len());
-            for i in 0..tipos.len() {
+            for (i, (nombre, _)) in tipos.iter().enumerate() {
                 // El mismo cuidado que en la lectura entera: un error de
                 // conversión se reporta y NO se convierte en NULL. La celda que
                 // no se sabe leer, mostrada vacía, hace que las dos bases
@@ -336,9 +335,8 @@ pub async fn for_each_row(
                     None => fila.push(None),
                     Some(Err(e)) => {
                         return Err(format!(
-                            "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
-                             Schemir prefiere no comparar a decir que la celda está vacía.",
-                            tipos[i].0
+                            "No se pudo leer la columna «{nombre}» de «{qualified}» como texto ({e}). \
+                             Schemir prefiere no comparar a decir que la celda está vacía."
                         )
                         .into())
                     }
@@ -392,15 +390,14 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(filas.len());
     for mut r in filas {
         let mut fila = Vec::with_capacity(tipos.len());
-        for i in 0..tipos.len() {
+        for (i, (nombre, _)) in tipos.iter().enumerate() {
             match r.take_opt::<Option<String>, usize>(i) {
                 Some(Ok(v)) => fila.push(v),
                 None => fila.push(None),
                 Some(Err(e)) => {
                     return Err(format!(
-                        "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
-                         Schemir prefiere no comparar a decir que la celda está vacía.",
-                        tipos[i].0
+                        "No se pudo leer la columna «{nombre}» de «{qualified}» como texto ({e}). \
+                         Schemir prefiere no comparar a decir que la celda está vacía."
                     )
                     .into())
                 }
@@ -411,6 +408,7 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
 }
 
+/// Lee el esquema completo.
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let mut conn = connect(cfg).await?;
     let tables = read_tables(&mut conn).await?;
@@ -1111,7 +1109,7 @@ mod tests {
     // revierte: `apply_script` manda las sentencias una a una y no hay
     // transaccion que deshacer. Queda fijado para que, si algun dia se envuelve
     // en una transaccion, esta prueba avise de que la promesa cambio.
-    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = Some(false); }
+    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = const { Some(false) }; }
 
     /// Inserta dando solo el nombre y devuelve el id que puso el motor.
     async fn inserta_sin_id(cfg: &ConnectionConfig, tabla: &str) -> i64 {

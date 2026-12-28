@@ -381,8 +381,8 @@ fn parse_tables(rows: &[Row], pk_rows: &[Row]) -> Vec<Table> {
         // expone columna por columna, en `sys.identity_columns`.
         let is_identity = row.bool("is_identity", false);
         let identity = if is_identity {
-            let seed = row.int("identity_seed", 1) as i64;
-            let increment = row.int("identity_increment", 1) as i64;
+            let seed = row.int("identity_seed", 1);
+            let increment = row.int("identity_increment", 1);
             Some(Identity { seed, increment, always: false })
         } else {
             None
@@ -1223,7 +1223,7 @@ mod tds {
     fn convert(r: tiberius::Row) -> Row {
         let names: Vec<String> = r.columns().iter().map(|c| c.name().to_string()).collect();
         let mut out = Row::new();
-        for (name, data) in names.iter().zip(r.into_iter()) {
+        for (name, data) in names.iter().zip(r) {
             out.put(name, value(data));
         }
         out
@@ -1298,7 +1298,7 @@ mod odbc {
     /// Un valor de cadena de conexión va entre llaves si trae algo que la
     /// rompería; las llaves de cierre se duplican, que es como se escapan.
     fn escapar(v: &str) -> String {
-        if v.contains(|c| c == ';' || c == '{' || c == '}' || c == '=') {
+        if v.contains([';', '{', '}', '=']) {
             format!("{{{}}}", v.replace('}', "}}"))
         } else {
             v.to_string()

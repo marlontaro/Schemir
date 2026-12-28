@@ -508,7 +508,6 @@ pub fn now_default(d: Dialect) -> &'static str {
     }
 }
 
-/// Busca un tipo por nombre, sin distinguir mayúsculas.
 // ───────────────────────── Tipos entre motores ──────────────────────────────
 //
 // Comparar dos bases del MISMO motor no pasa por aqui: el tipo se copia tal
@@ -854,6 +853,7 @@ pub fn map_type(from: Dialect, to: Dialect, name: &str) -> MappedType {
     }
 }
 
+/// Busca un tipo por nombre, sin distinguir mayúsculas.
 pub fn find_type(d: Dialect, name: &str) -> Option<DataType> {
     let n = name.trim().to_lowercase();
     data_types(d).into_iter().find(|t| t.name.to_lowercase() == n)

@@ -530,8 +530,8 @@ pub(crate) fn pair_objects<'a, T>(
     shape_of: impl Fn(&T) -> String,
     engine_named: impl Fn(&T) -> bool,
 ) -> Vec<(Option<&'a T>, Option<&'a T>)> {
-    let nombres: Vec<String> = right.iter().map(|r| name_of(r)).collect();
-    let formas: Vec<String> = right.iter().map(|r| shape_of(r)).collect();
+    let nombres: Vec<String> = right.iter().map(&name_of).collect();
+    let formas: Vec<String> = right.iter().map(&shape_of).collect();
     let mut por_nombre: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, n) in nombres.iter().enumerate() {
         por_nombre.entry(n.as_str()).or_insert(i);

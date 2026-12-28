@@ -1578,7 +1578,16 @@ mod tests {
     fn el_tope_de_filas_es_del_nucleo_y_no_de_un_motor() {
         // Si alguien lo baja a cero o lo quita, esta prueba lo dice: el tope es
         // lo unico que impide cargar dos tablas enteras en memoria.
-        assert!(DATA_ROW_CAP > 0);
-        assert!(DATA_ROW_CAP <= 1_000_000, "un tope que no acota no es un tope");
+        //
+        // Clippy avisa de que son aserciones sobre una constante, y tiene razon:
+        // en cuanto se compila ya se sabe si pasan. Se quedan igual, porque de
+        // eso se trata — lo que se quiere es que al EDITAR la constante salte
+        // algo, y aqui salta con el motivo escrito al lado en vez de que el tope
+        // se vuelva inofensivo sin que nadie se entere.
+        #[allow(clippy::assertions_on_constants)]
+        {
+            assert!(DATA_ROW_CAP > 0);
+            assert!(DATA_ROW_CAP <= 1_000_000, "un tope que no acota no es un tope");
+        }
     }
 }

@@ -1968,7 +1968,7 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
     let mut section: &str = "";
     for u in &units {
         if u.section != section {
-            let _ = write!(out, "-- ─── {} ───\n", u.section);
+            let _ = writeln!(out, "-- ─── {} ───", u.section);
             section = u.section.as_str();
         }
         out.push_str(&u.sql);
@@ -2304,8 +2304,7 @@ mod tests {
         // Lo malo no era el aviso de mas: era que para seguir habia que apagar
         // el guardia ENTERO, y quedaba apagado para el cambio peligroso que
         // viniera detras.
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
         let sql = generate_sync_script_opts(&tabla_1col("varchar(800)"), &tabla_1col("varchar(400)"), Dialect::SqlServer, &o);
         assert!(sql.contains("ALTER COLUMN [nota] varchar(800)"), "{sql}");
         assert!(!sql.contains("cambia el tipo"), "el guardia salto por ensanchar: {sql}");
@@ -2313,8 +2312,7 @@ mod tests {
 
     #[test]
     fn el_guardia_si_salta_por_estrechar_una_columna() {
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
         let sql = generate_sync_script_opts(&tabla_1col("varchar(400)"), &tabla_1col("varchar(800)"), Dialect::SqlServer, &o);
         assert!(sql.contains("cambia el tipo de «nota» (varchar(800) → varchar(400))"), "{sql}");
     }
@@ -2480,9 +2478,10 @@ mod tests {
     }
 
     fn tabla_con(cols: Vec<Column>) -> Schema {
-        let mut sch = Schema::default();
-        sch.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: cols, pk_name: None }];
-        sch
+        Schema {
+            tables: vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: cols, pk_name: None }],
+            ..Default::default()
+        }
     }
 
     fn crear_sql(sch: &Schema, d: Dialect) -> String {
@@ -2579,8 +2578,7 @@ mod tests {
         // el script seria pararlo por algo que no puede perder nada.
         let a = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
         let b = tabla_con(vec![col_calc("total", "bigint", "a + b", false)]);
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
         let sql = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &o);
         assert!(!sql.contains("cambia el tipo de «total»"), "{sql}");
     }
@@ -2620,11 +2618,13 @@ mod tests {
     fn una_vista_sale_detras_de_la_vista_que_usa() {
         // `v_resumen` va ALFABETICAMENTE antes, que es como salia hasta ahora,
         // pero lee de `v_ventas`: creada primero, el motor la rechaza.
-        let mut src = Schema::default();
-        src.views = vec![
-            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
-            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
-        ];
+        let src = Schema {
+            views: vec![
+                rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+                rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         let i_ventas = orden.iter().position(|x| x == "dbo.v_ventas").unwrap();
         let i_resumen = orden.iter().position(|x| x == "dbo.v_resumen").unwrap();
@@ -2636,9 +2636,11 @@ mod tests {
         // Una vista que llama a una funcion: ordenar cada categoria por su lado
         // habria dejado la funcion detras, porque las funciones se emitian las
         // ultimas de las tres.
-        let mut src = Schema::default();
-        src.views = vec![rut("v_total", RoutineKind::View, "CREATE VIEW dbo.v_total AS SELECT dbo.f_iva(total) FROM dbo.pedido")];
-        src.functions = vec![rut("f_iva", RoutineKind::ScalarFunction, "CREATE FUNCTION dbo.f_iva(@x decimal) RETURNS decimal AS BEGIN RETURN @x * 1.18 END")];
+        let src = Schema {
+            views: vec![rut("v_total", RoutineKind::View, "CREATE VIEW dbo.v_total AS SELECT dbo.f_iva(total) FROM dbo.pedido")],
+            functions: vec![rut("f_iva", RoutineKind::ScalarFunction, "CREATE FUNCTION dbo.f_iva(@x decimal) RETURNS decimal AS BEGIN RETURN @x * 1.18 END")],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.f_iva".to_string(), "dbo.v_total".to_string()], "{orden:?}");
     }
@@ -2647,11 +2649,13 @@ mod tests {
     fn un_nombre_dentro_de_un_texto_no_es_una_dependencia() {
         // Sin saltar los literales, el comentario de `v_a` la haria depender de
         // `v_b` y el orden saldria al reves del que hace falta.
-        let mut src = Schema::default();
-        src.views = vec![
-            rut("v_a", RoutineKind::View, "CREATE VIEW dbo.v_a AS SELECT 'ver v_b' AS nota FROM dbo.t"),
-            rut("v_b", RoutineKind::View, "CREATE VIEW dbo.v_b AS SELECT * FROM dbo.v_a"),
-        ];
+        let src = Schema {
+            views: vec![
+                rut("v_a", RoutineKind::View, "CREATE VIEW dbo.v_a AS SELECT 'ver v_b' AS nota FROM dbo.t"),
+                rut("v_b", RoutineKind::View, "CREATE VIEW dbo.v_b AS SELECT * FROM dbo.v_a"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.v_a".to_string(), "dbo.v_b".to_string()], "{orden:?}");
     }
@@ -2660,11 +2664,13 @@ mod tests {
     fn un_ciclo_no_deja_sin_script() {
         // Dos procedimientos que se llaman entre si son legales. Plantarse aqui
         // dejaria sin script a quien los tiene.
-        let mut src = Schema::default();
-        src.procedures = vec![
-            rut("p_uno", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_uno AS EXEC dbo.p_dos"),
-            rut("p_dos", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_dos AS EXEC dbo.p_uno"),
-        ];
+        let src = Schema {
+            procedures: vec![
+                rut("p_uno", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_uno AS EXEC dbo.p_dos"),
+                rut("p_dos", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_dos AS EXEC dbo.p_uno"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden.len(), 2, "{orden:?}");
     }
@@ -2673,10 +2679,12 @@ mod tests {
     fn las_referencias_del_lector_mandan_sobre_el_texto() {
         // SQL Server trae las dependencias ya resueltas del catalogo: son mas
         // fiables que buscar el nombre en el cuerpo, asi que se usan esas.
-        let mut src = Schema::default();
         let mut v = rut("v_arriba", RoutineKind::View, "CREATE VIEW dbo.v_arriba AS SELECT 1");
         v.references = vec!["dbo.v_abajo".into()];
-        src.views = vec![v, rut("v_abajo", RoutineKind::View, "CREATE VIEW dbo.v_abajo AS SELECT 1")];
+        let src = Schema {
+            views: vec![v, rut("v_abajo", RoutineKind::View, "CREATE VIEW dbo.v_abajo AS SELECT 1")],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.v_abajo".to_string(), "dbo.v_arriba".to_string()], "{orden:?}");
     }
@@ -2686,11 +2694,13 @@ mod tests {
         // Al reves que al crear: PostgreSQL no deja soltar una vista mientras
         // otra la use.
         let vacio = Schema::default();
-        let mut tgt = Schema::default();
-        tgt.views = vec![
-            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
-            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
-        ];
+        let tgt = Schema {
+            views: vec![
+                rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+                rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+            ],
+            ..Default::default()
+        };
         let orden: Vec<String> = generate_sync_units(&vacio, &tgt, Dialect::Postgres)
             .into_iter()
             .filter(|u| u.section == "Vistas / Procedimientos / Funciones")

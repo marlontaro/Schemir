@@ -109,7 +109,6 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     Ok(format!("Conexión OK · {short} · {tables} tablas"))
 }
 
-/// Lee el esquema completo.
 // ─────────────────────────── Datos de las filas ─────────────────────────────
 
 /// Un identificador entre comillas dobles. La comilla se escapa duplicandola.
@@ -639,6 +638,7 @@ async fn server_version_num(client: &Client) -> DbResult<i32> {
     Ok(row.get("v"))
 }
 
+/// Lee el esquema completo.
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let client = connect(cfg).await?;
     let version = server_version_num(&client).await?;
@@ -1282,7 +1282,7 @@ mod tests {
 
     // PostgreSQL recibe el script entero en un solo mensaje (`batch_execute`), y
     // eso va dentro de una transaccion implicita: si algo falla, no queda nada.
-    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = Some(true); }
+    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = const { Some(true) }; }
 
     /// Inserta dando solo el nombre y devuelve el id que puso el motor.
     async fn inserta_sin_id(cfg: &ConnectionConfig, esq: &str, tabla: &str) -> i64 {
