@@ -903,13 +903,20 @@ entra en el script y nadie se entera. Con 64 bits, sobre un millón de filas, la
 de una colisión es de una entre treinta y siete millones; con 128 es de una entre 10²⁷. No es
 cero, y queda dicho.
 
-**Cómo se lee sin tener la tabla entera.** Por páginas sobre la clave primaria, y comparando
-su forma de TEXTO, que es la que ya se selecciona: así no hay que acertar con cómo se escribe
-un literal de cada tipo en cada motor. Para paginar basta con que el orden sea TOTAL y el
-mismo durante todo el recorrido, no que sea el orden natural del tipo. Por eso el orden va en
-intercalación binaria —`COLLATE "C"`, `CAST(… AS BINARY)`, `COLLATE Latin1_General_BIN2`—: con
-una que ignore mayúsculas, `'a'` y `'A'` empatan, el orden deja de ser total y en el corte
-entre dos páginas una fila puede repetirse o perderse.
+**Cómo se lee sin tener la tabla entera.** Por páginas sobre la clave primaria: se ordena por
+las columnas de la clave y cada página arranca donde acabó la anterior, con una cadena de `OR`
+—`(a > A) OR (a = A AND b > B) OR …`— y no con `(a, b) > (A, B)`, que SQL Server no tiene.
+
+El valor por el que se corta viaja como TEXTO, porque es lo que devolvió la página anterior, y
+se escribe como un literal **sin decir de qué tipo es**: `WHERE t."id" > '1500000'`. El motor
+lo convierte al tipo de la columna, y al convertir el literal —y no la columna— el índice de la
+clave sigue sirviendo. Así no hay que acertar con cómo se escribe un literal de cada tipo en
+cada motor, que era el problema de partida.
+
+Dos detalles que cuestan una medición cada uno y están contados abajo: la columna de la
+`ORDER BY` va **calificada** con un alias de tabla, porque si no se resuelve contra la columna
+de salida, que es el texto; y no hace falta forzar ninguna intercalación, porque el orden total
+lo garantiza la propia clave primaria.
 
 SQLite no pagina, y no por descuido: `query_map` ya devuelve las filas según se consumen. Lo
 que las juntaba todas era el `.collect()` del final.
@@ -927,31 +934,52 @@ de millones de filas y diferencias contadas a mano —cinco que faltan, tres de 
 cambiadas— y exige las cuentas al número exacto: si el corte entre dos páginas se saltara o
 repitiera **una sola fila**, no cuadrarían.
 
-| | filas | resultado | tiempo |
-|---|---|---|---|
-| PostgreSQL 17 | 3 000 000 | 5 / 3 / 7 / 2 999 988, exacto | 93 s |
-| MySQL 8.4 | 1 000 000 | 5 / 3 / 7 / 999 988, exacto | 95 s |
-| Claves que solo cambian en mayúsculas | 150 000 | exacto en los dos | 1 s |
+| | filas | resultado | antes | ahora |
+|---|---|---|---|---|
+| PostgreSQL 17 | 3 000 000 | 5 / 3 / 7 / 2 999 988, exacto | 93 s | **17 s** |
+| MySQL 8.4 | 1 000 000 | 5 / 3 / 7 / 999 988, exacto | 95 s | **5,7 s** |
+| Claves que solo cambian en mayúsculas | 150 000 | exacto en los dos | 1 s | 0,6 s |
+
+El «antes» es la primera versión, que ordenaba por el texto de la clave; el «ahora», la que
+ordena por la columna. Por qué cambió está justo abajo, y merece leerse porque lo lento no
+estaba donde parecía.
 
 Memoria máxima del proceso: **700 MB** para los tres millones, unos 230 bytes por fila del
 lado B. Se guardan dos copias de la clave —la normalizada, que empareja, y el texto crudo, que
 es lo que se escribe en el `DELETE`—, y eso no se puede ahorrar sin dejar de poder generar el
 `DELETE`.
 
-**Y una pega de rendimiento que conviene decir entera, porque es de diseño.** Ordenar por el
-TEXTO de la clave es lo que hace que no haya que acertar con el tipo, pero tiene un precio: un
-`ORDER BY id::text` no puede usar el índice de la clave primaria. El `EXPLAIN` de una página
-lo enseña sin disimulo —`Sort` sobre un recorrido completo de la tabla, 350 ms— y eso ocurre
-**una vez por página**: el coste no crece con el número de filas, crece con filas × páginas.
-Por eso MySQL tarda lo mismo con un tercio de las filas: no paraleliza el recorrido. Para tres
-millones son 93 s, que se aguanta; para treinta serían minutos.
+**La primera versión era correcta y lenta, y lo lento estaba donde no se veía.** Ordenaba por
+el TEXTO de la clave para no tener que acertar con el tipo del literal, y un `ORDER BY id::text`
+no puede usar el índice de la clave: el `EXPLAIN` de una página enseñaba un `Sort` sobre un
+recorrido **completo** de la tabla, 350 ms, y eso una vez por página. El coste no crecía con las
+filas, crecía con filas × páginas.
 
-Hay dos arreglos y ninguno está hecho. El barato es agrandar la página: con 200 000 filas en
-vez de 20 000 hay diez veces menos recorridos, a cambio de diez veces más memoria por página
-(unos 40 MB, que se pueden pagar). El bueno es ordenar por la clave en su TIPO, que sí usa el
-índice, escribiendo el corte como `CAST('<texto>' AS <tipo de la columna>)`: el texto salió del
-propio motor, así que el propio motor sabe volver a leerlo. Eso es tocar los tres motores que
-paginan y volver a probarlo todo.
+Arreglarlo era ordenar por la columna en vez de por su texto, y escribir el corte como un
+literal **sin decir de qué tipo es** —`WHERE t."id" > '1500000'`—: el motor lo convierte al tipo
+de la columna, y al convertir el LITERAL y no la columna el índice sigue sirviendo. De 350 ms a
+8 ms por página.
+
+Pero el arreglo no funcionó a la primera, y esa es la parte que valía la pena aprender. Con
+`ORDER BY "id"` el plan seguía diciendo `Sort Key: ((id)::text)`: ordenaba por el texto aunque
+el SQL pidiera la columna. El motivo es que la lista del `SELECT` devuelve `"id"::text AS "id"`,
+así que la columna de SALIDA se llama igual que la de la tabla, y un `ORDER BY` sin calificar se
+resuelve contra la SALIDA. Hace falta `FROM … AS t` y `t."id"` para que no haya ambigüedad
+posible. Pasa igual en MySQL, que además prefiere el alias del `SELECT`. Es de esos fallos que
+no dan error: el resultado sigue siendo correcto y solo el plan delata que se hace otra cosa.
+
+Y con eso se cayó solo lo de forzar una intercalación binaria. Se forzaba para que el orden
+fuera TOTAL —si `'a'` y `'A'` empatan, el corte entre dos páginas se salta o repite una fila—,
+pero era resolver algo que la **clave primaria ya resuelve**: una clave única compara con la
+intercalación de su columna, así que dos filas distintas se diferencian en alguna columna de la
+clave bajo esa misma intercalación. Ordenar por la clave con su propia intercalación es, por
+definición, un orden total. MySQL lo enseña sin lugar a dudas: con la intercalación por defecto
+**no deja ni insertar** `'COD1'` y `'cod1'` en la misma clave. Así que forzarla no hacía falta,
+y era justo lo que rompía el índice.
+
+Después del arreglo los dos motores tardan **lo mismo por fila** —5,7 µs—, que es la señal de
+que ya no manda recorrer la tabla sino transportar y resumir las filas. Ese es el suelo de este
+diseño.
 
 Y una pérdida que se nota en la pantalla: de una fila que cambió, la cuadrícula no puede
 enseñar los valores ANTERIORES, porque de ese lado solo se guardó el resumen. Por eso las
@@ -1800,8 +1828,14 @@ corregir, solo algo que saber.
 
 - **La comparación por pasadas contra SQL Server y SQLite.** Contra PostgreSQL 17 y MySQL 8.4
   ya está medida y las cuentas salen exactas (está arriba). Contra SQL Server no se ha podido
-  probar porque la instancia local no acepta TCP, y el `COLLATE Latin1_General_BIN2` de su
-  paginación no ha corrido nunca; contra SQLite tampoco, que no pagina pero sí recorre.
+  probar porque la instancia local no acepta TCP: su paginación —el `TOP (n)`, la columna
+  calificada y el literal sin tipo— no ha corrido **nunca**. Lo único que la respalda es que
+  esa misma forma, en PostgreSQL y en MySQL, pasa de recorrer la tabla entera a usar el índice,
+  y que compila. Contra SQLite tampoco se ha probado, que no pagina pero sí recorre.
+
+  Del `CAST(varbinary(max), …, 1)` para una clave binaria hay que desconfiar el doble: el texto
+  lo escribe `CONVERT(…, 1)` con `0x` delante y se deshace con el mismo estilo, pero eso está
+  leído en la documentación, no visto funcionar.
 - **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
   columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
   columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
@@ -1922,23 +1956,6 @@ corregir, solo algo que saber.
   entonces da igual lo bien escrito que esté el resto.
 
 ## 🔜 Próximo
-
-- **Que la paginación use el índice de la clave.** Hoy ordena por el texto de la clave, que es
-  lo que evita tener que acertar con el tipo, pero un `ORDER BY id::text` no puede usar el
-  índice: cada página se lleva un recorrido completo de la tabla. Medido: 350 ms por página,
-  y 93 s para tres millones de filas. El arreglo es ordenar por la clave en su tipo y escribir
-  el corte como `CAST('<texto>' AS <tipo>)` —el texto lo escribió el propio motor, así que el
-  propio motor sabe leerlo—, en PostgreSQL, MySQL y SQL Server. Mientras tanto hay un apaño de
-  una línea: agrandar la página, que divide los recorridos por diez a cambio de diez veces más
-  memoria por página.
-
-> Lo que ocupaba este sitio era **probarlo contra un PostgreSQL y un MySQL de verdad**,
-> porque buena parte de lo escrito no había corrido nunca contra un servidor. Ya corrió:
-> PostgreSQL 17 contra Azure y contra AWS, MySQL 8.4 y MariaDB 11.8 en contenedor, con el
-> esquema, las filas, el guardia de pérdida de datos y el DDL de identidad, y las pruebas
-> se siembran solas para poder repetirlas. Queda dicho aquí y no borrado, porque fue lo
-> primero de esta lista durante meses y porque cada vez que se hizo apareció un fallo que
-> ninguna prueba de mesa veía.
 
 - **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
   arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos

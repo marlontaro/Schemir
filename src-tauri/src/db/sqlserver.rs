@@ -620,40 +620,48 @@ async fn lee_la_forma(
     Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
 }
 
-/// La expresión que da el valor de una columna como texto, sin el alias. La
-/// misma de `data_cast`, con sus estilos de conversión: se pagina por ese texto,
-/// así que orden y comparación tienen que hablar del mismo valor que se devuelve.
-fn pk_text_expr(col: &str, ty: &str) -> String {
-    let q = quote_ident(col);
-    let estilo = match ty.to_lowercase().as_str() {
-        "datetimeoffset" => Some(127),
-        "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
-        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(1),
-        "float" | "real" => Some(2),
-        _ => None,
-    };
-    match estilo {
-        Some(e) => format!("CONVERT(nvarchar(max), {q}, {e})"),
-        None => format!("CONVERT(nvarchar(max), {q})"),
+/// El corte de la página, escrito como lo entiende el motor.
+///
+/// Como literal sin decir de qué tipo es, igual que en los otros dos: SQL Server
+/// lo convierte al tipo de la columna, y al convertir el LITERAL y no la columna
+/// el índice sigue sirviendo. Y el literal va SIN la `N` delante a propósito: un
+/// literal `nvarchar` comparado con una columna `varchar` haría que se convirtiera
+/// la COLUMNA —`nvarchar` manda más— y entonces el índice se queda fuera; al
+/// revés no pasa nada, porque es el literal el que sube.
+///
+/// Los binarios van aparte porque su texto es el hexadecimal con `0x` delante que
+/// escribió `CONVERT(…, 1)`, y el mismo estilo 1 es el que lo deshace.
+fn pk_cut(col_ty: &str, valor: &str) -> String {
+    let es_binario = matches!(
+        col_ty.to_lowercase().as_str(),
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
+    );
+    if es_binario {
+        format!("CONVERT(varbinary(max), {}, 1)", quote_literal(valor))
+    } else {
+        quote_literal(valor)
     }
 }
 
 /// Una página de filas, a partir de la última clave leída.
 ///
-/// Los porqués están contados en el lector de PostgreSQL. Lo propio de aquí son
-/// dos cosas:
+/// Los porqués están contados enteros en el lector de PostgreSQL: se ordena por
+/// la COLUMNA y no por su texto, porque un orden por el texto no puede usar el
+/// índice de la clave; la columna va CALIFICADA con un alias de tabla, porque un
+/// `ORDER BY` sin calificar se resuelve contra la columna de salida, que es el
+/// texto; y el orden total lo garantiza la propia clave primaria, así que no hace
+/// falta forzar ninguna intercalación —y forzarla era lo que rompía el índice—.
 ///
-/// **`COLLATE Latin1_General_BIN2`.** En SQL Server la intercalación por defecto
-/// de media instalación ignora mayúsculas, así que `'a'` y `'A'` empatarían y el
-/// orden dejaría de ser total: en el corte entre dos páginas una fila podría
-/// repetirse o perderse. La binaria ordena por bytes. Va en el `ORDER BY` y en el
-/// `WHERE`, que si no, orden y comparación hablarían de cosas distintas.
+/// Lo propio de aquí es `TOP (n)` en vez de `OFFSET … FETCH`. Las dos valen desde
+/// 2012, pero `OFFSET` invita a paginar por número de fila, y eso obliga al
+/// servidor a recorrer y tirar todas las filas anteriores en cada página: a la
+/// página cincuenta se está leyendo un millón de filas para devolver veinte mil.
+/// Paginar por la clave arranca donde se quedó.
 ///
-/// **`TOP (n)` y no `OFFSET … FETCH`.** Las dos valen desde 2012, pero `OFFSET`
-/// invita a paginar por número de fila, y eso obliga al servidor a recorrer y
-/// tirar todas las filas anteriores en cada página: a la página cincuenta se
-/// está leyendo un millón de filas para devolver veinte mil. Paginar por la
-/// clave arranca donde se quedó.
+/// **Esto no se ha probado contra un SQL Server de verdad** —la instancia a mano
+/// no acepta TCP—, y está apuntado en el ROADMAP. Lo que sí está probado es que
+/// la misma forma, en PostgreSQL y en MySQL, pasa de recorrer la tabla entera a
+/// usar el índice.
 fn page_select(
     schema: &str,
     table: &str,
@@ -662,34 +670,32 @@ fn page_select(
     after: Option<&[Option<String>]>,
     limit: i64,
 ) -> String {
-    const BIN: &str = "COLLATE Latin1_General_BIN2";
     let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
     let tipo_de = |nombre: &str| {
         cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "nvarchar".to_string())
     };
-    let exprs: Vec<String> = pk.iter().map(|n| pk_text_expr(n, &tipo_de(n))).collect();
+    let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", quote_ident(n))).collect();
 
     let mut sql = format!(
-        "SELECT TOP ({limit}) {lista} FROM {}.{}",
+        "SELECT TOP ({limit}) {lista} FROM {}.{} AS t",
         quote_ident(schema),
         quote_ident(table)
     );
     if let Some(ultima) = after {
-        let mut ramas: Vec<String> = Vec::with_capacity(exprs.len());
-        for i in 0..exprs.len() {
+        let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
+        for i in 0..cols_pk.len() {
             let mut partes: Vec<String> = Vec::with_capacity(i + 1);
             for j in 0..i {
-                let v = quote_literal(ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
-                partes.push(format!("{} {BIN} = {}", exprs[j], v));
+                let v = pk_cut(&tipo_de(&pk[j]), ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} = {}", cols_pk[j], v));
             }
-            let v = quote_literal(ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
-            partes.push(format!("{} {BIN} > {}", exprs[i], v));
+            let v = pk_cut(&tipo_de(&pk[i]), ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} > {}", cols_pk[i], v));
             ramas.push(format!("({})", partes.join(" AND ")));
         }
         sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
     }
-    let orden = exprs.iter().map(|e| format!("{e} {BIN}")).collect::<Vec<_>>().join(", ");
-    sql.push_str(&format!(" ORDER BY {orden}"));
+    sql.push_str(&format!(" ORDER BY {}", cols_pk.join(", ")));
     sql
 }
 
@@ -1435,6 +1441,43 @@ mod odbc {
 
 #[cfg(all(test, windows))]
 mod tests {
+
+    /// La página ordena por la COLUMNA y la deja calificada.
+    ///
+    /// Esta prueba existe por un fallo que no daba error. La primera versión
+    /// ordenaba por el texto de la clave y era correcta pero lenta; al arreglarla
+    /// para que ordenara por la columna, el plan SEGUÍA ordenando por el texto,
+    /// porque la lista del `SELECT` llama a la columna de salida igual que a la de
+    /// la tabla y un `ORDER BY` sin calificar se resuelve contra la salida. El SQL
+    /// decía una cosa y el motor hacía otra, y lo único que lo delataba era el
+    /// `EXPLAIN`. Así que aquí se fija la FORMA del SQL: el alias de tabla y la
+    /// columna calificada, que es lo que no se puede volver a perder.
+    #[test]
+    fn la_pagina_ordena_por_la_columna_calificada() {
+        let cols = vec![("id".to_string(), "int".to_string()), ("nota".to_string(), "nvarchar".to_string())];
+        let pk = vec!["id".to_string()];
+
+        let primera = page_select("dbo", "movimiento", &cols, &pk, None, 20_000);
+        assert!(primera.starts_with("SELECT TOP (20000) "), "sin TOP: {primera}");
+        assert!(primera.contains("FROM [dbo].[movimiento] AS t"), "sin alias de tabla: {primera}");
+        assert!(primera.ends_with("ORDER BY t.[id]"), "no ordena por la columna: {primera}");
+
+        let v = vec![Some("1500000".to_string())];
+        let luego = page_select("dbo", "movimiento", &cols, &pk, Some(&v), 20_000);
+        assert!(luego.contains("WHERE (t.[id] > '1500000')"), "el corte no es el que se espera: {luego}");
+        assert!(!luego.contains("COLLATE"), "sigue forzando la intercalacion: {luego}");
+        // Sin la N delante: un literal nvarchar contra una columna varchar
+        // convertiria la COLUMNA y dejaria el indice fuera.
+        assert!(!luego.contains("N'1500000'"), "el literal lleva N: {luego}");
+    }
+
+    /// Una clave binaria vuelve de su hexadecimal con el mismo estilo que la
+    /// escribio. NO esta comprobado contra un servidor: aqui solo se fija la forma.
+    #[test]
+    fn una_clave_binaria_se_deshace_del_hexadecimal() {
+        assert_eq!(pk_cut("varbinary", "0xAB01"), "CONVERT(varbinary(max), '0xAB01', 1)");
+        assert_eq!(pk_cut("int", "42"), "'42'");
+    }
     /// El fallo que esto arregla: `key_ordinal` vale 0 en las columnas
     /// INCLUDE, asi que ordenar solo por el las colaba DELANTE de la clave y
     /// un indice por (a, b) INCLUDE (c) se leia como si fuese por (c, a, b).

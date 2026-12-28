@@ -218,30 +218,37 @@ async fn lee_la_forma(
     Ok((DataShape { table: qualified.to_string(), columns, pk }, tipos))
 }
 
-/// La expresión que da el valor de una columna como texto, sin el alias. Es la
-/// misma de `data_cast`, y tiene que serlo: se pagina por el texto de la clave.
-fn pk_text_expr(col: &str, ty: &str) -> String {
-    let qc = q(col);
-    if matches!(mysql_kind(ty), ColumnKind::Blob) {
-        format!("UPPER(HEX({qc}))")
-    } else if ty.to_lowercase().starts_with("bit") {
-        format!("CAST({qc} + 0 AS CHAR)")
+/// El corte de la página, escrito como lo entiende el motor.
+///
+/// Como literal sin decir de qué tipo es: MySQL lo convierte al de la columna y,
+/// al convertir el LITERAL y no la columna, el índice sigue sirviendo. El
+/// `EXPLAIN` pasa de `type: ALL, key: NULL` con `filesort` sobre un millón de
+/// filas a `type: range, key: PRIMARY`.
+///
+/// Los blobs van aparte porque su texto es el hexadecimal que escribió `HEX()`, y
+/// `UNHEX` es lo que lo deshace.
+fn pk_cut(col_ty: &str, valor: &str) -> String {
+    if matches!(mysql_kind(col_ty), ColumnKind::Blob) {
+        format!("UNHEX({})", q_lit(valor))
     } else {
-        format!("CAST({qc} AS CHAR)")
+        q_lit(valor)
     }
 }
 
 /// Una página de filas, a partir de la última clave leída.
 ///
-/// Los porqués están contados en el lector de PostgreSQL —se pagina por el texto
-/// de la clave para no tener que acertar con el tipo, y hace falta un orden
-/// TOTAL—. Lo propio de aquí es cómo se pide ese orden total: `CAST(… AS BINARY)`
-/// en vez de un `COLLATE`. En MySQL la intercalación por defecto IGNORA
-/// mayúsculas —`utf8mb4_0900_ai_ci`—, así que `'a'` y `'A'` empatarían y en el
-/// corte entre dos páginas una fila podría repetirse o perderse. Comparar en
-/// binario no empata nunca. Y se escribe así, y no `COLLATE utf8mb4_bin`, porque
-/// `COLLATE` exige que la expresión sea de ese juego de caracteres y aquí viene
-/// de un `CAST`; `AS BINARY` vale igual en MySQL y en MariaDB.
+/// Los porqués están contados enteros en el lector de PostgreSQL: se ordena por
+/// la COLUMNA y no por su texto, porque un orden por el texto no puede usar el
+/// índice de la clave; la columna va CALIFICADA con un alias de tabla, porque un
+/// `ORDER BY` sin calificar se resuelve contra la columna de salida, que es el
+/// texto; y ya no se fuerza una intercalación binaria, porque el orden total lo
+/// garantiza la propia clave primaria.
+///
+/// Lo propio de MySQL es que aquí se vio lo de la clave primaria sin lugar a
+/// dudas: con la intercalación por defecto no deja ni INSERTAR 'COD1' y 'cod1' en
+/// la misma clave, así que ese empate no puede existir; y cuando la columna se
+/// declara binaria, las dos conviven y su propio orden las separa. En los dos
+/// casos, ordenar por la clave con su intercalación es un orden total.
 fn page_select(
     schema: &str,
     table: &str,
@@ -254,27 +261,24 @@ fn page_select(
     let tipo_de = |nombre: &str| {
         cols.iter().find(|(n, _)| n == nombre).map(|(_, t)| t.clone()).unwrap_or_else(|| "char".to_string())
     };
-    let exprs: Vec<String> = pk
-        .iter()
-        .map(|n| format!("CAST({} AS BINARY)", pk_text_expr(n, &tipo_de(n))))
-        .collect();
+    let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", q(n))).collect();
 
-    let mut sql = format!("SELECT {lista} FROM {}", qname(schema, table));
+    let mut sql = format!("SELECT {lista} FROM {} AS t", qname(schema, table));
     if let Some(ultima) = after {
-        let mut ramas: Vec<String> = Vec::with_capacity(exprs.len());
-        for i in 0..exprs.len() {
+        let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
+        for i in 0..cols_pk.len() {
             let mut partes: Vec<String> = Vec::with_capacity(i + 1);
             for j in 0..i {
-                let v = q_lit(ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
-                partes.push(format!("{} = {}", exprs[j], v));
+                let v = pk_cut(&tipo_de(&pk[j]), ultima.get(j).and_then(|x| x.as_deref()).unwrap_or(""));
+                partes.push(format!("{} = {}", cols_pk[j], v));
             }
-            let v = q_lit(ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
-            partes.push(format!("{} > {}", exprs[i], v));
+            let v = pk_cut(&tipo_de(&pk[i]), ultima.get(i).and_then(|x| x.as_deref()).unwrap_or(""));
+            partes.push(format!("{} > {}", cols_pk[i], v));
             ramas.push(format!("({})", partes.join(" AND ")));
         }
         sql.push_str(&format!(" WHERE {}", ramas.join(" OR ")));
     }
-    sql.push_str(&format!(" ORDER BY {} LIMIT {limit}", exprs.join(", ")));
+    sql.push_str(&format!(" ORDER BY {} LIMIT {limit}", cols_pk.join(", ")));
     sql
 }
 
@@ -1010,6 +1014,40 @@ fn expand(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// La página ordena por la COLUMNA y la deja calificada.
+    ///
+    /// Esta prueba existe por un fallo que no daba error. La primera versión
+    /// ordenaba por el texto de la clave y era correcta pero lenta; al arreglarla
+    /// para que ordenara por la columna, el plan SEGUÍA ordenando por el texto,
+    /// porque la lista del `SELECT` llama a la columna de salida igual que a la de
+    /// la tabla y un `ORDER BY` sin calificar se resuelve contra la salida. El SQL
+    /// decía una cosa y el motor hacía otra, y lo único que lo delataba era el
+    /// `EXPLAIN`. Así que aquí se fija la FORMA del SQL: el alias de tabla y la
+    /// columna calificada, que es lo que no se puede volver a perder.
+    #[test]
+    fn la_pagina_ordena_por_la_columna_calificada() {
+        let cols = vec![("id".to_string(), "int".to_string()), ("nota".to_string(), "text".to_string())];
+        let pk = vec!["id".to_string()];
+
+        let primera = page_select("grande_a", "movimiento", &cols, &pk, None, 20_000);
+        assert!(primera.contains("FROM `grande_a`.`movimiento` AS t"), "sin alias de tabla: {primera}");
+        assert!(primera.ends_with("ORDER BY t.`id` LIMIT 20000"), "no ordena por la columna: {primera}");
+
+        let v = vec![Some("1500000".to_string())];
+        let luego = page_select("grande_a", "movimiento", &cols, &pk, Some(&v), 20_000);
+        assert!(luego.contains("WHERE (t.`id` > '1500000')"), "el corte no es el que se espera: {luego}");
+        assert!(!luego.contains("AS BINARY"), "sigue forzando la intercalacion: {luego}");
+    }
+
+    /// Una clave binaria vuelve de su hexadecimal con `UNHEX`.
+    #[test]
+    fn una_clave_binaria_se_deshace_del_hexadecimal() {
+        assert_eq!(pk_cut("blob", "AB01"), "UNHEX('AB01')");
+        assert_eq!(pk_cut("int", "42"), "'42'");
+        // La barra invertida se dobla, que en MySQL escapa dentro de una cadena.
+        assert_eq!(pk_cut("varchar(10)", "a\\b"), "'a\\\\b'");
+    }
     use super::*;
     // ===================================================================
     // Pruebas CONTRA UN SERVIDOR DE VERDAD.

@@ -179,17 +179,20 @@ Dos cosas de esas semillas no son adorno:
   texto. Que funcione igual es parte de lo que se prueba: para paginar basta con
   que el orden sea TOTAL y el mismo todo el rato.
 - `etiqueta` tiene claves que solo se diferencian en mayúsculas: `COD1` y `cod1`,
-  75 000 parejas repartidas por todas las páginas. Si el `ORDER BY` usara una
-  intercalación que las ignore, esas dos **empatarían** y el corte entre páginas
-  podría saltarse o repetir una fila.
+  75 000 parejas repartidas por todas las páginas. Si el orden de la paginación
+  empatara esas dos, el corte entre páginas podría saltarse o repetir una fila.
+
+  Hoy la paginación ordena por la columna con **su propia** intercalación, y eso
+  basta: una clave única compara con esa misma intercalación, así que dos filas
+  distintas se diferencian en alguna columna de la clave bajo ella. El orden es
+  total por definición. Esta tabla está para comprobarlo, no para arreglarlo.
 
   Y en MySQL hay que hilar más fino, que costó un rojo averiguarlo: con la
   intercalación por defecto, `COD1` y `cod1` son la MISMA clave y la propia
-  `PRIMARY KEY` **rechaza la pareja** —`Duplicate entry 'cod74501'`—, así que ese
-  empate no puede existir. Donde sí puede es cuando la columna se declara
-  `COLLATE utf8mb4_bin`, que es como está en la semilla: entonces las dos filas
-  conviven, y es justo el caso que el `CAST(… AS BINARY)` de la paginación
-  protege.
+  `PRIMARY KEY` **rechaza la pareja** —`Duplicate entry 'cod74501'`—, así que ahí
+  el empate ni siquiera puede existir. Por eso en la semilla la columna va
+  declarada `COLLATE utf8mb4_bin`: así las dos filas conviven y el orden tiene que
+  separarlas de verdad, que es lo que se quiere poner a prueba.
 
 ## Correr las pruebas
 
