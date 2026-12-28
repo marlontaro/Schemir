@@ -559,7 +559,25 @@ fn data_cast(col: &str, ty: &str) -> String {
     let estilo = match ty.to_lowercase().as_str() {
         "datetimeoffset" => Some(127),
         "date" | "time" | "datetime" | "datetime2" | "smalldatetime" => Some(126),
-        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(1),
+        // Estilo 2 y no 1: los dos dan el hexadecimal, pero el 1 le pone `0x`
+        // delante y el 2 no. Y el `0x` lo pone YA el generador (ver arriba), asi
+        // que con el estilo 1 salia DOS veces, con dos consecuencias distintas:
+        //
+        //  - Al APLICAR, el guion se cae entero. `0x0xAB01` es un error de
+        //    sintaxis: el motor lee `0x0` y se atasca en lo que sigue.
+        //      Msg 102: Incorrect syntax near 'xECCBC87E4B5CE2FE28308FD9F2A7BAF3'
+        //    O sea que una tabla con clave binaria no se podia sincronizar, sin
+        //    mas. Ruidoso, pero roto.
+        //  - Al COMPARAR contra otro motor, en cambio, no se entera NADIE.
+        //    PostgreSQL devuelve `upper(encode(...,'hex'))` y MySQL `UPPER(HEX())`,
+        //    los dos sin prefijo, asi que filas identicas salian como distintas y
+        //    nadie daba un error. Esa es la mitad callada del fallo.
+        //
+        // Curiosidad que explica por que cuesta verlo: en una lista de SELECT el
+        // prefijo doblado NO falla, porque lo que sobra ocupa el sitio del alias.
+        // `SELECT 0x0xAB01` contesta `0x00` tan tranquilo. Falla donde no hay
+        // alias que valga, que es justo en el INSERT, el DELETE y el WHERE.
+        "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => Some(2),
         "float" | "real" => Some(2),
         _ => None,
     };
@@ -629,15 +647,17 @@ async fn lee_la_forma(
 /// la COLUMNA —`nvarchar` manda más— y entonces el índice se queda fuera; al
 /// revés no pasa nada, porque es el literal el que sube.
 ///
-/// Los binarios van aparte porque su texto es el hexadecimal con `0x` delante que
-/// escribió `CONVERT(…, 1)`, y el mismo estilo 1 es el que lo deshace.
+/// Los binarios van aparte porque su texto es el hexadecimal PELADO que escribió
+/// `CONVERT(…, 2)`, y el mismo estilo 2 es el que lo deshace. Tiene que ser el
+/// mismo que el del lector: con estilos distintos el corte de página buscaría una
+/// clave que no es la que se leyó.
 fn pk_cut(col_ty: &str, valor: &str) -> String {
     let es_binario = matches!(
         col_ty.to_lowercase().as_str(),
         "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
     );
     if es_binario {
-        format!("CONVERT(varbinary(max), {}, 1)", quote_literal(valor))
+        format!("CONVERT(varbinary(max), {}, 2)", quote_literal(valor))
     } else {
         quote_literal(valor)
     }
@@ -1108,7 +1128,13 @@ async fn fetch(cfg: &ConnectionConfig) -> DbResult<RawSchema> {
 ///
 /// `fetch` lee el esquema entero de un tirón porque son ocho consultas fijas;
 /// esto es para las sueltas, que llevan el SQL armado al vuelo.
-async fn consulta(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
+/// Una consulta suelta, SIN transacción.
+///
+/// Es `pub(super)` y no privada porque `db::tests` la necesita para crear y
+/// tirar las bases de las pruebas: eso no puede ir por `apply_script`, que
+/// envuelve el guion en una transacción, y SQL Server no admite
+/// `CREATE DATABASE` dentro de una.
+pub(super) async fn consulta(cfg: &ConnectionConfig, sql: &str) -> DbResult<Vec<Row>> {
     #[cfg(windows)]
     if odbc::available() {
         let cfg = cfg.clone();
@@ -1471,11 +1497,33 @@ mod tests {
         assert!(!luego.contains("N'1500000'"), "el literal lleva N: {luego}");
     }
 
+    /// El hexadecimal sale PELADO, porque el `0x` lo pone el generador.
+    ///
+    /// Esta prueba vigila un contrato que vive partido entre dos cajones: el
+    /// lector esta aqui y quien escribe el literal esta en `schemir-core`, que
+    /// para un `Blob` en SQL Server escribe `0x{texto}`. Si el lector devolviera
+    /// el texto con `0x`, el literal saldria con el prefijo DOS veces: el guion
+    /// se cae con «Incorrect syntax near 'x…'» al aplicarlo, y —esto es lo
+    /// callado— comparar contra PostgreSQL o MySQL, que devuelven el hexadecimal
+    /// pelado, saca como distintas filas que son iguales, sin un solo error. Por
+    /// eso se fija aqui con nombre y motivo, y no como un numero suelto.
+    #[test]
+    fn el_hexadecimal_de_un_binario_sale_sin_el_prefijo() {
+        for ty in ["binary", "varbinary", "image", "rowversion", "timestamp"] {
+            let sql = data_cast("foto", ty);
+            assert!(sql.contains(", 2)"), "«{ty}» tenía que ir con el estilo 2: {sql}");
+            assert!(!sql.contains(", 1)"), "«{ty}» pedía el estilo 1, que pone «0x»: {sql}");
+        }
+        // Y el corte de página lo deshace con el MISMO estilo: con estilos
+        // distintos buscaría una clave que no es la que se leyó.
+        assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
+    }
+
     /// Una clave binaria vuelve de su hexadecimal con el mismo estilo que la
     /// escribio. NO esta comprobado contra un servidor: aqui solo se fija la forma.
     #[test]
     fn una_clave_binaria_se_deshace_del_hexadecimal() {
-        assert_eq!(pk_cut("varbinary", "0xAB01"), "CONVERT(varbinary(max), '0xAB01', 1)");
+        assert_eq!(pk_cut("varbinary", "AB01"), "CONVERT(varbinary(max), 'AB01', 2)");
         assert_eq!(pk_cut("int", "42"), "'42'");
     }
     /// El fallo que esto arregla: `key_ordinal` vale 0 en las columnas
@@ -1591,8 +1639,9 @@ mod tests {
         // acuerdo sobre la misma fila.
         assert!(sql.contains("CONVERT(nvarchar(max), [alta], 126) AS [alta]"), "{sql}");
         assert!(sql.contains("CONVERT(nvarchar(max), [huso], 127) AS [huso]"), "{sql}");
-        // El binario como `0x…`, que es como se vuelve a escribir en el script.
-        assert!(sql.contains("CONVERT(nvarchar(max), [foto], 1) AS [foto]"), "{sql}");
+        // El binario PELADO, sin `0x`: el prefijo lo pone el generador, y pedirlo
+        // aqui tambien lo dejaba por duplicado.
+        assert!(sql.contains("CONVERT(nvarchar(max), [foto], 2) AS [foto]"), "{sql}");
         // Y el float con digitos fijos, para que no discrepen por el ultimo.
         assert!(sql.contains("CONVERT(nvarchar(max), [ratio], 2) AS [ratio]"), "{sql}");
         assert!(sql.ends_with("FROM [dbo].[cliente]"), "{sql}");
@@ -1729,12 +1778,67 @@ mod tests {
         })
     }
 
+    /// La guardia salta ANTES de mandar nada, y por eso esta prueba no lleva
+    /// `#[ignore]`: no necesita servidor. Si algún día alguien la quita, esto se
+    /// pone rojo sin que haga falta tener un SQL Server a mano, que es
+    /// justamente cuando conviene enterarse.
+    #[test]
+    #[should_panic(expected = "se niega a tirarla")]
+    fn no_se_tira_una_base_que_no_parezca_de_prueba() {
+        let cfg = ConnectionConfig {
+            engine: EngineKind::SqlServer,
+            host: "no.se.usa".into(),
+            port: 1433,
+            database: "db_de_un_cliente".into(),
+            user: String::new(),
+            password: String::new(),
+            windows_auth: true,
+            tls: crate::db::TlsMode::TrustServer,
+            ca_file: String::new(),
+            path: String::new(),
+        };
+        prepara_escenario(&cfg);
+    }
+
+    /// Y que la guardia no estorbe a los nombres que las pruebas ya usan.
+    #[test]
+    fn los_nombres_de_prueba_pasan_la_guardia() {
+        for n in ["schemir_buffer", "schemir_transporte", "schemir_grande_a"] {
+            assert!(n.starts_with("schemir_"), "«{n}» no pasaría la guardia");
+        }
+    }
+
     /// Rehace el escenario desde cero en cada pasada.
     ///
     /// La primera versión de estas pruebas daba por hecho que el escenario ya
     /// estaba, y entonces solo corría en la máquina donde se sembró a mano:
     /// una prueba que solo corre en un sitio no es una prueba, es un recuerdo.
     fn prepara_escenario(cfg: &ConnectionConfig) {
+        // GUARDIA, y conviene saber contra qué. Lo que viene debajo echa a todo
+        // el mundo de la base y la TIRA:
+        //
+        //     ALTER DATABASE <base> SET SINGLE_USER WITH ROLLBACK IMMEDIATE
+        //     DROP DATABASE <base>
+        //
+        // Contra una base de prueba eso es lo correcto. Contra la base de un
+        // cliente es irreparable, y no hay confirmación que valga porque esto
+        // corre sin nadie delante. El servidor lo dicen unas variables de
+        // entorno, así que nada impide apuntar estas pruebas a una máquina que
+        // tenga bases de verdad —en la de desarrollo de este proyecto conviven
+        // las dos cosas—, y entonces lo único que separa una siembra de un
+        // desastre es que el nombre de la base esté bien escrito.
+        //
+        // Así que el nombre tiene que llevar el prefijo. No es una convención
+        // nueva: las pruebas que ya existen piden `schemir_buffer` y
+        // `schemir_transporte`, y esto solo la vuelve obligatoria. Falla ANTES
+        // de mandar nada, así que una base mal nombrada no se toca.
+        assert!(
+            cfg.database.starts_with("schemir_"),
+            "«{}» no empieza por «schemir_», así que esta prueba se niega a tirarla: \
+             rehace la base desde cero y no hay forma de distinguir una base de \
+             prueba de la de un cliente salvo por el nombre.",
+            cfg.database
+        );
         let base = quote_ident(&cfg.database);
         let mut maestra = cfg.clone();
         maestra.database = "master".into();

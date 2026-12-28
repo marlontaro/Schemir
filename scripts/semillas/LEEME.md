@@ -91,7 +91,23 @@ docker run -d --name schemir-mysql -p 3307:3306  -e MYSQL_ROOT_PASSWORD=<clave> 
 docker run -d --name schemir-maria -p 3308:3306  -e MARIADB_ROOT_PASSWORD=<clave> mariadb:11.8
 docker run -d --name schemir-pg96  -p 54396:5432 -e POSTGRES_PASSWORD=<clave> \
   -e POSTGRES_HOST_AUTH_METHOD=md5 postgres:9.6
+docker run -d --name schemir-mssql -p 14333:1433 -e ACCEPT_EULA=Y \
+  -e MSSQL_SA_PASSWORD=<clave> -e MSSQL_PID=Developer \
+  mcr.microsoft.com/mssql/server:2022-latest
 ```
+
+El de SQL Server pide dos cosas que los demás no: aceptar la licencia con
+`ACCEPT_EULA=Y`, y una contraseña que cumpla su política —ocho caracteres y
+mezcla de mayúscula, minúscula, dígito y símbolo—, o el contenedor arranca y se
+muere sin más. Tarda unos 15 segundos en responder; está listo cuando
+`docker logs schemir-mssql` dice «SQL Server is now ready for client connections».
+
+Y el **puerto 14333 en vez del 1433 no es un capricho**: con el 1433, que es el
+suyo, el controlador recibe el nombre del servidor a secas y elige el transporte
+como SSMS —memoria compartida si es local—, así que podría acabar hablando con una
+instancia instalada en la máquina en vez de con el contenedor. Con un puerto que
+no es el de fábrica, la cadena de conexión lo escribe y el camino queda forzado a
+TCP contra el contenedor, sin ambigüedad.
 
 El 9.6 va en un puerto raro **a propósito**. Los vecinos del 5432 son los primeros
 que ocupa un PostgreSQL instalado en la máquina, y si uno de ellos responde no
@@ -164,7 +180,8 @@ Los comandos de arriba siguen sirviendo para mirar los datos a mano.
 
 ### Las tablas grandes
 
-`postgres-tabla-grande.sql` y `mysql-tabla-grande.sql` son para la comparación
+`postgres-tabla-grande.sql`, `mysql-tabla-grande.sql` y
+`sqlserver-tabla-grande.sql` son para la comparación
 por pasadas, y están hechas de otra manera: llevan una marca, `SOLO EN B`. El
 lado A se siembra **hasta** la marca y el lado B **entero**, así que los dos
 salen de un mismo archivo y es imposible que se desincronicen. Lo que va después
@@ -193,6 +210,24 @@ Dos cosas de esas semillas no son adorno:
   el empate ni siquiera puede existir. Por eso en la semilla la columna va
   declarada `COLLATE utf8mb4_bin`: así las dos filas conviven y el orden tiene que
   separarlas de verdad, que es lo que se quiere poner a prueba.
+
+  En SQL Server pasa lo mismo y la cura también: la intercalación de fábrica
+  (`SQL_Latin1_General_CP1_CI_AS`) ignora las mayúsculas, así que la columna va
+  declarada `COLLATE Latin1_General_BIN2`.
+
+La de SQL Server lleva además una **tercera** tabla, `dbo.huella`, con la clave
+en `varbinary(16)`, y esa no está por completar la colección. El texto de un
+binario es su hexadecimal y el literal que se vuelve a escribir lleva `0x`
+delante; mientras el lector devolvió el hexadecimal **con** `0x`, el prefijo
+salía duplicado y el guion se caía al aplicarlo (`Msg 102, Incorrect syntax near
+'xECCBC87E…'`). Que esta tabla tenga filas cambiadas, que faltan y que sobran
+obliga a escribir las tres clases de sentencia contra una clave binaria.
+
+Y por eso la prueba de `dbo.huella` no se queda en contar: **aplica** el guion al
+lado B y vuelve a comparar exigiendo 0/0/0. Hace falta porque las cuentas no
+bastan —con el fallo puesto de vuelta a propósito, las tres comprobaciones de
+cuentas pasaban y solo saltaba esta—. Leer bien y volver a escribir bien son dos
+cosas distintas.
 
 ## Correr las pruebas
 
@@ -237,6 +272,8 @@ SCHEMIR_PG_HOST=127.0.0.1 SCHEMIR_PG_PORT=5433 SCHEMIR_PG_USER=postgres \
 SCHEMIR_PG_PASS=<clave> \
 SCHEMIR_MYSQL_HOST=127.0.0.1 SCHEMIR_MYSQL_PORT=3307 SCHEMIR_MYSQL_USER=root \
 SCHEMIR_MYSQL_PASS=<clave> \
+SCHEMIR_MSSQL_HOST=127.0.0.1 SCHEMIR_MSSQL_PORT=14333 SCHEMIR_MSSQL_USER=sa \
+SCHEMIR_MSSQL_PASS=<clave> \
   cargo test --release millones_de_filas -- --ignored --nocapture
 ```
 
@@ -245,6 +282,15 @@ calcula a mano y sin optimizar, y lo que se quiere medir es lo que va a tardar l
 app, que se compila en release. `--nocapture` es para ver los tiempos, que la
 prueba imprime.
 
-Las bases se llaman `grande_a` y `grande_b`, y se pueden cambiar con
-`SCHEMIR_PG_GRANDE_A` y compañía. **Ojo**: la prueba las TIRA y las vuelve a
-crear, así que no se les debe poner el nombre de una base que importe.
+Las bases se llaman `schemir_grande_a` y `schemir_grande_b`, y se pueden cambiar
+con `SCHEMIR_PG_GRANDE_A` y compañía.
+
+**El prefijo `schemir_` es obligatorio y no es decoración.** La prueba echa a
+todo el mundo de esas bases y las TIRA para rehacerlas desde cero, el servidor lo
+dicen unas variables de entorno y los nombres otras dos, así que nada impide
+apuntar esto a una máquina que tenga bases de verdad. Lo único que separaba una
+siembra de un desastre era que el nombre estuviera bien escrito. Ahora un nombre
+sin el prefijo hace fallar la prueba **antes** de mandar nada al servidor.
+
+Los tres motores van en bloques independientes: el que no tenga servidor se salta
+diciéndolo, y no se lleva por delante a los otros dos.

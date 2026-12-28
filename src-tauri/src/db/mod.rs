@@ -371,6 +371,21 @@ mod tests {
             .split_once(MARCA)
             .unwrap_or_else(|| panic!("la semilla {ruta} tiene que llevar la marca «{MARCA}»"));
 
+        // GUARDIA, la misma que `sqlserver::tests::prepara_escenario` y por el
+        // mismo motivo: debajo se TIRAN las dos bases, el servidor lo dicen unas
+        // variables de entorno y los nombres se pueden cambiar con otras dos, así
+        // que nada impide apuntar esto a una máquina con bases de verdad. Lo
+        // único que separa una siembra de un desastre es el nombre, y salta
+        // ANTES de mandar nada.
+        for base in [&a.database, &b.database] {
+            assert!(
+                base.starts_with("schemir_"),
+                "«{base}» no empieza por «schemir_», así que esta prueba se niega a \
+                 tirarla: rehace la base desde cero y no hay forma de distinguir \
+                 una base de prueba de la de un cliente salvo por el nombre."
+            );
+        }
+
         // Las bases se crean desde una conexión que NO sea a ellas: no se puede
         // tirar una base a la que se está conectado. Y cada sentencia va en su
         // propia llamada porque PostgreSQL no deja un DROP DATABASE dentro de un
@@ -378,11 +393,30 @@ mod tests {
         let mut raiz = a.clone();
         raiz.database = match a.engine {
             EngineKind::Postgres => "postgres".to_string(),
+            EngineKind::SqlServer => "master".to_string(),
             _ => String::new(),
         };
         for base in [&a.database, &b.database] {
-            for stmt in [format!("DROP DATABASE IF EXISTS {base}"), format!("CREATE DATABASE {base}")] {
-                apply_script(&raiz, &stmt).await.unwrap_or_else(|e| panic!("«{stmt}»: {e}"));
+            // SQL Server va aparte en las dos cosas. Primero, el `IF DB_ID(...)`
+            // en vez de `DROP DATABASE IF EXISTS`: lo segundo existe desde 2016,
+            // pero no echa a quien esté dentro, y una conexión viva de una pasada
+            // anterior deja el DROP colgado. Y segundo, estas sentencias NO
+            // pueden ir por `apply_script`, que las envuelve en una transacción:
+            // `CREATE DATABASE` dentro de una no se admite.
+            if matches!(a.engine, EngineKind::SqlServer) {
+                for stmt in [
+                    format!("IF DB_ID('{base}') IS NOT NULL ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"),
+                    format!("IF DB_ID('{base}') IS NOT NULL DROP DATABASE [{base}]"),
+                    format!("CREATE DATABASE [{base}]"),
+                ] {
+                    sqlserver::consulta(&raiz, &stmt)
+                        .await
+                        .unwrap_or_else(|e| panic!("«{stmt}»: {e}"));
+                }
+            } else {
+                for stmt in [format!("DROP DATABASE IF EXISTS {base}"), format!("CREATE DATABASE {base}")] {
+                    apply_script(&raiz, &stmt).await.unwrap_or_else(|e| panic!("«{stmt}»: {e}"));
+                }
             }
         }
         apply_script(a, hasta_la_marca).await.expect("sembrando el lado A");
@@ -442,6 +476,52 @@ mod tests {
         assert_eq!(cmp.equal, e.iguales, "filas iguales");
     }
 
+    /// Aplica a B el guion que escribió la comparación y vuelve a comparar: los
+    /// dos lados tienen que quedar IGUALES.
+    ///
+    /// **Por qué hace falta aparte de `comprueba`.** Aquella solo mira las
+    /// cuentas, y las cuentas salen bien aunque los literales que se escriben
+    /// estén mal: son dos cosas distintas, leer y volver a escribir. El caso que
+    /// lo demostró fue el de las claves binarias en SQL Server, donde el `0x`
+    /// salía dos veces y el guion se caía al aplicarlo con «Incorrect syntax
+    /// near 'x…'». Está medido: con el fallo puesto de vuelta a propósito, las
+    /// TRES comprobaciones de cuentas pasaban —5/3/7, 0/0/3 y 2/1/4, exactas— y
+    /// solo saltaba esta. Es decir, `comprueba` por sí sola lo daba por bueno.
+    async fn aplica_y_comprueba_que_quedan_iguales(
+        izq: &ConnectionConfig,
+        der: &ConnectionConfig,
+        tabla: &str,
+        d: Dialect,
+    ) {
+        let (fi, _) = read_table_shape(izq, tabla).await.expect("la forma de A");
+        let (fd, _) = read_table_shape(der, tabla).await.expect("la forma de B");
+        let cmp = compare_table_data_paged(izq, der, tabla, fi, fd, d)
+            .await
+            .expect("la comparación por pasadas");
+        assert!(!cmp.dml.trim().is_empty(), "«{tabla}»: no escribió ningún guion");
+        assert!(!cmp.dml_truncated, "«{tabla}»: el guion salió cortado, la prueba no valdría");
+
+        apply_script(der, &cmp.dml)
+            .await
+            .unwrap_or_else(|e| panic!("«{tabla}»: aplicando el guion a B: {e}\n{}", cmp.dml));
+
+        let (fi, _) = read_table_shape(izq, tabla).await.expect("la forma de A, otra vez");
+        let (fd, _) = read_table_shape(der, tabla).await.expect("la forma de B, otra vez");
+        let otra = compare_table_data_paged(izq, der, tabla, fi, fd, d)
+            .await
+            .expect("la segunda comparación");
+        println!(
+            "  {tabla} -> tras aplicar: solo A {}, solo B {}, distintas {}",
+            otra.only_in_left, otra.only_in_right, otra.different
+        );
+        // Lo que de verdad se exige. Si un literal estuviera mal escrito, el
+        // motor se habria quejado arriba... o no, que es justo el caso malo: una
+        // sentencia que no casa con nada se aplica sin error y no cambia nada.
+        assert_eq!(otra.only_in_left, 0, "«{tabla}»: B sigue sin filas que A tiene");
+        assert_eq!(otra.only_in_right, 0, "«{tabla}»: a B le siguen sobrando filas");
+        assert_eq!(otra.different, 0, "«{tabla}»: siguen quedando filas distintas");
+    }
+
     /// Una tabla de millones de filas se compara entera y sin saltarse ninguna.
     ///
     /// Se salta sola, diciendo por qué, si no hay servidor sembrado. Lo que hace
@@ -449,72 +529,129 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn una_tabla_de_millones_de_filas_se_compara_entera() {
-        let Some((a, b)) = dos_bases(
+        // Cada motor en su propio bloque, y ninguno corta a los demas. Antes el
+        // primero que faltara hacia `return` y se llevaba por delante a los otros
+        // dos, asi que con solo SQL Server a mano no habia forma de probar SQL
+        // Server.
+
+        // ---------------- PostgreSQL ----------------
+        if let Some((a, b)) = dos_bases(
             "SCHEMIR_PG",
             EngineKind::Postgres,
-            &std::env::var("SCHEMIR_PG_GRANDE_A").unwrap_or_else(|_| "grande_a".into()),
-            &std::env::var("SCHEMIR_PG_GRANDE_B").unwrap_or_else(|_| "grande_b".into()),
-        ) else {
+            &std::env::var("SCHEMIR_PG_GRANDE_A").unwrap_or_else(|_| "schemir_grande_a".into()),
+            &std::env::var("SCHEMIR_PG_GRANDE_B").unwrap_or_else(|_| "schemir_grande_b".into()),
+        ) {
+            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-tabla-grande.sql")).await;
+            println!("PostgreSQL:");
+            comprueba(
+                &a,
+                &b,
+                Dialect::Postgres,
+                &Esperado { tabla: "public.movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 2_999_988 },
+            )
+            .await;
+            // La de las mayusculas va aparte: lo que prueba no es el tamano, es que
+            // el orden no empate. 'COD1' y 'cod1' son la misma clave para una
+            // intercalacion que ignore mayusculas, y hay 75 000 parejas repartidas
+            // por todas las paginas.
+            comprueba(
+                &a,
+                &b,
+                Dialect::Postgres,
+                &Esperado { tabla: "public.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+            )
+            .await;
+        } else {
             println!("sin SCHEMIR_PG_HOST: no hay PostgreSQL sembrado, se salta");
-            return;
-        };
+        }
 
-        siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/postgres-tabla-grande.sql")).await;
-        println!("PostgreSQL:");
-        comprueba(
-            &a,
-            &b,
-            Dialect::Postgres,
-            &Esperado { tabla: "public.movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 2_999_988 },
-        )
-        .await;
-        // La de las mayusculas va aparte: lo que prueba no es el tamano, es que
-        // el orden no empate. 'COD1' y 'cod1' son la misma clave para una
-        // intercalacion que ignore mayusculas, y hay 75 000 parejas repartidas
-        // por todas las paginas.
-        comprueba(
-            &a,
-            &b,
-            Dialect::Postgres,
-            &Esperado { tabla: "public.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
-        )
-        .await;
-
-        let Some((a, b)) = dos_bases(
+        // ---------------- MySQL / MariaDB ----------------
+        if let Some((a, b)) = dos_bases(
             "SCHEMIR_MYSQL",
             EngineKind::MySql,
-            &std::env::var("SCHEMIR_MYSQL_GRANDE_A").unwrap_or_else(|_| "grande_a".into()),
-            &std::env::var("SCHEMIR_MYSQL_GRANDE_B").unwrap_or_else(|_| "grande_b".into()),
-        ) else {
+            &std::env::var("SCHEMIR_MYSQL_GRANDE_A").unwrap_or_else(|_| "schemir_grande_a".into()),
+            &std::env::var("SCHEMIR_MYSQL_GRANDE_B").unwrap_or_else(|_| "schemir_grande_b".into()),
+        ) {
+            // Sin calificar a proposito. En MySQL el «esquema» ES la base, asi que
+            // «schemir_grande_a.movimiento» haria que los DOS lados leyeran de
+            // schemir_grande_a y la comparacion no compararia nada. Sin prefijo,
+            // cada lector usa la base de SU conexion, que es lo que aqui hace falta.
+            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-tabla-grande.sql")).await;
+            println!("MySQL:");
+            comprueba(
+                &a,
+                &b,
+                Dialect::MySql,
+                &Esperado { tabla: "movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 999_988 },
+            )
+            .await;
+            // Y aqui la clave va declarada `COLLATE utf8mb4_bin` a proposito. Con la
+            // intercalacion por defecto de MySQL, 'COD1' y 'cod1' son la MISMA clave y
+            // la propia PRIMARY KEY rechaza la pareja, asi que el empate no podria
+            // existir. Declarada binaria, las dos filas conviven; y si la paginacion
+            // ordenara por la intercalacion de la conexion, empatarian y el corte
+            // entre dos paginas podria saltarse o repetir una fila.
+            comprueba(
+                &a,
+                &b,
+                Dialect::MySql,
+                &Esperado { tabla: "etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+            )
+            .await;
+        } else {
             println!("sin SCHEMIR_MYSQL_HOST: no hay MySQL sembrado, se salta esa parte");
-            return;
-        };
+        }
 
-        // Sin calificar a proposito. En MySQL el «esquema» ES la base, asi que
-        // «grande_a.movimiento» haria que los DOS lados leyeran de grande_a y la
-        // comparacion no compararia nada. Sin prefijo, cada lector usa la base de
-        // SU conexion, que es lo que aqui hace falta.
-        siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-tabla-grande.sql")).await;
-        println!("MySQL:");
-        comprueba(
-            &a,
-            &b,
-            Dialect::MySql,
-            &Esperado { tabla: "movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 999_988 },
-        )
-        .await;
-        // Y aqui la clave va declarada `COLLATE utf8mb4_bin` a proposito. Con la
-        // intercalacion por defecto de MySQL, 'COD1' y 'cod1' son la MISMA clave y
-        // la propia PRIMARY KEY rechaza la pareja, asi que el empate no podria
-        // existir. Declarada binaria, las dos filas conviven; y si la paginacion
-        // ordenara por la intercalacion de la conexion, empatarian y el corte
-        // entre dos paginas podria saltarse o repetir una fila.
-        comprueba(
-            &a,
-            &b,
-            Dialect::MySql,
-            &Esperado { tabla: "etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
-        )
-        .await;
+        // ---------------- SQL Server ----------------
+        if let Some((a, b)) = dos_bases(
+            "SCHEMIR_MSSQL",
+            EngineKind::SqlServer,
+            &std::env::var("SCHEMIR_MSSQL_GRANDE_A").unwrap_or_else(|_| "schemir_grande_a".into()),
+            &std::env::var("SCHEMIR_MSSQL_GRANDE_B").unwrap_or_else(|_| "schemir_grande_b".into()),
+        ) {
+            siembra(&a, &b, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlserver-tabla-grande.sql")).await;
+            println!("SQL Server:");
+            comprueba(
+                &a,
+                &b,
+                Dialect::SqlServer,
+                &Esperado { tabla: "dbo.movimiento", solo_a: 5, solo_b: 3, distintas: 7, iguales: 999_988 },
+            )
+            .await;
+            // La intercalacion de fabrica de SQL Server
+            // (SQL_Latin1_General_CP1_CI_AS) ignora las mayusculas, asi que la
+            // columna va declarada `COLLATE Latin1_General_BIN2`: sin eso la propia
+            // PRIMARY KEY rechazaria la pareja 'COD1'/'cod1' y el empate que esto
+            // prueba no podria ni existir. Mismo caso que MySQL.
+            comprueba(
+                &a,
+                &b,
+                Dialect::SqlServer,
+                &Esperado { tabla: "dbo.etiqueta", solo_a: 0, solo_b: 0, distintas: 3, iguales: 149_997 },
+            )
+            .await;
+            // Y la de clave BINARIA, que es la que de verdad hacia falta. El texto
+            // de un binario es su hexadecimal, y el literal que se vuelve a escribir
+            // lleva `0x` delante; cuando el lector devolvia el hexadecimal CON `0x`
+            // el prefijo salia dos veces y SQL Server NO se quejaba —lee `0x0` como
+            // el byte 0x00 y toma el resto por alias—, asi que un DELETE por clave
+            // binaria no casaba con nada y la sincronizacion decia que habia ido
+            // bien. Que aqui sobren filas en A obliga a escribir ese DELETE.
+            comprueba(
+                &a,
+                &b,
+                Dialect::SqlServer,
+                &Esperado { tabla: "dbo.huella", solo_a: 2, solo_b: 1, distintas: 4, iguales: 149_994 },
+            )
+            .await;
+            // Y aqui se aplica de verdad: las tres clases de sentencia tocan la
+            // clave binaria —el INSERT de las dos que faltan, el DELETE de la que
+            // sobra y el WHERE de las cuatro cambiadas—, asi que un literal mal
+            // escrito se ve aqui: o el motor rechaza el guion, o al volver a
+            // comparar siguen saliendo diferencias.
+            aplica_y_comprueba_que_quedan_iguales(&a, &b, "dbo.huella", Dialect::SqlServer).await;
+        } else {
+            println!("sin SCHEMIR_MSSQL_HOST: no hay SQL Server sembrado, se salta esa parte");
+        }
     }
 }

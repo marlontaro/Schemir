@@ -886,6 +886,60 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### SQL Server también lee por pasadas, y por el camino salió un fallo
+
+La comparación por pasadas llevaba desde que se escribió sin correr **ni una vez** contra un
+SQL Server. El motivo que figuraba aquí era que la instancia local de desarrollo no acepta
+TCP, y ese motivo **estaba mal**: en Windows `consulta()` prefiere ODBC, y ODBC contra una
+instancia local entra por memoria compartida igual que SSMS. Nunca hizo falta TCP. Lo que
+hacía falta era escribir la semilla y el tramo de la prueba, que es código, no configuración.
+
+**Medido**, con un SQL Server 2022 en Docker y las cuentas exigidas al número:
+
+| Tabla | Filas | Resultado | Tiempo |
+|---|---|---|---|
+| `dbo.movimiento` | 1 000 000 | 5 / 3 / 7 / 999 988, exacto | 13,5 s |
+| `dbo.etiqueta` | 150 000 | 0 / 0 / 3 / 149 997, exacto | 1,6 s |
+| `dbo.huella` (clave binaria) | 150 000 | 2 / 1 / 4 / 149 994, exacto | 1,8 s |
+
+Y los otros dos motores, vueltos a medir en la misma pasada porque el cambio toca código
+compartido: PostgreSQL 17 con 3 000 000 de filas en 17,5 s y MySQL 8.4 con 1 000 000 en 6,6 s,
+los dos exactos. La suite entera contra los tres servidores: **82 pruebas, 0 fallos**.
+
+**El fallo.** El lector pedía los binarios con `CONVERT(…, 1)`, que devuelve el hexadecimal
+**con `0x` delante**. Pero el `0x` lo pone ya el generador del núcleo —está dicho en el
+comentario de la propia función, tres líneas más arriba—, así que el prefijo salía dos veces.
+Dos consecuencias muy distintas:
+
+- **Al aplicar**, el guion se cae entero: `Msg 102, Incorrect syntax near 'xECCBC87E…'`. Una
+  tabla con clave binaria no se podía sincronizar. Ruidoso, pero roto.
+- **Al comparar contra otro motor**, no se entera nadie. PostgreSQL devuelve
+  `upper(encode(…,'hex'))` y MySQL `UPPER(HEX())`, los dos sin prefijo, así que filas
+  idénticas salían como **distintas** sin un solo error. Esa es la mitad callada.
+
+La cura es el estilo 2, que da el mismo hexadecimal sin prefijo. Dos pruebas fijaban el estilo
+viejo; una de ellas con el comentario «el binario como `0x…`, que es como se vuelve a escribir
+en el script», que es exactamente el contrato que el código rompía.
+
+**Lo que de verdad lo cazó.** Las cuentas no bastaban: con el fallo puesto de vuelta a
+propósito, las tres comprobaciones de cuentas **pasaban** —5/3/7, 0/0/3 y 2/1/4, exactas— y el
+único que saltaba era un paso nuevo que aplica el guion a B y vuelve a comparar exigiendo
+0/0/0. Leer bien y volver a escribir bien son dos cosas distintas, y hasta ahora solo se
+comprobaba la primera.
+
+**Y una mina quitada.** `prepara_escenario` y `siembra` echan a todo el mundo de la base y la
+tiran (`SET SINGLE_USER WITH ROLLBACK IMMEDIATE` + `DROP DATABASE`). El servidor lo dicen unas
+variables de entorno, así que nada impedía apuntar las pruebas a una máquina con bases de
+verdad —en la de desarrollo de este proyecto conviven las dos cosas— y lo único que separaba
+una siembra de un desastre era que el nombre estuviera bien escrito. Ahora los dos caminos
+exigen el prefijo `schemir_` y fallan **antes** de mandar nada. Tiene prueba, y a propósito sin
+`#[ignore]`: salta sin servidor, así que el día que alguien la quite se pone rojo en cualquier
+máquina.
+
+De paso, los tres motores de la prueba grande van ahora en bloques independientes. Antes el
+primero que faltara hacía `return` y se llevaba por delante a los otros dos, así que con solo
+SQL Server a mano no había forma de probar SQL Server.
+
 ### Las tablas de millones de filas ya se comparan
 
 Hasta ahora, pasar de 100 000 filas era rendirse: el lector devolvía la tabla marcada y la
@@ -1826,16 +1880,9 @@ corregir, solo algo que saber.
 
 ## ⚠️ Pendiente de verificar
 
-- **La comparación por pasadas contra SQL Server y SQLite.** Contra PostgreSQL 17 y MySQL 8.4
-  ya está medida y las cuentas salen exactas (está arriba). Contra SQL Server no se ha podido
-  probar porque la instancia local no acepta TCP: su paginación —el `TOP (n)`, la columna
-  calificada y el literal sin tipo— no ha corrido **nunca**. Lo único que la respalda es que
-  esa misma forma, en PostgreSQL y en MySQL, pasa de recorrer la tabla entera a usar el índice,
-  y que compila. Contra SQLite tampoco se ha probado, que no pagina pero sí recorre.
-
-  Del `CAST(varbinary(max), …, 1)` para una clave binaria hay que desconfiar el doble: el texto
-  lo escribe `CONVERT(…, 1)` con `0x` delante y se deshace con el mismo estilo, pero eso está
-  leído en la documentación, no visto funcionar.
+- **La comparación por pasadas contra SQLite.** No pagina —su lector ya devuelve las filas de
+  una en una— pero sí recorre, y ese recorrido no se ha probado contra un fichero de millones
+  de filas. Los otros tres motores ya están medidos y con las cuentas exactas (está arriba).
 - **Una clave primaria con NULL en SQLite.** Los otros tres motores no lo permiten —una
   columna de la clave es `NOT NULL` por definición—, pero SQLite sí deja un NULL en una
   columna de clave si la tabla no es `WITHOUT ROWID` ni la columna `INTEGER PRIMARY KEY`. A la
@@ -1878,12 +1925,13 @@ corregir, solo algo que saber.
   partir de filas armadas a mano, y el orden de la consulta también; lo que falta por ver
   es que el servidor devuelva esas columnas como se espera. El índice parcial de SQLite sí
   está comprobado contra una base de verdad.
-- **El lector de FILAS ya está verificado en PostgreSQL, MySQL y MariaDB** (además de
-  SQLite), contra servidores de verdad y con una tabla de los tipos que peor pasan a texto
-  duplicada en dos copias idénticas, de forma que cualquier diferencia delata la lectura.
-  Encontró dos fallos reales, los dos arreglados: el `BIT` de MySQL volvía como bytes
-  crudos —NULL en MySQL, `"?"` en MariaDB— y `money` y los arrays de PostgreSQL se
-  escribían sin comillas en el INSERT. Las semillas están en `scripts/semillas/`.
+- **El lector de FILAS ya está verificado en los cuatro motores**, contra servidores de verdad
+  y con una tabla de los tipos que peor pasan a texto duplicada en dos copias idénticas, de
+  forma que cualquier diferencia delata la lectura. Encontró **tres** fallos reales, los tres
+  arreglados: el `BIT` de MySQL volvía como bytes crudos —NULL en MySQL, `"?"` en MariaDB—,
+  `money` y los arrays de PostgreSQL se escribían sin comillas en el INSERT, y el hexadecimal
+  de un binario en SQL Server salía con el `0x` por duplicado (contado entero más arriba). Las
+  semillas están en `scripts/semillas/`.
 
   **El de SQL Server sigue sin ejecutarse nunca contra un servidor real.** Lo que sí está
   cubierto por tests es dónde está la decisión: el SELECT que arma —que pide cada valor ya
@@ -1958,8 +2006,10 @@ corregir, solo algo que saber.
 ## 🔜 Próximo
 
 - **Volver a medir ODBC contra TCP.** Ver arriba: los números que había son de antes de
-  arreglar el buffer y nadie los ha rehecho. Hace falta un servidor que admita los dos
-  transportes, porque el de desarrollo rechaza el 1433.
+  arreglar el buffer y nadie los ha rehecho. Lo que ya no es un impedimento es el servidor: el
+  SQL Server 2022 en Docker admite los dos transportes, y contra él `los_dos_transportes_leen_lo_mismo`
+  ha corrido por primera vez y pasa, así que la mitad de *corrección* está verificada. Falta la
+  de *velocidad*, que es medir cada camino y comparar; ahora solo hace falta sentarse a hacerlo.
 
 ## 🚀 Funcionalidad grande
 
