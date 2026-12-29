@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::diff::{
-    check_name_key, check_shape, columns_equal, fk_name_key, fk_sig, index_name_key, index_shape,
-    normalize_def,
+    check_name_key, check_shape, columns_equal, fk_name_key, fk_sig, index_name_key, index_shape, normalize_def,
     pair_objects, pk_columns, CompareOptions, DiffStatus,
 };
-use crate::model::{CheckConstraint, Column, Computed, ForeignKey, Identity, Index, Routine, RoutineKind, Grant, Schema, Sequence, Table, Trigger, UserType, UserTypeKind};
+use crate::model::{
+    CheckConstraint, Column, Computed, ForeignKey, Grant, Identity, Index, Routine, RoutineKind, Schema, Sequence,
+    Table, Trigger, UserType, UserTypeKind,
+};
 
 /// Dialecto SQL del destino (determina el entrecomillado y la sintaxis).
 ///
@@ -74,10 +76,7 @@ fn identity_clause(d: Dialect, id: &Identity) -> Option<String> {
             Some(if id.seed == 1 && id.increment == 1 {
                 format!("GENERATED {kind} AS IDENTITY")
             } else {
-                format!(
-                    "GENERATED {kind} AS IDENTITY (START WITH {} INCREMENT BY {})",
-                    id.seed, id.increment
-                )
+                format!("GENERATED {kind} AS IDENTITY (START WITH {} INCREMENT BY {})", id.seed, id.increment)
             })
         }
         // El inicio y el incremento no se pueden poner aquí: el primero es una
@@ -95,9 +94,7 @@ fn identity_clause(d: Dialect, id: &Identity) -> Option<String> {
 /// la columna no es la clave primaria o si el tipo no es entero, SQLite no tiene
 /// manera de expresarlo.
 fn sqlite_autoincrement(t: &Table, c: &Column) -> bool {
-    c.identity.is_some()
-        && c.data_type.eq_ignore_ascii_case("integer")
-        && pk_columns(t) == [c.name.clone()]
+    c.identity.is_some() && c.data_type.eq_ignore_ascii_case("integer") && pk_columns(t) == [c.name.clone()]
 }
 
 /// Aviso (como comentario SQL) cuando el destino NO va a poder autogenerar una
@@ -139,10 +136,7 @@ fn identity_note(d: Dialect, t: &Table, c: &Column) -> Option<String> {
 
 /// Todos los avisos de autogeneración de una tabla, uno detrás de otro.
 fn identity_notes(d: Dialect, t: &Table) -> String {
-    sorted_columns(t)
-        .iter()
-        .filter_map(|c| identity_note(d, t, c))
-        .collect()
+    sorted_columns(t).iter().filter_map(|c| identity_note(d, t, c)).collect()
 }
 
 /// Definición de una columna: `[nombre] tipo NULL/NOT NULL [autogeneración] [DEFAULT x]`.
@@ -380,10 +374,7 @@ fn data_loss_guard(d: Dialect, schema: &str, name: &str, reasons: &[String]) -> 
                 "CREATE TEMP TABLE schemir_guard (ok INTEGER CONSTRAINT {} CHECK (ok = 1));",
                 d.quote(&msg)
             );
-            let _ = writeln!(
-                s,
-                "INSERT INTO schemir_guard (ok) SELECT 0 WHERE EXISTS (SELECT 1 FROM {qn});"
-            );
+            let _ = writeln!(s, "INSERT INTO schemir_guard (ok) SELECT 0 WHERE EXISTS (SELECT 1 FROM {qn});");
             let _ = writeln!(s, "DROP TABLE schemir_guard;");
         }
         Dialect::MySql => {
@@ -402,19 +393,13 @@ fn data_loss_guard(d: Dialect, schema: &str, name: &str, reasons: &[String]) -> 
             // NULL en una columna NOT NULL sería solo un aviso y el guardia no
             // frenaría nada. Se guarda el `sql_mode` anterior y se restaura.
             let _ = writeln!(s, "SET @schemir_sql_mode = @@SESSION.sql_mode;");
-            let _ = writeln!(
-                s,
-                "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',STRICT_ALL_TABLES');"
-            );
+            let _ = writeln!(s, "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',STRICT_ALL_TABLES');");
             let _ = writeln!(
                 s,
                 "CREATE TEMPORARY TABLE schemir_guard ({} INT NOT NULL);",
                 d.quote("Schemir: posible perdida de datos")
             );
-            let _ = writeln!(
-                s,
-                "INSERT INTO schemir_guard SELECT NULL FROM {qn} LIMIT 1;"
-            );
+            let _ = writeln!(s, "INSERT INTO schemir_guard SELECT NULL FROM {qn} LIMIT 1;");
             let _ = writeln!(s, "DROP TEMPORARY TABLE schemir_guard;");
             let _ = writeln!(s, "SET SESSION sql_mode = @schemir_sql_mode;");
         }
@@ -521,7 +506,10 @@ fn primary_key_change(d: Dialect, src: &Table, tgt: &Table) -> Option<String> {
                 writeln!(sql, "ALTER TABLE {qn} DROP PRIMARY KEY;")
             }
             (_, Some(n)) => writeln!(sql, "ALTER TABLE {qn} DROP CONSTRAINT {};", d.quote(n)),
-            (_, None) => writeln!(sql, "-- (!) No se conoce el nombre de la PK actual de {qn}: suéltala a mano antes de crear la nueva."),
+            (_, None) => writeln!(
+                sql,
+                "-- (!) No se conoce el nombre de la PK actual de {qn}: suéltala a mano antes de crear la nueva."
+            ),
         };
     }
     if !spk.is_empty() {
@@ -550,11 +538,7 @@ fn create_table(d: Dialect, t: &Table, o: &CompareOptions) -> String {
         if d == Dialect::Sqlite && sqlite_autoincrement(t, c) {
             // NOT NULL es implícito: un «integer primary key» de SQLite es alias
             // de `rowid` y nunca es nulo.
-            parts.push(format!(
-                "    {} {} PRIMARY KEY AUTOINCREMENT",
-                d.quote(&c.name),
-                col_type(d, c, o)
-            ));
+            parts.push(format!("    {} {} PRIMARY KEY AUTOINCREMENT", d.quote(&c.name), col_type(d, c, o)));
         } else {
             parts.push(format!("    {}", column_ddl(d, c, o)));
         }
@@ -629,8 +613,7 @@ fn alter_table(
     risks: &mut Vec<String>,
 ) {
     let qn = d.qname(&src.schema, &src.name);
-    let tgt_cols: BTreeMap<&str, &Column> =
-        tgt.columns.iter().map(|c| (c.name.as_str(), c)).collect();
+    let tgt_cols: BTreeMap<&str, &Column> = tgt.columns.iter().map(|c| (c.name.as_str(), c)).collect();
     let src_names: BTreeSet<&str> = src.columns.iter().map(|c| c.name.as_str()).collect();
 
     // Columnas a agregar o modificar (recorremos las de A en orden).
@@ -687,10 +670,7 @@ fn alter_table(
                 // para el cambio peligroso que viniera detras.
                 let ensancha = crate::types::type_widens(d, &t.data_type, &tipo_nuevo);
                 if type_changed && !calculada && !ensancha && d != Dialect::Sqlite {
-                    risks.push(format!(
-                        "cambia el tipo de «{}» ({} → {})",
-                        c.name, t.data_type, tipo_nuevo
-                    ));
+                    risks.push(format!("cambia el tipo de «{}» ({} → {})", c.name, t.data_type, tipo_nuevo));
                 }
                 // Que una columna empiece o deje de autogenerarse es un cambio
                 // aparte, y cada motor lo trata muy distinto: PostgreSQL lo hace
@@ -730,11 +710,7 @@ fn alter_table(
 
                 match d {
                     Dialect::SqlServer => {
-                        let _ = writeln!(
-                            out,
-                            "ALTER TABLE {qn} ALTER COLUMN {col} {tipo_nuevo} {};",
-                            null_kw(c)
-                        );
+                        let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} {tipo_nuevo} {};", null_kw(c));
                         if identity_changed {
                             let _ = writeln!(
                                 out,
@@ -792,13 +768,22 @@ fn alter_table(
                                 (Some(before), Some(after)) => {
                                     if before.always != after.always {
                                         let kind = if after.always { "ALWAYS" } else { "BY DEFAULT" };
-                                        let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} SET GENERATED {kind};");
+                                        let _ =
+                                            writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} SET GENERATED {kind};");
                                     }
                                     if before.seed != after.seed {
-                                        let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} SET START WITH {};", after.seed);
+                                        let _ = writeln!(
+                                            out,
+                                            "ALTER TABLE {qn} ALTER COLUMN {col} SET START WITH {};",
+                                            after.seed
+                                        );
                                     }
                                     if before.increment != after.increment {
-                                        let _ = writeln!(out, "ALTER TABLE {qn} ALTER COLUMN {col} SET INCREMENT BY {};", after.increment);
+                                        let _ = writeln!(
+                                            out,
+                                            "ALTER TABLE {qn} ALTER COLUMN {col} SET INCREMENT BY {};",
+                                            after.increment
+                                        );
                                     }
                                 }
                                 (None, None) => {}
@@ -1003,13 +988,7 @@ fn order_routines<'a>(rs: &[(&'a str, &'a Routine)]) -> Vec<(&'a str, &'a Routin
 /// vista puede llamar a una funcion y un procedimiento leer de una vista.
 /// Ordenar cada categoria por su lado dejaria la funcion detras de la vista que
 /// la usa, que es exactamente el fallo que se venia a arreglar.
-fn routine_units_all(
-    d: Dialect,
-    source: &Schema,
-    target: &Schema,
-    o: &CompareOptions,
-    units: &mut Vec<ScriptUnit>,
-) {
+fn routine_units_all(d: Dialect, source: &Schema, target: &Schema, o: &CompareOptions, units: &mut Vec<ScriptUnit>) {
     use DiffStatus::*;
     const SECTION: &str = "Vistas / Procedimientos / Funciones";
 
@@ -1031,8 +1010,7 @@ fn routine_units_all(
         return;
     }
 
-    let tgt_by_name: BTreeMap<String, &Routine> =
-        tgt.iter().map(|(_, r)| (r.qualified_name(), *r)).collect();
+    let tgt_by_name: BTreeMap<String, &Routine> = tgt.iter().map(|(_, r)| (r.qualified_name(), *r)).collect();
     let src_names: BTreeSet<String> = src.iter().map(|(_, r)| r.qualified_name()).collect();
 
     // Crear (nuevas en A) o recrear (distintas): DROP + CREATE, de abajo arriba.
@@ -1040,7 +1018,13 @@ fn routine_units_all(
         match tgt_by_name.get(&r.qualified_name()) {
             None => units.push(ScriptUnit::new(label, r.qualified_name(), OnlyInLeft, SECTION, create_routine(d, r))),
             Some(t) if normalize_def(&r.definition, o) != normalize_def(&t.definition, o) => {
-                units.push(ScriptUnit::new(label, r.qualified_name(), Different, SECTION, format!("{}\n{}", drop_routine(d, t), create_routine(d, r))));
+                units.push(ScriptUnit::new(
+                    label,
+                    r.qualified_name(),
+                    Different,
+                    SECTION,
+                    format!("{}\n{}", drop_routine(d, t), create_routine(d, r)),
+                ));
             }
             _ => {}
         }
@@ -1068,7 +1052,13 @@ fn trigger_units(d: Dialect, source: &[Trigger], target: &[Trigger], o: &Compare
         match tgt.get(k) {
             None => units.push(ScriptUnit::new("Disparador", k.clone(), OnlyInLeft, SECTION, create_trigger(d, t))),
             Some(tt) if normalize_def(&t.definition, o) != normalize_def(&tt.definition, o) => {
-                units.push(ScriptUnit::new("Disparador", k.clone(), Different, SECTION, format!("{}\n{}", drop_trigger(d, tt), create_trigger(d, t))));
+                units.push(ScriptUnit::new(
+                    "Disparador",
+                    k.clone(),
+                    Different,
+                    SECTION,
+                    format!("{}\n{}", drop_trigger(d, tt), create_trigger(d, t)),
+                ));
             }
             _ => {}
         }
@@ -1190,10 +1180,7 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     let incl = if idx.include.is_empty() || !matches!(d, Dialect::SqlServer | Dialect::Postgres) {
         String::new()
     } else {
-        format!(
-            " INCLUDE ({})",
-            idx.include.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", ")
-        )
+        format!(" INCLUDE ({})", idx.include.iter().map(|c| d.quote(c)).collect::<Vec<_>>().join(", "))
     };
     // Y el filtro lo tienen los tres menos MySQL. Va tal cual lo dio el motor:
     // reescribirlo seria arriesgarse a cambiar que filas cubre.
@@ -1205,8 +1192,18 @@ fn create_index(d: Dialect, idx: &Index) -> String {
     };
 
     match d {
-        Dialect::Sqlite => format!("{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.quote(table), cols),
-        _ => format!("{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};", d.quote(&idx.name), d.qname(schema, table), cols),
+        Dialect::Sqlite => format!(
+            "{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};",
+            d.quote(&idx.name),
+            d.quote(table),
+            cols
+        ),
+        _ => format!(
+            "{aviso_prefijo}CREATE {uniq}INDEX {} ON {} ({}){incl}{filtro};",
+            d.quote(&idx.name),
+            d.qname(schema, table),
+            cols
+        ),
     }
 }
 
@@ -1214,7 +1211,9 @@ fn drop_index(d: Dialect, idx: &Index) -> String {
     let (schema, table) = split_qualified(&idx.table);
     match d {
         // Ninguno de los dos admite IF EXISTS aquí, y ambos exigen la tabla.
-        Dialect::SqlServer | Dialect::MySql => format!("DROP INDEX {} ON {};", d.quote(&idx.name), d.qname(schema, table)),
+        Dialect::SqlServer | Dialect::MySql => {
+            format!("DROP INDEX {} ON {};", d.quote(&idx.name), d.qname(schema, table))
+        }
         Dialect::Postgres => format!("DROP INDEX IF EXISTS {};", d.qname(schema, &idx.name)),
         Dialect::Sqlite => format!("DROP INDEX IF EXISTS {};", d.quote(&idx.name)),
     }
@@ -1241,11 +1240,15 @@ fn create_sequence(d: Dialect, q: &Sequence) -> String {
     let _ = write!(s, "\n    START WITH {}", q.start);
     let _ = write!(s, "\n    INCREMENT BY {}", q.increment);
     match &q.min_value {
-        Some(v) => { let _ = write!(s, "\n    MINVALUE {v}"); }
+        Some(v) => {
+            let _ = write!(s, "\n    MINVALUE {v}");
+        }
         None => s.push_str("\n    NO MINVALUE"),
     }
     match &q.max_value {
-        Some(v) => { let _ = write!(s, "\n    MAXVALUE {v}"); }
+        Some(v) => {
+            let _ = write!(s, "\n    MAXVALUE {v}");
+        }
         None => s.push_str("\n    NO MAXVALUE"),
     }
     s.push_str(if q.cycle { "\n    CYCLE" } else { "\n    NO CYCLE" });
@@ -1413,12 +1416,7 @@ fn add_grant(d: Dialect, g: &Grant) -> String {
     // `WITH GRANT OPTION` se escribe igual en los tres motores que la tienen.
     // SQLite no tiene permisos: no hay usuarios, el permiso es el del archivo.
     let con = if g.with_grant && d != Dialect::Sqlite { " WITH GRANT OPTION" } else { "" };
-    format!(
-        "GRANT {}{} TO {}{con};",
-        g.privilege.to_uppercase(),
-        grant_target(d, g),
-        grantee(d, &g.grantee)
-    )
+    format!("GRANT {}{} TO {}{con};", g.privilege.to_uppercase(), grant_target(d, g), grantee(d, &g.grantee))
 }
 
 /// El `REVOKE`, siempre COMENTADO.
@@ -1431,12 +1429,7 @@ fn add_grant(d: Dialect, g: &Grant) -> String {
 /// saberlo. Se escribe, para que se vea, y se deja comentado para que lo
 /// descomente quien sí lo sabe.
 fn revoke_grant(d: Dialect, g: &Grant) -> String {
-    format!(
-        "-- REVOKE {}{} FROM {};",
-        g.privilege.to_uppercase(),
-        grant_target(d, g),
-        grantee(d, &g.grantee)
-    )
+    format!("-- REVOKE {}{} FROM {};", g.privilege.to_uppercase(), grant_target(d, g), grantee(d, &g.grantee))
 }
 
 fn add_fk(d: Dialect, fk: &ForeignKey) -> String {
@@ -1528,7 +1521,10 @@ fn same_index(a: &Index, b: &Index, o: &CompareOptions) -> bool {
         && (o.ignore_index_extras || (a.include == b.include && a.filter == b.filter))
 }
 fn same_fk(a: &ForeignKey, b: &ForeignKey) -> bool {
-    a.from_table == b.from_table && a.from_columns == b.from_columns && a.to_table == b.to_table && a.to_columns == b.to_columns
+    a.from_table == b.from_table
+        && a.from_columns == b.from_columns
+        && a.to_table == b.to_table
+        && a.to_columns == b.to_columns
 }
 
 // Nota: la sincronización por categorías (índices, claves foráneas y CHECKs)
@@ -1588,12 +1584,7 @@ fn modules_to_refresh<'a>(
     // En SQL Server los identificadores no distinguen mayúsculas, y el catálogo
     // puede devolver una referencia escrita de otra forma: se compara en minúsculas.
     let baja = |s: &str| s.to_lowercase();
-    let modules: Vec<&Routine> = source
-        .views
-        .iter()
-        .chain(&source.procedures)
-        .chain(&source.functions)
-        .collect();
+    let modules: Vec<&Routine> = source.views.iter().chain(&source.procedures).chain(&source.functions).collect();
 
     let mut alcanzados: BTreeSet<String> = changed.iter().map(|t| baja(t)).collect();
     let mut orden: Vec<&Routine> = Vec::new();
@@ -1620,10 +1611,7 @@ fn modules_to_refresh<'a>(
         orden.extend(capa);
     }
 
-    orden
-        .into_iter()
-        .filter(|m| !rewritten.contains(&m.qualified_name()))
-        .collect()
+    orden.into_iter().filter(|m| !rewritten.contains(&m.qualified_name())).collect()
 }
 
 /// `EXECUTE sp_refreshsqlmodule` para un módulo, igual que lo emite SSDT.
@@ -1646,8 +1634,7 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
     use DiffStatus::*;
     let mut units: Vec<ScriptUnit> = Vec::new();
 
-    let tgt_tables: BTreeMap<String, &Table> =
-        target.tables.iter().map(|t| (t.qualified_name(), t)).collect();
+    let tgt_tables: BTreeMap<String, &Table> = target.tables.iter().map(|t| (t.qualified_name(), t)).collect();
     let src_tnames: BTreeSet<String> = source.tables.iter().map(|t| t.qualified_name()).collect();
     // Tablas cuya FORMA cambia en este script: las nuevas y las que cambian de
     // columnas. Son las que dejan con metadatos viejos a quien las referencia.
@@ -1668,7 +1655,13 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                 continue;
             }
             match tgt_tipos.get(&t.qualified_name()) {
-                None => units.push(ScriptUnit::new("Tipo", t.qualified_name(), OnlyInLeft, "Tipos y secuencias", create_user_type(d, t))),
+                None => units.push(ScriptUnit::new(
+                    "Tipo",
+                    t.qualified_name(),
+                    OnlyInLeft,
+                    "Tipos y secuencias",
+                    create_user_type(d, t),
+                )),
                 Some(ti) if *ti != &t.clone() => {
                     // Un tipo no se cambia con un ALTER en ninguno de los dos
                     // motores que los tienen, y soltarlo exige que nadie lo use:
@@ -1695,11 +1688,23 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                 target.sequences.iter().map(|q| (q.qualified_name(), q)).collect();
             for q in &source.sequences {
                 match tgt_seqs.get(&q.qualified_name()) {
-                    None => units.push(ScriptUnit::new("Secuencia", q.qualified_name(), OnlyInLeft, "Tipos y secuencias", create_sequence(d, q))),
+                    None => units.push(ScriptUnit::new(
+                        "Secuencia",
+                        q.qualified_name(),
+                        OnlyInLeft,
+                        "Tipos y secuencias",
+                        create_sequence(d, q),
+                    )),
                     Some(tq) => {
                         let sql = alter_sequence(d, q, tq);
                         if !sql.is_empty() {
-                            units.push(ScriptUnit::new("Secuencia", q.qualified_name(), Different, "Tipos y secuencias", sql));
+                            units.push(ScriptUnit::new(
+                                "Secuencia",
+                                q.qualified_name(),
+                                Different,
+                                "Tipos y secuencias",
+                                sql,
+                            ));
                         }
                     }
                 }
@@ -1712,7 +1717,13 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         for t in &source.tables {
             if !tgt_tables.contains_key(&t.qualified_name()) {
                 reshaped.insert(t.qualified_name());
-                units.push(ScriptUnit::new("Tabla", t.qualified_name(), OnlyInLeft, "Tablas nuevas", create_table(d, t, o)));
+                units.push(ScriptUnit::new(
+                    "Tabla",
+                    t.qualified_name(),
+                    OnlyInLeft,
+                    "Tablas nuevas",
+                    create_table(d, t, o),
+                ));
             }
         }
 
@@ -1757,7 +1768,8 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         // Emparejados por nombre y, los que bautizó el motor, por su forma: así un
         // `UQ__…` con otro sufijo en cada base no se reporta como quitar uno y
         // crear otro. El orden se mantiene por clave, como antes.
-        let mut pares = pair_objects(&source.indexes, &target.indexes, index_name_key, |i| index_shape(i, o), |i| i.system_named);
+        let mut pares =
+            pair_objects(&source.indexes, &target.indexes, index_name_key, |i| index_shape(i, o), |i| i.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(index_key).unwrap_or_default());
         // Una restriccion UNIQUE no se escribe ni se suelta como un indice, y
         // el nombre de la unidad tambien cambia: en la lista de la pantalla
@@ -1771,8 +1783,16 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         let como_restriccion = |i: &Index| i.is_constraint && i.is_unique && i.include.is_empty() && i.filter.is_none();
         for (s, t) in pares {
             match (s, t) {
-                (Some(i), None) if como_restriccion(i) => units.push(ScriptUnit::new("Restricción UNIQUE", index_key(i), OnlyInLeft, "Índices", add_unique(d, i))),
-                (Some(i), None) => units.push(ScriptUnit::new("Índice", index_key(i), OnlyInLeft, "Índices", create_index(d, i))),
+                (Some(i), None) if como_restriccion(i) => units.push(ScriptUnit::new(
+                    "Restricción UNIQUE",
+                    index_key(i),
+                    OnlyInLeft,
+                    "Índices",
+                    add_unique(d, i),
+                )),
+                (Some(i), None) => {
+                    units.push(ScriptUnit::new("Índice", index_key(i), OnlyInLeft, "Índices", create_index(d, i)))
+                }
                 (Some(i), Some(ti)) if !same_index(i, ti, o) => {
                     // Se suelta como lo que es en el DESTINO y se crea como lo
                     // que es en el ORIGEN: justo eso es lo que puede haber
@@ -1780,10 +1800,24 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                     let fuera = if como_restriccion(ti) { drop_unique(d, ti) } else { drop_index(d, ti) };
                     let dentro = if como_restriccion(i) { add_unique(d, i) } else { create_index(d, i) };
                     let etiqueta = if como_restriccion(i) { "Restricción UNIQUE" } else { "Índice" };
-                    units.push(ScriptUnit::new(etiqueta, index_key(i), Different, "Índices", format!("{fuera}\n{dentro}")));
+                    units.push(ScriptUnit::new(
+                        etiqueta,
+                        index_key(i),
+                        Different,
+                        "Índices",
+                        format!("{fuera}\n{dentro}"),
+                    ));
                 }
-                (None, Some(ti)) if como_restriccion(ti) => units.push(ScriptUnit::new("Restricción UNIQUE", index_key(ti), OnlyInRight, "Índices", drop_unique(d, ti))),
-                (None, Some(ti)) => units.push(ScriptUnit::new("Índice", index_key(ti), OnlyInRight, "Índices", drop_index(d, ti))),
+                (None, Some(ti)) if como_restriccion(ti) => units.push(ScriptUnit::new(
+                    "Restricción UNIQUE",
+                    index_key(ti),
+                    OnlyInRight,
+                    "Índices",
+                    drop_unique(d, ti),
+                )),
+                (None, Some(ti)) => {
+                    units.push(ScriptUnit::new("Índice", index_key(ti), OnlyInRight, "Índices", drop_index(d, ti)))
+                }
                 _ => {}
             }
         }
@@ -1791,13 +1825,32 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
 
     // ── Claves foráneas ──
     if o.foreign_keys {
-        let mut pares = pair_objects(&source.foreign_keys, &target.foreign_keys, fk_name_key, fk_sig, |f| f.system_named);
+        let mut pares =
+            pair_objects(&source.foreign_keys, &target.foreign_keys, fk_name_key, fk_sig, |f| f.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(|f| f.name.clone()).unwrap_or_default());
         for (s, t) in pares {
             match (s, t) {
-                (Some(f), None) => units.push(ScriptUnit::new("Clave foránea", f.name.clone(), OnlyInLeft, "Claves foráneas", add_fk(d, f))),
-                (Some(f), Some(tf)) if !same_fk(f, tf) => units.push(ScriptUnit::new("Clave foránea", f.name.clone(), Different, "Claves foráneas", format!("{}\n{}", drop_fk(d, tf), add_fk(d, f)))),
-                (None, Some(tf)) => units.push(ScriptUnit::new("Clave foránea", tf.name.clone(), OnlyInRight, "Claves foráneas", drop_fk(d, tf))),
+                (Some(f), None) => units.push(ScriptUnit::new(
+                    "Clave foránea",
+                    f.name.clone(),
+                    OnlyInLeft,
+                    "Claves foráneas",
+                    add_fk(d, f),
+                )),
+                (Some(f), Some(tf)) if !same_fk(f, tf) => units.push(ScriptUnit::new(
+                    "Clave foránea",
+                    f.name.clone(),
+                    Different,
+                    "Claves foráneas",
+                    format!("{}\n{}", drop_fk(d, tf), add_fk(d, f)),
+                )),
+                (None, Some(tf)) => units.push(ScriptUnit::new(
+                    "Clave foránea",
+                    tf.name.clone(),
+                    OnlyInRight,
+                    "Claves foráneas",
+                    drop_fk(d, tf),
+                )),
                 _ => {}
             }
         }
@@ -1805,13 +1858,33 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
 
     // ── Restricciones CHECK ──
     if o.checks {
-        let mut pares = pair_objects(&source.checks, &target.checks, check_name_key, |c| check_shape(c, o), |c| c.system_named);
+        let mut pares =
+            pair_objects(&source.checks, &target.checks, check_name_key, |c| check_shape(c, o), |c| c.system_named);
         pares.sort_by_key(|(s, t)| s.or(*t).map(|c| c.name.clone()).unwrap_or_default());
         for (s, t) in pares {
             match (s, t) {
-                (Some(c), None) => units.push(ScriptUnit::new("Restricción", c.name.clone(), OnlyInLeft, "Restricciones CHECK", add_check(d, c))),
-                (Some(c), Some(tc)) if normalize_def(&c.definition, o) != normalize_def(&tc.definition, o) => units.push(ScriptUnit::new("Restricción", c.name.clone(), Different, "Restricciones CHECK", format!("{}\n{}", drop_check(d, tc), add_check(d, c)))),
-                (None, Some(tc)) => units.push(ScriptUnit::new("Restricción", tc.name.clone(), OnlyInRight, "Restricciones CHECK", drop_check(d, tc))),
+                (Some(c), None) => units.push(ScriptUnit::new(
+                    "Restricción",
+                    c.name.clone(),
+                    OnlyInLeft,
+                    "Restricciones CHECK",
+                    add_check(d, c),
+                )),
+                (Some(c), Some(tc)) if normalize_def(&c.definition, o) != normalize_def(&tc.definition, o) => units
+                    .push(ScriptUnit::new(
+                        "Restricción",
+                        c.name.clone(),
+                        Different,
+                        "Restricciones CHECK",
+                        format!("{}\n{}", drop_check(d, tc), add_check(d, c)),
+                    )),
+                (None, Some(tc)) => units.push(ScriptUnit::new(
+                    "Restricción",
+                    tc.name.clone(),
+                    OnlyInRight,
+                    "Restricciones CHECK",
+                    drop_check(d, tc),
+                )),
                 _ => {}
             }
         }
@@ -1859,7 +1932,13 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
                 } else {
                     drop
                 };
-                units.push(ScriptUnit::new("Tabla", t.qualified_name(), OnlyInRight, "Tablas eliminadas en el destino", sql));
+                units.push(ScriptUnit::new(
+                    "Tabla",
+                    t.qualified_name(),
+                    OnlyInRight,
+                    "Tablas eliminadas en el destino",
+                    sql,
+                ));
             }
         }
     }
@@ -1920,14 +1999,26 @@ pub fn generate_sync_units_opts(source: &Schema, target: &Schema, d: Dialect, o:
         let src_tipos: BTreeSet<String> = source.user_types.iter().map(|t| t.qualified_name()).collect();
         for t in &target.user_types {
             if !src_tipos.contains(&t.qualified_name()) && can_create_user_type(d, t.kind) {
-                units.push(ScriptUnit::new("Tipo", t.qualified_name(), OnlyInRight, "Tipos y secuencias sobrantes", drop_user_type(d, t)));
+                units.push(ScriptUnit::new(
+                    "Tipo",
+                    t.qualified_name(),
+                    OnlyInRight,
+                    "Tipos y secuencias sobrantes",
+                    drop_user_type(d, t),
+                ));
             }
         }
         if has_sequences(d) {
             let src_seqs: BTreeSet<String> = source.sequences.iter().map(|q| q.qualified_name()).collect();
             for q in &target.sequences {
                 if !src_seqs.contains(&q.qualified_name()) {
-                    units.push(ScriptUnit::new("Secuencia", q.qualified_name(), OnlyInRight, "Tipos y secuencias sobrantes", drop_sequence(d, q)));
+                    units.push(ScriptUnit::new(
+                        "Secuencia",
+                        q.qualified_name(),
+                        OnlyInRight,
+                        "Tipos y secuencias sobrantes",
+                        drop_sequence(d, q),
+                    ));
                 }
             }
         }
@@ -1968,7 +2059,7 @@ pub fn generate_sync_script_opts(source: &Schema, target: &Schema, d: Dialect, o
     let mut section: &str = "";
     for u in &units {
         if u.section != section {
-            let _ = write!(out, "-- ─── {} ───\n", u.section);
+            let _ = writeln!(out, "-- ─── {} ───", u.section);
             section = u.section.as_str();
         }
         out.push_str(&u.sql);
@@ -2106,7 +2197,12 @@ mod tests {
         // Un permiso sobre algo que el script acaba de crear no se puede
         // conceder antes de crearlo.
         let mut a = con_permisos(vec![permiso("app", "SELECT", "dbo.pedido")]);
-        a.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: vec![col("id", "int", false)], pk_name: None }];
+        a.tables = vec![Table {
+            schema: "dbo".into(),
+            name: "pedido".into(),
+            columns: vec![col("id", "int", false)],
+            pk_name: None,
+        }];
         let sql = generate_sync_script_opts(&a, &Schema::default(), Dialect::SqlServer, &opts_permisos());
         assert!(sql.find("CREATE TABLE").unwrap() < sql.find("GRANT SELECT").unwrap(), "{sql}");
     }
@@ -2240,7 +2336,12 @@ mod tests {
         // es el orden que el generador no sabia dar hasta que supo ordenar por
         // dependencias.
         let mut a = Schema { user_types: vec![tipo("Nombre", UserTypeKind::Alias)], ..Default::default() };
-        a.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: vec![col("n", "[dbo].[Nombre]", true)], pk_name: None }];
+        a.tables = vec![Table {
+            schema: "dbo".into(),
+            name: "pedido".into(),
+            columns: vec![col("n", "[dbo].[Nombre]", true)],
+            pk_name: None,
+        }];
         let sql = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
         let i_tipo = sql.find("CREATE TYPE").unwrap();
         let i_tabla = sql.find("CREATE TABLE").unwrap();
@@ -2253,7 +2354,12 @@ mod tests {
         // motor no los suelta.
         let b = Schema {
             user_types: vec![tipo("Nombre", UserTypeKind::Alias)],
-            tables: vec![Table { schema: "dbo".into(), name: "vieja".into(), columns: vec![col("n", "int", true)], pk_name: None }],
+            tables: vec![Table {
+                schema: "dbo".into(),
+                name: "vieja".into(),
+                columns: vec![col("n", "int", true)],
+                pk_name: None,
+            }],
             ..Default::default()
         };
         let sql = generate_sync_script(&Schema::default(), &b, Dialect::SqlServer);
@@ -2304,18 +2410,18 @@ mod tests {
         // Lo malo no era el aviso de mas: era que para seguir habia que apagar
         // el guardia ENTERO, y quedaba apagado para el cambio peligroso que
         // viniera detras.
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
-        let sql = generate_sync_script_opts(&tabla_1col("varchar(800)"), &tabla_1col("varchar(400)"), Dialect::SqlServer, &o);
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
+        let sql =
+            generate_sync_script_opts(&tabla_1col("varchar(800)"), &tabla_1col("varchar(400)"), Dialect::SqlServer, &o);
         assert!(sql.contains("ALTER COLUMN [nota] varchar(800)"), "{sql}");
         assert!(!sql.contains("cambia el tipo"), "el guardia salto por ensanchar: {sql}");
     }
 
     #[test]
     fn el_guardia_si_salta_por_estrechar_una_columna() {
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
-        let sql = generate_sync_script_opts(&tabla_1col("varchar(400)"), &tabla_1col("varchar(800)"), Dialect::SqlServer, &o);
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
+        let sql =
+            generate_sync_script_opts(&tabla_1col("varchar(400)"), &tabla_1col("varchar(800)"), Dialect::SqlServer, &o);
         assert!(sql.contains("cambia el tipo de «nota» (varchar(800) → varchar(400))"), "{sql}");
     }
 
@@ -2480,9 +2586,10 @@ mod tests {
     }
 
     fn tabla_con(cols: Vec<Column>) -> Schema {
-        let mut sch = Schema::default();
-        sch.tables = vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: cols, pk_name: None }];
-        sch
+        Schema {
+            tables: vec![Table { schema: "dbo".into(), name: "pedido".into(), columns: cols, pk_name: None }],
+            ..Default::default()
+        }
     }
 
     fn crear_sql(sch: &Schema, d: Dialect) -> String {
@@ -2579,8 +2686,7 @@ mod tests {
         // el script seria pararlo por algo que no puede perder nada.
         let a = tabla_con(vec![col_calc("total", "int", "a + b", false)]);
         let b = tabla_con(vec![col_calc("total", "bigint", "a + b", false)]);
-        let mut o = CompareOptions::default();
-        o.block_on_data_loss = true;
+        let o = CompareOptions { block_on_data_loss: true, ..Default::default() };
         let sql = generate_sync_script_opts(&a, &b, Dialect::SqlServer, &o);
         assert!(!sql.contains("cambia el tipo de «total»"), "{sql}");
     }
@@ -2597,13 +2703,7 @@ mod tests {
 
     /// Una rutina de prueba: nombre, tipo y cuerpo.
     fn rut(nombre: &str, kind: RoutineKind, cuerpo: &str) -> Routine {
-        Routine {
-            schema: "dbo".into(),
-            name: nombre.into(),
-            kind,
-            definition: cuerpo.into(),
-            references: Vec::new(),
-        }
+        Routine { schema: "dbo".into(), name: nombre.into(), kind, definition: cuerpo.into(), references: Vec::new() }
     }
 
     /// El orden en que salen las vistas del script.
@@ -2620,11 +2720,13 @@ mod tests {
     fn una_vista_sale_detras_de_la_vista_que_usa() {
         // `v_resumen` va ALFABETICAMENTE antes, que es como salia hasta ahora,
         // pero lee de `v_ventas`: creada primero, el motor la rechaza.
-        let mut src = Schema::default();
-        src.views = vec![
-            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
-            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
-        ];
+        let src = Schema {
+            views: vec![
+                rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+                rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         let i_ventas = orden.iter().position(|x| x == "dbo.v_ventas").unwrap();
         let i_resumen = orden.iter().position(|x| x == "dbo.v_resumen").unwrap();
@@ -2636,9 +2738,19 @@ mod tests {
         // Una vista que llama a una funcion: ordenar cada categoria por su lado
         // habria dejado la funcion detras, porque las funciones se emitian las
         // ultimas de las tres.
-        let mut src = Schema::default();
-        src.views = vec![rut("v_total", RoutineKind::View, "CREATE VIEW dbo.v_total AS SELECT dbo.f_iva(total) FROM dbo.pedido")];
-        src.functions = vec![rut("f_iva", RoutineKind::ScalarFunction, "CREATE FUNCTION dbo.f_iva(@x decimal) RETURNS decimal AS BEGIN RETURN @x * 1.18 END")];
+        let src = Schema {
+            views: vec![rut(
+                "v_total",
+                RoutineKind::View,
+                "CREATE VIEW dbo.v_total AS SELECT dbo.f_iva(total) FROM dbo.pedido",
+            )],
+            functions: vec![rut(
+                "f_iva",
+                RoutineKind::ScalarFunction,
+                "CREATE FUNCTION dbo.f_iva(@x decimal) RETURNS decimal AS BEGIN RETURN @x * 1.18 END",
+            )],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.f_iva".to_string(), "dbo.v_total".to_string()], "{orden:?}");
     }
@@ -2647,11 +2759,13 @@ mod tests {
     fn un_nombre_dentro_de_un_texto_no_es_una_dependencia() {
         // Sin saltar los literales, el comentario de `v_a` la haria depender de
         // `v_b` y el orden saldria al reves del que hace falta.
-        let mut src = Schema::default();
-        src.views = vec![
-            rut("v_a", RoutineKind::View, "CREATE VIEW dbo.v_a AS SELECT 'ver v_b' AS nota FROM dbo.t"),
-            rut("v_b", RoutineKind::View, "CREATE VIEW dbo.v_b AS SELECT * FROM dbo.v_a"),
-        ];
+        let src = Schema {
+            views: vec![
+                rut("v_a", RoutineKind::View, "CREATE VIEW dbo.v_a AS SELECT 'ver v_b' AS nota FROM dbo.t"),
+                rut("v_b", RoutineKind::View, "CREATE VIEW dbo.v_b AS SELECT * FROM dbo.v_a"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.v_a".to_string(), "dbo.v_b".to_string()], "{orden:?}");
     }
@@ -2660,11 +2774,13 @@ mod tests {
     fn un_ciclo_no_deja_sin_script() {
         // Dos procedimientos que se llaman entre si son legales. Plantarse aqui
         // dejaria sin script a quien los tiene.
-        let mut src = Schema::default();
-        src.procedures = vec![
-            rut("p_uno", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_uno AS EXEC dbo.p_dos"),
-            rut("p_dos", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_dos AS EXEC dbo.p_uno"),
-        ];
+        let src = Schema {
+            procedures: vec![
+                rut("p_uno", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_uno AS EXEC dbo.p_dos"),
+                rut("p_dos", RoutineKind::Procedure, "CREATE PROCEDURE dbo.p_dos AS EXEC dbo.p_uno"),
+            ],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden.len(), 2, "{orden:?}");
     }
@@ -2673,10 +2789,12 @@ mod tests {
     fn las_referencias_del_lector_mandan_sobre_el_texto() {
         // SQL Server trae las dependencias ya resueltas del catalogo: son mas
         // fiables que buscar el nombre en el cuerpo, asi que se usan esas.
-        let mut src = Schema::default();
         let mut v = rut("v_arriba", RoutineKind::View, "CREATE VIEW dbo.v_arriba AS SELECT 1");
         v.references = vec!["dbo.v_abajo".into()];
-        src.views = vec![v, rut("v_abajo", RoutineKind::View, "CREATE VIEW dbo.v_abajo AS SELECT 1")];
+        let src = Schema {
+            views: vec![v, rut("v_abajo", RoutineKind::View, "CREATE VIEW dbo.v_abajo AS SELECT 1")],
+            ..Default::default()
+        };
         let orden = orden_vistas(src);
         assert_eq!(orden, vec!["dbo.v_abajo".to_string(), "dbo.v_arriba".to_string()], "{orden:?}");
     }
@@ -2686,11 +2804,13 @@ mod tests {
         // Al reves que al crear: PostgreSQL no deja soltar una vista mientras
         // otra la use.
         let vacio = Schema::default();
-        let mut tgt = Schema::default();
-        tgt.views = vec![
-            rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
-            rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
-        ];
+        let tgt = Schema {
+            views: vec![
+                rut("v_ventas", RoutineKind::View, "CREATE VIEW dbo.v_ventas AS SELECT * FROM dbo.pedido"),
+                rut("v_resumen", RoutineKind::View, "CREATE VIEW dbo.v_resumen AS SELECT * FROM dbo.v_ventas"),
+            ],
+            ..Default::default()
+        };
         let orden: Vec<String> = generate_sync_units(&vacio, &tgt, Dialect::Postgres)
             .into_iter()
             .filter(|u| u.section == "Vistas / Procedimientos / Funciones")
@@ -2813,7 +2933,11 @@ mod tests {
             ..Default::default()
         };
         let b = Schema {
-            tables: vec![table_pk("T", vec![col("Id", "int", false), pk_col("Codigo", "varchar(10)", 2)], "PK_T_viejo")],
+            tables: vec![table_pk(
+                "T",
+                vec![col("Id", "int", false), pk_col("Codigo", "varchar(10)", 2)],
+                "PK_T_viejo",
+            )],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &b, Dialect::SqlServer);
@@ -2868,7 +2992,10 @@ mod tests {
 
     #[test]
     fn agrega_columna() {
-        let a = Schema { tables: vec![table("C", vec![col("Id", "int", false), col("Email", "varchar(50)", true)])], ..Default::default() };
+        let a = Schema {
+            tables: vec![table("C", vec![col("Id", "int", false), col("Email", "varchar(50)", true)])],
+            ..Default::default()
+        };
         let b = Schema { tables: vec![table("C", vec![col("Id", "int", false)])], ..Default::default() };
         let s = generate_sync_script(&a, &b, Dialect::SqlServer);
         assert!(s.contains("ALTER TABLE [dbo].[C] ADD [Email] varchar(50) NULL"), "{s}");
@@ -2884,8 +3011,26 @@ mod tests {
 
     #[test]
     fn recrea_rutina_distinta() {
-        let a = Schema { procedures: vec![Routine { schema: "dbo".into(), name: "sp".into(), kind: RoutineKind::Procedure, definition: "CREATE PROCEDURE dbo.sp AS SELECT 1".into(), references: vec![] }], ..Default::default() };
-        let b = Schema { procedures: vec![Routine { schema: "dbo".into(), name: "sp".into(), kind: RoutineKind::Procedure, definition: "CREATE PROCEDURE dbo.sp AS SELECT 2".into(), references: vec![] }], ..Default::default() };
+        let a = Schema {
+            procedures: vec![Routine {
+                schema: "dbo".into(),
+                name: "sp".into(),
+                kind: RoutineKind::Procedure,
+                definition: "CREATE PROCEDURE dbo.sp AS SELECT 1".into(),
+                references: vec![],
+            }],
+            ..Default::default()
+        };
+        let b = Schema {
+            procedures: vec![Routine {
+                schema: "dbo".into(),
+                name: "sp".into(),
+                kind: RoutineKind::Procedure,
+                definition: "CREATE PROCEDURE dbo.sp AS SELECT 2".into(),
+                references: vec![],
+            }],
+            ..Default::default()
+        };
         let s = generate_sync_script(&a, &b, Dialect::SqlServer);
         assert!(s.contains("DROP PROCEDURE IF EXISTS [dbo].[sp]"), "{s}");
         assert!(s.contains("SELECT 1"), "{s}");
@@ -2978,8 +3123,7 @@ mod tests {
 
         // MySQL: la expresion tal cual, la columna entrecomillada.
         let my = generate_sync_script(&a, &Schema::default(), Dialect::MySql);
-        assert!(my.contains("CREATE INDEX `ix_minus` ON `tienda`.`cliente` (`precio`, (lower(`nombre`)));"),
-                "{my}");
+        assert!(my.contains("CREATE INDEX `ix_minus` ON `tienda`.`cliente` (`precio`, (lower(`nombre`)));"), "{my}");
         assert!(!my.contains("`(lower"), "se entrecomilló la expresión:\n{my}");
 
         // PostgreSQL y SQLite tambien saben hacerlos, asi que se escriben: la
@@ -3101,7 +3245,18 @@ mod tests {
     fn script_crea_indice_faltante() {
         use crate::model::Index;
         let a = Schema {
-            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.C".into(), columns: vec!["a".into(), "b".into()], is_unique: true, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index {
+                prefixes: vec![],
+                name: "ix1".into(),
+                system_named: false,
+                table: "dbo.C".into(),
+                columns: vec!["a".into(), "b".into()],
+                is_unique: true,
+                is_constraint: false,
+                include: vec![],
+                filter: None,
+                descending: vec![],
+            }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
@@ -3133,7 +3288,18 @@ mod tests {
     fn script_dropea_indice_sobrante() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "public.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index {
+                prefixes: vec![],
+                name: "ix1".into(),
+                system_named: false,
+                table: "public.c".into(),
+                columns: vec!["a".into()],
+                is_unique: false,
+                is_constraint: false,
+                include: vec![],
+                filter: None,
+                descending: vec![],
+            }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::Postgres);
@@ -3156,7 +3322,18 @@ mod tests {
         // del diff para que la interfaz pueda casarlas y permitir la selección.
         let a = Schema {
             tables: vec![table("Clientes", vec![col("Id", "int", false)])],
-            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "dbo.Clientes".into(), columns: vec!["Id".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index {
+                prefixes: vec![],
+                name: "ix1".into(),
+                system_named: false,
+                table: "dbo.Clientes".into(),
+                columns: vec!["Id".into()],
+                is_unique: false,
+                is_constraint: false,
+                include: vec![],
+                filter: None,
+                descending: vec![],
+            }],
             ..Default::default()
         };
         let units = generate_sync_units(&a, &Schema::default(), Dialect::SqlServer);
@@ -3366,7 +3543,10 @@ mod tests {
 
     #[test]
     fn mysql_agrega_columna_con_add_column() {
-        let a = Schema { tables: vec![table("c", vec![col("id", "int", false), col("email", "varchar(50)", true)])], ..Default::default() };
+        let a = Schema {
+            tables: vec![table("c", vec![col("id", "int", false), col("email", "varchar(50)", true)])],
+            ..Default::default()
+        };
         let b = Schema { tables: vec![table("c", vec![col("id", "int", false)])], ..Default::default() };
         let s = generate_sync_script(&a, &b, Dialect::MySql);
         assert!(s.contains("ALTER TABLE `dbo`.`c` ADD COLUMN `email` varchar(50) NULL;"), "{s}");
@@ -3395,10 +3575,7 @@ mod tests {
         let a = Schema { tables: vec![table("c", vec![ca])], ..Default::default() };
         let b = Schema { tables: vec![table("c", vec![cb])], ..Default::default() };
         let s = generate_sync_script(&a, &b, Dialect::MySql);
-        assert!(
-            s.contains("ALTER TABLE `dbo`.`c` MODIFY COLUMN `estado` varchar(20) NOT NULL DEFAULT 'alta';"),
-            "{s}"
-        );
+        assert!(s.contains("ALTER TABLE `dbo`.`c` MODIFY COLUMN `estado` varchar(20) NOT NULL DEFAULT 'alta';"), "{s}");
     }
 
     /// Y al reves: si el origen NO tiene valor por defecto, no escribirlo es
@@ -3480,7 +3657,11 @@ mod tests {
             ..Default::default()
         };
         let b = Schema {
-            tables: vec![table_pk("t", vec![col("id", "int", false), pk_col("codigo", "varchar(10)", 2)], "PK_t_viejo")],
+            tables: vec![table_pk(
+                "t",
+                vec![col("id", "int", false), pk_col("codigo", "varchar(10)", 2)],
+                "PK_t_viejo",
+            )],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &b, Dialect::MySql);
@@ -3558,7 +3739,18 @@ mod tests {
     fn mysql_dropea_indice_indicando_la_tabla() {
         use crate::model::Index;
         let b = Schema {
-            indexes: vec![Index { prefixes: vec![], name: "ix1".into(), system_named: false, table: "tienda.c".into(), columns: vec!["a".into()], is_unique: false, is_constraint: false, include: vec![], filter: None, descending: vec![] }],
+            indexes: vec![Index {
+                prefixes: vec![],
+                name: "ix1".into(),
+                system_named: false,
+                table: "tienda.c".into(),
+                columns: vec!["a".into()],
+                is_unique: false,
+                is_constraint: false,
+                include: vec![],
+                filter: None,
+                descending: vec![],
+            }],
             ..Default::default()
         };
         let s = generate_sync_script(&Schema::default(), &b, Dialect::MySql);
@@ -3590,7 +3782,12 @@ mod tests {
         // information_schema.CHECK_CONSTRAINTS da solo la expresión, igual que
         // SQL Server: el ALTER tiene que poner la palabra CHECK delante.
         let a = Schema {
-            checks: vec![CheckConstraint { name: "ck_total".into(), system_named: false, table: "tienda.pedidos".into(), definition: "(`total` > 0)".into() }],
+            checks: vec![CheckConstraint {
+                name: "ck_total".into(),
+                system_named: false,
+                table: "tienda.pedidos".into(),
+                definition: "(`total` > 0)".into(),
+            }],
             ..Default::default()
         };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::MySql);
@@ -3607,7 +3804,8 @@ mod tests {
 
     #[test]
     fn sql_server_emite_identity_al_crear_la_tabla() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
+        let a =
+            Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::SqlServer);
         // IDENTITY va entre el tipo y la nulabilidad, y la tabla nace con su PK.
         assert!(s.contains("[Id] int IDENTITY(1,1) NOT NULL"), "{s}");
@@ -3624,7 +3822,10 @@ mod tests {
 
     #[test]
     fn postgres_emite_generated_by_default() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "integer", Identity::simple())])], ..Default::default() };
+        let a = Schema {
+            tables: vec![table("C", vec![id_col("Id", "integer", Identity::simple())])],
+            ..Default::default()
+        };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::Postgres);
         assert!(s.contains("\"Id\" integer NOT NULL GENERATED BY DEFAULT AS IDENTITY"), "{s}");
     }
@@ -3647,7 +3848,8 @@ mod tests {
 
     #[test]
     fn mysql_emite_auto_increment() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
+        let a =
+            Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::MySql);
         assert!(s.contains("`Id` int NOT NULL AUTO_INCREMENT"), "{s}");
         // Siendo la clave primaria, no hace falta ningún aviso. (El "(!)" a
@@ -3676,7 +3878,10 @@ mod tests {
 
     #[test]
     fn sqlite_pega_autoincrement_a_la_clave_primaria() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "integer", Identity::simple())])], ..Default::default() };
+        let a = Schema {
+            tables: vec![table("C", vec![id_col("Id", "integer", Identity::simple())])],
+            ..Default::default()
+        };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::Sqlite);
         assert!(s.contains("\"Id\" integer PRIMARY KEY AUTOINCREMENT"), "{s}");
         // Y la clave primaria NO se declara dos veces: SQLite lo rechaza.
@@ -3690,10 +3895,7 @@ mod tests {
         // Clave primaria compuesta: AUTOINCREMENT no cabe en ninguna parte.
         let mut primera = pk_col("Id", "integer", 0);
         primera.identity = Some(Identity::simple());
-        let a = Schema {
-            tables: vec![table("C", vec![primera, pk_col("Linea", "integer", 1)])],
-            ..Default::default()
-        };
+        let a = Schema { tables: vec![table("C", vec![primera, pk_col("Linea", "integer", 1)])], ..Default::default() };
         let s = generate_sync_script(&a, &Schema::default(), Dialect::Sqlite);
         assert!(s.contains("NO se autogenerará"), "{s}");
         assert!(!s.contains("AUTOINCREMENT"), "{s}");
@@ -3753,7 +3955,8 @@ mod tests {
 
     #[test]
     fn sql_server_avisa_que_no_puede_cambiar_identity_con_alter() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
+        let a =
+            Schema { tables: vec![table("C", vec![id_col("Id", "int", Identity::simple())])], ..Default::default() };
         let b = Schema { tables: vec![table("C", vec![pk_col("Id", "int", 0)])], ..Default::default() };
         let s = generate_sync_script(&a, &b, Dialect::SqlServer);
         assert!(s.contains("no puede poner ni quitar IDENTITY"), "{s}");
@@ -3761,7 +3964,8 @@ mod tests {
 
     #[test]
     fn mysql_repite_el_auto_increment_al_modificar() {
-        let a = Schema { tables: vec![table("C", vec![id_col("Id", "bigint", Identity::simple())])], ..Default::default() };
+        let a =
+            Schema { tables: vec![table("C", vec![id_col("Id", "bigint", Identity::simple())])], ..Default::default() };
         let b = Schema { tables: vec![table("C", vec![pk_col("Id", "int", 0)])], ..Default::default() };
         let s = generate_sync_script(&a, &b, Dialect::MySql);
         assert!(s.contains("MODIFY COLUMN `Id` bigint NOT NULL AUTO_INCREMENT;"), "{s}");

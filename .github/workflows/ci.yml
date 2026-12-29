@@ -61,6 +61,63 @@ jobs:
       - name: Build + tests de la app (incluye lectura real de SQLite)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
+  fmt:
+    name: Formato
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      # Trabajo aparte del de clippy a proposito: `cargo fmt` NO compila nada, asi
+      # que no necesita ni las dependencias de Tauri ni la cache, y falla en
+      # segundos en vez de esperar a una compilacion entera.
+      #
+      # El estilo esta en `rustfmt.toml`, en la raiz, con la medicion que llevo a
+      # elegirlo escrita dentro. Un solo fichero vale para los dos workspaces
+      # porque rustfmt lo busca hacia arriba desde cada fuente.
+      - name: Formato del núcleo
+        run: cargo fmt --manifest-path Cargo.toml --check
+      - name: Formato de la app
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # Las dependencias de Tauri hacen falta aunque esto no empaquete nada:
+      # `cargo clippy` COMPILA, y la app no compila en Linux sin webkit.
+      - name: Dependencias de Tauri (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            build-essential curl wget file libssl-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/core
+            src-tauri
+      # `-D warnings` hace que CUALQUIER aviso tumbe el trabajo. Sin eso no sirve
+      # de nada: un aviso que no para nada es un aviso que nadie lee.
+      #
+      # Y `--all-targets` a proposito, que incluye pruebas y ejemplos. La primera
+      # pasada encontro tres comentarios de documentacion huerfanos —uno a 530
+      # lineas de la funcion que describia, con lo que rustdoc se lo pegaba a la
+      # siguiente— y ocho de esos estaban en codigo de pruebas.
+      - name: Clippy del núcleo
+        run: cargo clippy --manifest-path Cargo.toml --all-targets --locked -- -D warnings
+      - name: Clippy de la app
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+
   i18n:
     name: Traducciones
     runs-on: ubuntu-latest

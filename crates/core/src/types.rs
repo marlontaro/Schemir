@@ -143,15 +143,30 @@ fn plain(name: &'static str, c: TypeCategory, since: Version) -> DataType {
     DataType::new(name, c, TypeArgs::Plain, since)
 }
 fn length(name: &'static str, default: i32, max: i32, since: Version) -> DataType {
-    DataType::new(name, TypeCategory::Text, TypeArgs::Length { default, max, supports_max: false, optional: false }, since)
+    DataType::new(
+        name,
+        TypeCategory::Text,
+        TypeArgs::Length { default, max, supports_max: false, optional: false },
+        since,
+    )
 }
 /// Longitud que se puede omitir (el motor pone su límite).
 fn length_opt(name: &'static str, default: i32, max: i32, since: Version) -> DataType {
-    DataType::new(name, TypeCategory::Text, TypeArgs::Length { default, max, supports_max: false, optional: true }, since)
+    DataType::new(
+        name,
+        TypeCategory::Text,
+        TypeArgs::Length { default, max, supports_max: false, optional: true },
+        since,
+    )
 }
 /// Longitud que además admite `MAX`.
 fn length_max(name: &'static str, default: i32, max: i32, since: Version) -> DataType {
-    DataType::new(name, TypeCategory::Text, TypeArgs::Length { default, max, supports_max: true, optional: false }, since)
+    DataType::new(
+        name,
+        TypeCategory::Text,
+        TypeArgs::Length { default, max, supports_max: true, optional: false },
+        since,
+    )
 }
 fn bin(name: &'static str, args: TypeArgs, since: Version) -> DataType {
     DataType::new(name, TypeCategory::Binary, args, since)
@@ -508,7 +523,6 @@ pub fn now_default(d: Dialect) -> &'static str {
     }
 }
 
-/// Busca un tipo por nombre, sin distinguir mayúsculas.
 // ───────────────────────── Tipos entre motores ──────────────────────────────
 //
 // Comparar dos bases del MISMO motor no pasa por aqui: el tipo se copia tal
@@ -595,12 +609,14 @@ pub fn canon_of(d: Dialect, name: &str) -> Option<Canon> {
 
         (_, "char") | (_, "nchar") | (_, "bpchar") | (_, "character") => Char,
         (_, "varchar") | (_, "nvarchar") | (_, "varchar2") | (_, "character varying") => VarChar,
-        (_, "text") | (_, "ntext") | (_, "tinytext") | (_, "mediumtext") | (_, "longtext")
-        | (_, "clob") => Text,
+        (_, "text") | (_, "ntext") | (_, "tinytext") | (_, "mediumtext") | (_, "longtext") | (_, "clob") => Text,
 
         (_, "date") => Date,
         (_, "time") | (_, "time without time zone") => Time,
-        (_, "datetime") | (_, "datetime2") | (_, "smalldatetime") | (_, "timestamp")
+        (_, "datetime")
+        | (_, "datetime2")
+        | (_, "smalldatetime")
+        | (_, "timestamp")
         | (_, "timestamp without time zone") => DateTime,
         (_, "datetimeoffset") | (_, "timestamptz") | (_, "timestamp with time zone") => DateTimeTz,
 
@@ -742,7 +758,11 @@ fn type_nums(name: &str) -> Vec<i64> {
         .split(',')
         .map(|p| {
             let t = p.trim().to_lowercase();
-            if t == "max" || t == "-1" { i64::MAX } else { t.parse::<i64>().unwrap_or(-1) }
+            if t == "max" || t == "-1" {
+                i64::MAX
+            } else {
+                t.parse::<i64>().unwrap_or(-1)
+            }
         })
         .collect()
 }
@@ -844,7 +864,10 @@ pub fn map_type(from: Dialect, to: Dialect, name: &str) -> MappedType {
     match canon_of(from, name) {
         None => MappedType {
             name: name.to_string(),
-            note: Some(format!("`{name}` no se reconocio como tipo de {}: va tal cual y puede que el motor destino no lo admita", from.label())),
+            note: Some(format!(
+                "`{name}` no se reconocio como tipo de {}: va tal cual y puede que el motor destino no lo admita",
+                from.label()
+            )),
             unknown: true,
         },
         Some(c) => {
@@ -854,6 +877,7 @@ pub fn map_type(from: Dialect, to: Dialect, name: &str) -> MappedType {
     }
 }
 
+/// Busca un tipo por nombre, sin distinguir mayúsculas.
 pub fn find_type(d: Dialect, name: &str) -> Option<DataType> {
     let n = name.trim().to_lowercase();
     data_types(d).into_iter().find(|t| t.name.to_lowercase() == n)
@@ -970,7 +994,7 @@ mod tests {
         assert!(!type_widens(Dialect::SqlServer, "nvarchar(50)", "int"));
     }
 
-    use crate::types::{map_type, Canon, canon_of};
+    use crate::types::{canon_of, map_type, Canon};
 
     #[test]
     fn el_mismo_motor_no_se_toca() {

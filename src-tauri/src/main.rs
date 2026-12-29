@@ -3,16 +3,15 @@
 
 mod db;
 
-use schemir_core::{
-    compare_schemas_opts, compare_table_data, data_types, default_schema, default_version,
-    engine_versions, generate_sync_script_opts, generate_sync_units_opts, identity_suffix,
-    identity_max_per_table, identity_needs_key, identity_requires_sole_pk, identity_types,
-    supports_index_desc, supports_index_filter, supports_index_include, supports_schemas,
-    now_default, uuid_default, uuid_types, DATA_ROW_CAP,
-    to_diagram_model, to_diff_diagram_opts, CompareOptions, ComparisonResult, DataComparison,
-    DataType, Dialect, DiagramModel, Schema, ScriptUnit, Version,
-};
 use db::{ConnectionConfig, EngineKind};
+use schemir_core::{
+    compare_schemas_opts, compare_table_data, data_types, default_schema, default_version, engine_versions,
+    generate_sync_script_opts, generate_sync_units_opts, identity_max_per_table, identity_needs_key,
+    identity_requires_sole_pk, identity_suffix, identity_types, now_default, supports_index_desc,
+    supports_index_filter, supports_index_include, supports_schemas, to_diagram_model, to_diff_diagram_opts,
+    uuid_default, uuid_types, CompareOptions, ComparisonResult, DataComparison, DataType, DiagramModel, Dialect,
+    Schema, ScriptUnit, Version, DATA_ROW_CAP,
+};
 use serde::Serialize;
 
 /// Lo que devuelve la comparación a la interfaz: las diferencias y el script.
@@ -115,12 +114,8 @@ async fn compare_databases(
     if left.engine != right.engine {
         opts.source_dialect = Some(dialect_of(left.engine));
     }
-    let source = db::read_schema(&left)
-        .await
-        .map_err(|e| format!("ORIGEN: {e}"))?;
-    let target = db::read_schema(&right)
-        .await
-        .map_err(|e| format!("DESTINO: {e}"))?;
+    let source = db::read_schema(&left).await.map_err(|e| format!("ORIGEN: {e}"))?;
+    let target = db::read_schema(&right).await.map_err(|e| format!("DESTINO: {e}"))?;
 
     let comparison = compare_schemas_opts(&source, &target, &opts);
     let dialect = dialect_of(right.engine);
@@ -168,10 +163,7 @@ async fn compare_model(
     //    columna con valor por defecto saldria como diferencia.
     opts.normalize_defaults = true;
 
-
-    let actual = db::read_schema(&target)
-        .await
-        .map_err(|e| format!("DESTINO: {e}"))?;
+    let actual = db::read_schema(&target).await.map_err(|e| format!("DESTINO: {e}"))?;
 
     let comparison = compare_schemas_opts(&model, &actual, &opts);
     let dialect = dialect_of(target.engine);
@@ -256,23 +248,15 @@ async fn compare_data(
     // decide el camino. Antes el tope de filas lo miraba cada lector por su
     // cuenta y, si se pasaba, devolvia la tabla marcada y aqui no se comparaba
     // nada: la tabla grande era justamente la que no se podia mirar.
-    let (forma_izq, n_izq) = db::read_table_shape(&left, &table)
-        .await
-        .map_err(|e| format!("ORIGEN: {e}"))?;
-    let (forma_der, n_der) = db::read_table_shape(&right, &table)
-        .await
-        .map_err(|e| format!("DESTINO: {e}"))?;
+    let (forma_izq, n_izq) = db::read_table_shape(&left, &table).await.map_err(|e| format!("ORIGEN: {e}"))?;
+    let (forma_der, n_der) = db::read_table_shape(&right, &table).await.map_err(|e| format!("DESTINO: {e}"))?;
 
     // Mientras quepan las dos, el camino de siempre: tiene las filas de los DOS
     // lados a la vez, asi que la cuadricula puede ensenar los valores anteriores
     // de lo que cambio. Lo que cambia es que pasarse ya no significa rendirse.
     if n_izq <= DATA_ROW_CAP && n_der <= DATA_ROW_CAP {
-        let lt = db::read_table_data(&left, &table)
-            .await
-            .map_err(|e| format!("ORIGEN: {e}"))?;
-        let rt = db::read_table_data(&right, &table)
-            .await
-            .map_err(|e| format!("DESTINO: {e}"))?;
+        let lt = db::read_table_data(&left, &table).await.map_err(|e| format!("ORIGEN: {e}"))?;
+        let rt = db::read_table_data(&right, &table).await.map_err(|e| format!("DESTINO: {e}"))?;
         return Ok(compare_table_data(&lt, &rt, dialect));
     }
 

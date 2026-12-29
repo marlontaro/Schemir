@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, DataColumn, DataShape, DataTable, DATA_PAGE_ROWS, ForeignKey, Identity, Index,
-    Grant, Routine, RoutineKind, Schema, Table, Trigger, Computed, DATA_ROW_CAP,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DataTable, ForeignKey, Grant, Identity,
+    Index, Routine, RoutineKind, Schema, Table, Trigger, DATA_PAGE_ROWS, DATA_ROW_CAP,
 };
 
 use super::{ConnectionConfig, DbResult};
@@ -61,9 +61,8 @@ async fn connect(cfg: &ConnectionConfig) -> DbResult<Conn> {
             .db_name(db)
     };
     let confia = cfg.tls.trusts_anything();
-    let mut ssl = SslOpts::default()
-        .with_danger_accept_invalid_certs(confia)
-        .with_danger_skip_domain_validation(confia);
+    let mut ssl =
+        SslOpts::default().with_danger_accept_invalid_certs(confia).with_danger_skip_domain_validation(confia);
     if !cfg.ca_file.trim().is_empty() {
         ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(cfg.ca_file.trim()).into()]);
     }
@@ -103,10 +102,8 @@ pub async fn list_databases(cfg: &ConnectionConfig) -> DbResult<Vec<String>> {
 
 pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     let mut conn = connect(cfg).await?;
-    let version: String = conn
-        .query_first("SELECT VERSION()")
-        .await?
-        .unwrap_or_else(|| "(versión desconocida)".to_string());
+    let version: String =
+        conn.query_first("SELECT VERSION()").await?.unwrap_or_else(|| "(versión desconocida)".to_string());
     let sql = format!(
         "SELECT COUNT(*) FROM information_schema.TABLES \
          WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA NOT IN ({SYSTEM_SCHEMAS})"
@@ -118,7 +115,6 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
     Ok(format!("Conexión OK · MySQL {version} · {tables} tablas"))
 }
 
-/// Lee el esquema completo.
 // ─────────────────────────── Datos de las filas ─────────────────────────────
 
 /// Un texto como literal SQL. En MySQL se escapa tambien la contrabarra, que
@@ -137,8 +133,8 @@ fn mysql_kind(ty: &str) -> ColumnKind {
         "tinyint" if t.starts_with("tinyint(1)") => ColumnKind::Bool,
         "bool" | "boolean" => ColumnKind::Bool,
         "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => ColumnKind::Blob,
-        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
-        | "dec" | "numeric" | "float" | "double" | "bit" => ColumnKind::Numeric,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal" | "dec" | "numeric"
+        | "float" | "double" | "bit" => ColumnKind::Numeric,
         _ => ColumnKind::Text,
     }
 }
@@ -290,10 +286,7 @@ pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResu
     };
     let mut conn = connect(cfg).await?;
     let (forma, _tipos) = lee_la_forma(&mut conn, &esquema, &tabla, qualified).await?;
-    let n: i64 = conn
-        .query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla)))
-        .await?
-        .unwrap_or(0);
+    let n: i64 = conn.query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla))).await?.unwrap_or(0);
     Ok((forma, n))
 }
 
@@ -326,7 +319,7 @@ pub async fn for_each_row(
         let anterior = ultima.take();
         for mut r in filas {
             let mut fila = Vec::with_capacity(tipos.len());
-            for i in 0..tipos.len() {
+            for (i, (nombre, _)) in tipos.iter().enumerate() {
                 // El mismo cuidado que en la lectura entera: un error de
                 // conversión se reporta y NO se convierte en NULL. La celda que
                 // no se sabe leer, mostrada vacía, hace que las dos bases
@@ -336,9 +329,8 @@ pub async fn for_each_row(
                     None => fila.push(None),
                     Some(Err(e)) => {
                         return Err(format!(
-                            "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
-                             Schemir prefiere no comparar a decir que la celda está vacía.",
-                            tipos[i].0
+                            "No se pudo leer la columna «{nombre}» de «{qualified}» como texto ({e}). \
+                             Schemir prefiere no comparar a decir que la celda está vacía."
                         )
                         .into())
                     }
@@ -370,10 +362,7 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que seria parcial y peligroso.
-    let n: i64 = conn
-        .query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla)))
-        .await?
-        .unwrap_or(0);
+    let n: i64 = conn.query_first(format!("SELECT COUNT(*) FROM {}", qname(&esquema, &tabla))).await?.unwrap_or(0);
     if n > DATA_ROW_CAP {
         return Ok(DataTable::too_big(qualified, columns, pk));
     }
@@ -392,15 +381,14 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(filas.len());
     for mut r in filas {
         let mut fila = Vec::with_capacity(tipos.len());
-        for i in 0..tipos.len() {
+        for (i, (nombre, _)) in tipos.iter().enumerate() {
             match r.take_opt::<Option<String>, usize>(i) {
                 Some(Ok(v)) => fila.push(v),
                 None => fila.push(None),
                 Some(Err(e)) => {
                     return Err(format!(
-                        "No se pudo leer la columna «{}» de «{qualified}» como texto ({e}). \
-                         Schemir prefiere no comparar a decir que la celda está vacía.",
-                        tipos[i].0
+                        "No se pudo leer la columna «{nombre}» de «{qualified}» como texto ({e}). \
+                         Schemir prefiere no comparar a decir que la celda está vacía."
                     )
                     .into())
                 }
@@ -411,6 +399,7 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
 }
 
+/// Lee el esquema completo.
 pub async fn read_schema(cfg: &ConnectionConfig) -> DbResult<Schema> {
     let mut conn = connect(cfg).await?;
     let tables = read_tables(&mut conn).await?;
@@ -506,9 +495,7 @@ fn split_statements(script: &str) -> Vec<String> {
 fn flush(out: &mut Vec<String>, buf: &mut String) {
     let stmt = buf.trim().to_string();
     buf.clear();
-    let has_sql = stmt
-        .lines()
-        .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with("--"));
+    let has_sql = stmt.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with("--"));
     if has_sql {
         out.push(stmt);
     }
@@ -601,10 +588,7 @@ async fn read_tables(conn: &mut Conn) -> DbResult<Vec<Table>> {
             // primero es una opción de la tabla y el segundo una variable de
             // sesión, así que quedan en 1 (lo correcto para una tabla que nace
             // vacía en el destino).
-            let identity = extra
-                .to_ascii_lowercase()
-                .contains("auto_increment")
-                .then(Identity::simple);
+            let identity = extra.to_ascii_lowercase().contains("auto_increment").then(Identity::simple);
             // `EXTRA` dice tambien si la columna se calcula, y de que forma:
             // «VIRTUAL GENERATED» se recalcula en cada lectura y «STORED
             // GENERATED» se guarda. La expresion viene aparte, en
@@ -741,9 +725,15 @@ async fn read_routines(conn: &mut Conn) -> DbResult<(Vec<Routine>, Vec<Routine>)
             .get(&format!("{schema}.{name}"))
             .map(|ps| {
                 ps.iter()
-                    .map(|(modo, resto)| {
-                        if is_function || modo.is_empty() { resto.clone() } else { format!("{modo} {resto}") }
-                    })
+                    .map(
+                        |(modo, resto)| {
+                            if is_function || modo.is_empty() {
+                                resto.clone()
+                            } else {
+                                format!("{modo} {resto}")
+                            }
+                        },
+                    )
                     .collect::<Vec<_>>()
                     .join(", ")
             })
@@ -769,9 +759,21 @@ async fn read_routines(conn: &mut Conn) -> DbResult<(Vec<Routine>, Vec<Routine>)
         def.push_str(body.unwrap_or_default().trim());
 
         if is_function {
-            functions.push(Routine { schema, name, kind: RoutineKind::ScalarFunction, definition: def, references: vec![] });
+            functions.push(Routine {
+                schema,
+                name,
+                kind: RoutineKind::ScalarFunction,
+                definition: def,
+                references: vec![],
+            });
         } else {
-            procedures.push(Routine { schema, name, kind: RoutineKind::Procedure, definition: def, references: vec![] });
+            procedures.push(Routine {
+                schema,
+                name,
+                kind: RoutineKind::Procedure,
+                definition: def,
+                references: vec![],
+            });
         }
     }
     Ok((procedures, functions))
@@ -884,10 +886,8 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
 /// la pregunta de verdad: si la columna está, se usa. Ir por la versión obliga a
 /// saber de antemano qué motores y qué números la tienen, y eso envejece mal.
 async fn publica_expresiones(conn: &mut Conn) -> bool {
-    let filas: Vec<mysql_async::Row> = conn
-        .query("SHOW COLUMNS FROM information_schema.STATISTICS LIKE 'EXPRESSION'")
-        .await
-        .unwrap_or_default();
+    let filas: Vec<mysql_async::Row> =
+        conn.query("SHOW COLUMNS FROM information_schema.STATISTICS LIKE 'EXPRESSION'").await.unwrap_or_default();
     !filas.is_empty()
 }
 
@@ -1104,22 +1104,27 @@ mod tests {
     async fn cuenta_filas(cfg: &ConnectionConfig, tabla: &str) -> i64 {
         let mut conn = connect(cfg).await.expect("no se pudo conectar");
         conn.query_first::<i64, _>(format!("SELECT COUNT(*) FROM guardia.{tabla}"))
-            .await.expect("no se pudo contar").unwrap_or(-1)
+            .await
+            .expect("no se pudo contar")
+            .unwrap_or(-1)
     }
 
     // MySQL hace COMMIT implicito en cada DDL, asi que lo anterior NO se
     // revierte: `apply_script` manda las sentencias una a una y no hay
     // transaccion que deshacer. Queda fijado para que, si algun dia se envuelve
     // en una transaccion, esta prueba avise de que la promesa cambio.
-    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = Some(false); }
+    thread_local! { static REVIERTE_LO_ANTERIOR: Option<bool> = const { Some(false) }; }
 
     /// Inserta dando solo el nombre y devuelve el id que puso el motor.
     async fn inserta_sin_id(cfg: &ConnectionConfig, tabla: &str) -> i64 {
         let mut conn = connect(cfg).await.expect("no se pudo conectar");
         conn.query_drop(format!("INSERT INTO guardia.{tabla} (nombre) VALUES ('sin id')"))
-            .await.expect("el INSERT sin id falló: la identidad no quedó puesta");
+            .await
+            .expect("el INSERT sin id falló: la identidad no quedó puesta");
         conn.query_first::<i64, _>(format!("SELECT MAX(id) FROM guardia.{tabla}"))
-            .await.expect("no se pudo leer el id").unwrap_or(-1)
+            .await
+            .expect("no se pudo leer el id")
+            .unwrap_or(-1)
     }
 
     /// El DDL de identidad, APLICADO de verdad.
@@ -1137,7 +1142,10 @@ mod tests {
     async fn el_ddl_de_identidad_se_aplica_y_el_motor_numera_solo() {
         let cfg = match cfg_del_guardia("guardia") {
             Some(c) => c,
-            None => { println!("sin servidor: no se hace nada"); return; }
+            None => {
+                println!("sin servidor: no se hace nada");
+                return;
+            }
         };
         prepara_escenario(&cfg).await;
 
@@ -1164,9 +1172,16 @@ mod tests {
 
         // 1) El catálogo lo ve.
         let despues = read_schema(&cfg).await.expect("no se pudo releer el esquema");
-        let id = despues.tables.iter().find(|t| t.name == "sin_identidad" && t.schema == cfg.database)
+        let id = despues
+            .tables
+            .iter()
+            .find(|t| t.name == "sin_identidad" && t.schema == cfg.database)
             .expect("falta sin_identidad")
-            .columns.iter().find(|c| c.name == "id").expect("falta id").clone();
+            .columns
+            .iter()
+            .find(|c| c.name == "id")
+            .expect("falta id")
+            .clone();
         assert!(id.identity.is_some(), "el DDL se aplicó pero la columna no quedó como identidad");
 
         // 2) Y, que es lo que de verdad importa, el motor numera solo.
@@ -1194,8 +1209,7 @@ mod tests {
             format!("CREATE TABLE {b}.antes (n INT)"),
             format!("CREATE TABLE {b}.sin_identidad (id INT NOT NULL PRIMARY KEY, nombre VARCHAR(40))"),
         ] {
-            conn.query_drop(sql.as_str()).await
-                .unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
+            conn.query_drop(sql.as_str()).await.unwrap_or_else(|e| panic!("preparando «{sql}»: {e}"));
         }
     }
 
@@ -1216,7 +1230,10 @@ mod tests {
     async fn el_guardia_de_perdida_de_datos_para_el_script_de_verdad() {
         let cfg = match cfg_del_guardia("guardia_identidad") {
             Some(c) => c,
-            None => { println!("sin servidor: no se hace nada"); return; }
+            None => {
+                println!("sin servidor: no se hace nada");
+                return;
+            }
         };
         prepara_escenario(&cfg).await;
 
@@ -1260,22 +1277,34 @@ mod tests {
         // de la prueba de al lado: leia una `antes` donde nadie habia aplicado
         // nada y concluia que el motor habia revertido. Un rojo que no era del
         // motor sino de la busqueda.
-        let tabla = |n: &str| despues.tables.iter().find(|t| t.name == n && t.schema == cfg.database)
-            .unwrap_or_else(|| panic!("falta la tabla {n} en {}", cfg.database)).clone();
-        assert!(tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
-                "el guardia no frenó el DROP: la columna con datos se perdió");
+        let tabla = |n: &str| {
+            despues
+                .tables
+                .iter()
+                .find(|t| t.name == n && t.schema == cfg.database)
+                .unwrap_or_else(|| panic!("falta la tabla {n} en {}", cfg.database))
+                .clone()
+        };
+        assert!(
+            tabla("con_filas").columns.iter().any(|c| c.name == "sobra"),
+            "el guardia no frenó el DROP: la columna con datos se perdió"
+        );
         let filas = cuenta_filas(&cfg, "con_filas").await;
         assert_eq!(filas, 1, "la fila no está: se perdieron datos");
 
         // Y la segunda pregunta, que se reporta en vez de afirmarse: lo que
         // pasó antes del guardia, ¿se revirtió?
         let se_quedo = tabla("antes").columns.iter().any(|c| c.name == "marca");
-        println!("lo de ANTES del guardia: la columna «marca» {}",
-                 if se_quedo { "SE QUEDO APLICADA (no hubo vuelta atras)" } else { "se revirtio" });
+        println!(
+            "lo de ANTES del guardia: la columna «marca» {}",
+            if se_quedo { "SE QUEDO APLICADA (no hubo vuelta atras)" } else { "se revirtio" }
+        );
         REVIERTE_LO_ANTERIOR.with(|esperado| {
             if let Some(esp) = *esperado {
-                assert_eq!(!se_quedo, esp,
-                    "cambió si este motor revierte lo anterior o no; estaba documentado al revés");
+                assert_eq!(
+                    !se_quedo, esp,
+                    "cambió si este motor revierte lo anterior o no; estaba documentado al revés"
+                );
             }
         });
     }
@@ -1312,7 +1341,10 @@ mod tests {
     async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
         let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MYSQL_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_la_sincronizacion(&cfg).await;
         // En MySQL el «esquema» ES la base, así que para aplicar en `sincro_b`
@@ -1335,7 +1367,8 @@ mod tests {
         assert!(!antes.dml_truncated, "el script salió cortado, así que no prueba nada entero");
         println!("--- script de datos ---\n{}\n-----------------------", antes.dml.trim());
 
-        apply_script(&cfg, &antes.dml).await
+        apply_script(&cfg, &antes.dml)
+            .await
             .unwrap_or_else(|e| panic!("el motor RECHAZÓ el script de datos: {e}\n{}", antes.dml));
 
         // Y ahora lo que de verdad se quería saber. Se relee del servidor: dar
@@ -1396,14 +1429,21 @@ mod tests {
     async fn el_create_de_rutinas_rearmado_lo_acepta_el_motor() {
         let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MYSQL_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_las_rutinas(&cfg).await;
         cfg.database = "rutinas".into();
 
         let antes = solo(&read_schema(&cfg).await.expect("no se pudo leer"), "rutinas");
-        assert_eq!(antes.functions.len(), 2, "faltan funciones: {:?}",
-                   antes.functions.iter().map(|r| &r.name).collect::<Vec<_>>());
+        assert_eq!(
+            antes.functions.len(),
+            2,
+            "faltan funciones: {:?}",
+            antes.functions.iter().map(|r| &r.name).collect::<Vec<_>>()
+        );
         assert_eq!(antes.procedures.len(), 1, "falta el procedimiento");
         for r in antes.functions.iter().chain(antes.procedures.iter()) {
             println!("--- {} ---\n{}", r.name, r.definition);
@@ -1416,19 +1456,18 @@ mod tests {
         aplica(&cfg, "DROP FUNCTION rutinas.fn_cuantos").await;
         aplica(&cfg, "DROP PROCEDURE rutinas.sp_ajusta").await;
         let vacio = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "rutinas");
-        assert!(vacio.functions.is_empty() && vacio.procedures.is_empty(),
-                "el DROP no se llevó las rutinas");
+        assert!(vacio.functions.is_empty() && vacio.procedures.is_empty(), "el DROP no se llevó las rutinas");
 
         let o = schemir_core::CompareOptions::default();
         let script = schemir_core::generate_sync_script_opts(&antes, &vacio, DIALECTO, &o);
         println!("--- script ---\n{}\n--------------", script.trim());
-        apply_script(&cfg, &script).await
+        apply_script(&cfg, &script)
+            .await
             .unwrap_or_else(|e| panic!("el motor RECHAZÓ el CREATE rearmado: {e}\n{script}"));
 
         let despues = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "rutinas");
         let nombres = |e: &schemir_core::Schema| {
-            let mut v: Vec<String> = e.functions.iter().chain(e.procedures.iter())
-                .map(|r| r.name.clone()).collect();
+            let mut v: Vec<String> = e.functions.iter().chain(e.procedures.iter()).map(|r| r.name.clone()).collect();
             v.sort();
             v
         };
@@ -1453,8 +1492,8 @@ mod tests {
             for sql in ["SET @nom = NULL, @veces = 5", "CALL rutinas.sp_ajusta(1, @nom, @veces)"] {
                 conn.query_drop(sql).await.unwrap_or_else(|e| panic!("falló «{sql}»: {e}"));
             }
-            let v: Option<Option<String>> = conn.query_first("SELECT CONCAT(@nom, '/', @veces)")
-                .await.expect("no se pudo leer la salida");
+            let v: Option<Option<String>> =
+                conn.query_first("SELECT CONCAT(@nom, '/', @veces)").await.expect("no se pudo leer la salida");
             v.flatten().unwrap_or_else(|| "(nulo)".into())
         };
         assert_eq!(salida, "Ana/6", "el procedimiento repuesto no devuelve por OUT/INOUT: {salida}");
@@ -1491,7 +1530,10 @@ mod tests {
     async fn los_indices_por_expresion_se_leen_y_se_vuelven_a_crear() {
         let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MYSQL_HOST: no se hace nada");
+                return;
+            }
         };
         // La misma pregunta que se hace el lector, y por lo mismo: si el
         // servidor no publica expresiones es que no las tiene.
@@ -1514,31 +1556,44 @@ mod tests {
         // que compartirla era una tirándole el escenario a la otra. Pasó, y el
         // rojo caía AQUÍ aunque la culpa fuera de la de al lado: 10 pasadas
         // rojas de 10 en cuanto se corrieron juntas.
-        aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-indices-expresion.sql")).await;
+        aplica_semilla(&cfg, concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/mysql-indices-expresion.sql"))
+            .await;
         cfg.database = "expresiones".into();
 
         let antes = solo(&read_schema(&cfg).await.expect("no se pudo leer"), "expresiones");
-        let idx = |e: &schemir_core::Schema, n: &str| e.indexes.iter()
-            .find(|i| i.name == n)
-            .unwrap_or_else(|| panic!("falta el índice {n}: {:?}",
-                                      e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>()))
-            .clone();
+        let idx = |e: &schemir_core::Schema, n: &str| {
+            e.indexes
+                .iter()
+                .find(|i| i.name == n)
+                .unwrap_or_else(|| {
+                    panic!("falta el índice {n}: {:?}", e.indexes.iter().map(|i| &i.name).collect::<Vec<_>>())
+                })
+                .clone()
+        };
 
         // La expresión de verdad, no una marca.
         let minus = idx(&antes, "ix_minus");
         assert_eq!(minus.columns.len(), 1, "{minus:?}");
-        assert!(minus.columns[0].to_lowercase().contains("lower"),
-                "no se leyó la expresión, se leyó {:?}", minus.columns[0]);
-        assert!(schemir_core::Index::es_expresion(&minus.columns[0]),
-                "la expresión tiene que venir entre paréntesis: {:?}", minus.columns[0]);
+        assert!(
+            minus.columns[0].to_lowercase().contains("lower"),
+            "no se leyó la expresión, se leyó {:?}",
+            minus.columns[0]
+        );
+        assert!(
+            schemir_core::Index::es_expresion(&minus.columns[0]),
+            "la expresión tiene que venir entre paréntesis: {:?}",
+            minus.columns[0]
+        );
 
         // Y el mixto: una columna de verdad Y una expresión en el mismo índice.
         // Aquí es donde una marca dejaba un índice que parecía otro.
         let mixto = idx(&antes, "ix_mixto");
         assert_eq!(mixto.columns.len(), 2, "{mixto:?}");
         assert_eq!(mixto.columns[0], "precio", "la columna normal del mixto");
-        assert!(schemir_core::Index::es_expresion(&mixto.columns[1]),
-                "la segunda pieza del mixto tenía que ser expresión: {mixto:?}");
+        assert!(
+            schemir_core::Index::es_expresion(&mixto.columns[1]),
+            "la segunda pieza del mixto tenía que ser expresión: {mixto:?}"
+        );
         println!("ix_minus = {:?}\nix_mixto = {:?}", minus.columns, mixto.columns);
 
         // Se tiran y se le pide a Schemir que los reponga.
@@ -1550,15 +1605,19 @@ mod tests {
         let o = schemir_core::CompareOptions::default();
         let script = schemir_core::generate_sync_script_opts(&antes, &sin, DIALECTO, &o);
         println!("--- script ---\n{}\n--------------", script.trim());
-        apply_script(&cfg, &script).await
+        apply_script(&cfg, &script)
+            .await
             .unwrap_or_else(|e| panic!("el motor RECHAZÓ el CREATE INDEX por expresión: {e}\n{script}"));
 
         // Y que lo repuesto sea LO MISMO, no algo parecido: la firma de la clave
         // compara pieza a pieza, con su orden y su prefijo.
         let despues = solo(&read_schema(&cfg).await.expect("no se pudo releer"), "expresiones");
         for n in ["ix_minus", "ix_mixto"] {
-            assert_eq!(idx(&despues, n).key_signature(), idx(&antes, n).key_signature(),
-                       "el índice {n} volvió distinto");
+            assert_eq!(
+                idx(&despues, n).key_signature(),
+                idx(&antes, n).key_signature(),
+                "el índice {n} volvió distinto"
+            );
         }
         println!("los dos índices por expresión volvieron iguales");
     }
@@ -1577,13 +1636,13 @@ mod tests {
     /// prueba no depende de tener un cliente instalado ni de que el de la
     /// imagen use la codificación correcta.
     async fn aplica_semilla(cfg: &ConnectionConfig, ruta: &str) {
-        let sql = std::fs::read_to_string(ruta)
-            .unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
+        let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
         let mut sin_base = cfg.clone();
         sin_base.database = String::new();
         let mut conn = connect(&sin_base).await.expect("no se pudo conectar");
         for stmt in split_statements(&sql) {
-            conn.query_drop(stmt.as_str()).await
+            conn.query_drop(stmt.as_str())
+                .await
                 .unwrap_or_else(|e| panic!("sembrando «{}»: {e}", &stmt[..stmt.len().min(60)]));
         }
     }
@@ -1599,7 +1658,10 @@ mod tests {
     async fn lee_las_filas_de_un_servidor_de_verdad() {
         let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MYSQL_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_las_filas(&cfg).await;
         cfg.database = "prueba_a".into();
@@ -1608,8 +1670,7 @@ mod tests {
         let b = read_table_data(&cfg, "prueba_b.tipos").await.expect("no se pudo leer B");
 
         let celda = |t: &schemir_core::DataTable, fila: usize, col: &str| -> Option<String> {
-            let i = t.columns.iter().position(|c| c.name == col)
-                .unwrap_or_else(|| panic!("falta la columna {col}"));
+            let i = t.columns.iter().position(|c| c.name == col).unwrap_or_else(|| panic!("falta la columna {col}"));
             t.rows[fila].get(i).cloned().flatten()
         };
 
@@ -1630,8 +1691,11 @@ mod tests {
 
         // Y lo que de verdad importa: dos tablas iguales salen iguales.
         let cmp = schemir_core::compare_table_data(&a, &b, DIALECTO);
-        assert_eq!((cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right), (3, 0, 0, 0),
-                   "dos tablas identicas no salieron iguales: {cmp:?}");
+        assert_eq!(
+            (cmp.equal, cmp.different, cmp.only_in_left, cmp.only_in_right),
+            (3, 0, 0, 0),
+            "dos tablas identicas no salieron iguales: {cmp:?}"
+        );
     }
 
     /// Sin servidor: como se PIDE un BIT, que es lo que estaba mal.
@@ -1643,13 +1707,15 @@ mod tests {
         assert_eq!(data_cast("f", "blob"), "UPPER(HEX(`f`)) AS `f`");
     }
 
-
     #[tokio::test]
     #[ignore]
     async fn lee_de_un_servidor_de_verdad_lo_que_dice_que_lee() {
         let mut cfg = match cfg_del_entorno() {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MYSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MYSQL_HOST: no se hace nada");
+                return;
+            }
         };
         // El escenario se siembra aquí, en cada pasada.
         //
@@ -1671,10 +1737,12 @@ mod tests {
         // servidor de todas formas; esta solo es por dónde entra.
         cfg.database = "tienda".into();
         let e = read_schema(&cfg).await.expect("no se pudo leer el esquema");
-        let tabla = |q: &str| e.tables.iter().find(|t| t.qualified_name() == q)
-            .unwrap_or_else(|| panic!("falta la tabla {q}")).clone();
-        let col = |t: &Table, n: &str| t.columns.iter().find(|c| c.name == n)
-            .unwrap_or_else(|| panic!("falta la columna {n}")).clone();
+        let tabla = |q: &str| {
+            e.tables.iter().find(|t| t.qualified_name() == q).unwrap_or_else(|| panic!("falta la tabla {q}")).clone()
+        };
+        let col = |t: &Table, n: &str| {
+            t.columns.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("falta la columna {n}")).clone()
+        };
 
         // --- AUTO_INCREMENT: se lee como identidad -----------------------
         let cliente = tabla("tienda.cliente");
@@ -1701,9 +1769,13 @@ mod tests {
         // `tienda_dst.fk_pedido_cliente` caían en la misma entrada y apilaban
         // sus columnas. Salía `(cliente_id, cliente_id)` y una de las dos
         // foráneas se perdía. Con una sola base no se ve.
-        let fk = |q: &str, n: &str| e.foreign_keys.iter()
-            .find(|k| k.from_table == q && k.name == n)
-            .unwrap_or_else(|| panic!("falta la foránea {n} en {q}")).clone();
+        let fk = |q: &str, n: &str| {
+            e.foreign_keys
+                .iter()
+                .find(|k| k.from_table == q && k.name == n)
+                .unwrap_or_else(|| panic!("falta la foránea {n} en {q}"))
+                .clone()
+        };
         let pc = fk("tienda.pedido", "fk_pedido_cliente");
         assert_eq!(pc.from_columns, vec!["cliente_id"]);
         assert_eq!(pc.to_columns, vec!["id"]);
@@ -1719,7 +1791,10 @@ mod tests {
 
         // --- Índice descendente ------------------------------------------
         // El ROADMAP lo daba por sin ver fuera de SQLite. El motor lo devuelve.
-        let ix = e.indexes.iter().find(|i| i.name == "ix_pedido_cliente_fecha" && i.table == "tienda.pedido")
+        let ix = e
+            .indexes
+            .iter()
+            .find(|i| i.name == "ix_pedido_cliente_fecha" && i.table == "tienda.pedido")
             .expect("falta el índice");
         assert_eq!(ix.columns, vec!["cliente_id", "fecha"]);
         assert_eq!(ix.descending, vec![false, true], "`fecha DESC` tiene que llegar marcada");
@@ -1729,7 +1804,10 @@ mod tests {
         // columna. Se perdia al leer, asi que el script lo recreaba entero
         // —otro indice— y dos esquemas que solo se diferenciaban en el
         // prefijo salian iguales.
-        let pre = e.indexes.iter().find(|i| i.name == "ix_cliente_nombre" && i.table == "tienda.cliente")
+        let pre = e
+            .indexes
+            .iter()
+            .find(|i| i.name == "ix_cliente_nombre" && i.table == "tienda.cliente")
             .expect("falta el indice por prefijo");
         assert_eq!(pre.prefixes, vec![Some(20)], "el prefijo tiene que llegar");
         assert_eq!(pre.key_signature(), "nombre(20)", "y tiene que entrar en la firma que se compara");
@@ -1827,15 +1905,9 @@ mod tests {
     fn el_default_numerico_o_de_expresion_va_tal_cual() {
         assert_eq!(default_literal(&Some("0".into()), ""), Some("0".into()));
         assert_eq!(default_literal(&Some("-1.5".into()), ""), Some("-1.5".into()));
-        assert_eq!(
-            default_literal(&Some("CURRENT_TIMESTAMP".into()), ""),
-            Some("CURRENT_TIMESTAMP".into())
-        );
+        assert_eq!(default_literal(&Some("CURRENT_TIMESTAMP".into()), ""), Some("CURRENT_TIMESTAMP".into()));
         // MySQL 8 marca así los defaults por expresión.
-        assert_eq!(
-            default_literal(&Some("(1 + 1)".into()), "DEFAULT_GENERATED"),
-            Some("(1 + 1)".into())
-        );
+        assert_eq!(default_literal(&Some("(1 + 1)".into()), "DEFAULT_GENERATED"), Some("(1 + 1)".into()));
     }
 
     #[test]

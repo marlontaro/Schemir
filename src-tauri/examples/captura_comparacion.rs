@@ -10,8 +10,8 @@
 //! Uso: cargo run --example captura_comparacion -- origen.db destino.db
 
 use schemir_core::{
-    compare_schemas_opts, generate_sync_script_opts, generate_sync_units_opts, to_diagram_model,
-    to_diff_diagram_opts, CompareOptions, Dialect,
+    compare_schemas_opts, generate_sync_script_opts, generate_sync_units_opts, to_diagram_model, to_diff_diagram_opts,
+    CompareOptions, Dialect,
 };
 
 // El ejemplo se trae el modulo entero y solo usa `read_schema`. El resto no es

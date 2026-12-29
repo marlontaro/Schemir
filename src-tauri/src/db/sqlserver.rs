@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 
 use schemir_core::{
-    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DATA_PAGE_ROWS, DataTable, ForeignKey, Identity, Grant, Index, Sequence, UserType, UserTypeKind,
-    Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DataTable, ForeignKey, Grant, Identity,
+    Index, Routine, RoutineKind, Schema, Sequence, Table, Trigger, UserType, UserTypeKind, DATA_PAGE_ROWS,
+    DATA_ROW_CAP,
 };
 use tiberius::{AuthMethod, Client, Config};
 use tokio::net::TcpStream;
@@ -30,7 +31,8 @@ fn integrated_auth() -> DbResult<AuthMethod> {
 
 #[cfg(not(windows))]
 fn integrated_auth() -> DbResult<AuthMethod> {
-    Err("La autenticación de Windows solo está disponible cuando Schemir corre en Windows; usa usuario y contraseña.".into())
+    Err("La autenticación de Windows solo está disponible cuando Schemir corre en Windows; usa usuario y contraseña."
+        .into())
 }
 
 /// Abre una conexión a SQL Server, con autenticación de Windows o de SQL Server.
@@ -72,21 +74,13 @@ pub async fn test_connection(cfg: &ConnectionConfig) -> DbResult<String> {
             .map_err(|e| -> super::DbError { format!("fallo en el hilo de ODBC: {e}").into() })?;
     }
     let mut client = connect(cfg).await?;
-    let row = client
-        .query("SELECT @@VERSION AS version, DB_NAME() AS base", &[])
-        .await?
-        .into_row()
-        .await?;
+    let row = client.query("SELECT @@VERSION AS version, DB_NAME() AS base", &[]).await?.into_row().await?;
     let version = row
         .as_ref()
         .and_then(|r| r.get::<&str, _>("version"))
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
         .unwrap_or_else(|| "desconocida".to_string());
-    let base = row
-        .as_ref()
-        .and_then(|r| r.get::<&str, _>("base"))
-        .unwrap_or("")
-        .to_string();
+    let base = row.as_ref().and_then(|r| r.get::<&str, _>("base")).unwrap_or("").to_string();
     Ok(format!("Conexión OK · {} · {base} · {version}", transport_label()))
 }
 
@@ -280,11 +274,7 @@ pub async fn apply_script(cfg: &ConnectionConfig, script: &str) -> DbResult<Stri
             .map_err(|e| -> super::DbError { format!("fallo en el hilo de ODBC: {e}").into() })?;
     }
     let mut client = connect(cfg).await?;
-    client
-        .simple_query("SET XACT_ABORT ON; BEGIN TRANSACTION;")
-        .await?
-        .into_results()
-        .await?;
+    client.simple_query("SET XACT_ABORT ON; BEGIN TRANSACTION;").await?.into_results().await?;
 
     for batch in split_go_batches(script) {
         if batch.trim().is_empty() {
@@ -304,21 +294,14 @@ pub async fn apply_script(cfg: &ConnectionConfig, script: &str) -> DbResult<Stri
             // Los `let _` son para no tapar el error original, que es el que le
             // interesa a quien llama: si el ROLLBACK también falla, el servidor
             // revierte igualmente al cerrarse la sesión.
-            if let Ok(stream) = client
-                .simple_query("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;")
-                .await
-            {
+            if let Ok(stream) = client.simple_query("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;").await {
                 let _ = stream.into_results().await;
             }
             return Err(e.into());
         }
     }
 
-    client
-        .simple_query("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;")
-        .await?
-        .into_results()
-        .await?;
+    client.simple_query("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;").await?.into_results().await?;
     Ok("Cambios aplicados a SQL Server (en una transacción).".to_string())
 }
 
@@ -359,7 +342,6 @@ ORDER BY s.name, t.name, c.column_id";
 /// Arma las tablas con sus columnas a partir de las filas de `TABLES_SQL`, y
 /// les pega el nombre de su restriccion de clave primaria desde `PK_NAME_SQL`.
 fn parse_tables(rows: &[Row], pk_rows: &[Row]) -> Vec<Table> {
-
     // Agrupamos columnas por tabla, preservando el orden de aparición.
     let mut order: Vec<String> = Vec::new();
     let mut map: BTreeMap<String, Table> = BTreeMap::new();
@@ -381,8 +363,8 @@ fn parse_tables(rows: &[Row], pk_rows: &[Row]) -> Vec<Table> {
         // expone columna por columna, en `sys.identity_columns`.
         let is_identity = row.bool("is_identity", false);
         let identity = if is_identity {
-            let seed = row.int("identity_seed", 1) as i64;
-            let increment = row.int("identity_increment", 1) as i64;
+            let seed = row.int("identity_seed", 1);
+            let increment = row.int("identity_increment", 1);
             Some(Identity { seed, increment, always: false })
         } else {
             None
@@ -458,10 +440,7 @@ pub async fn list_databases(cfg: &ConnectionConfig) -> DbResult<Vec<String>> {
     }
     let mut c = connect(&sin_base).await?;
     let filas = c.query(DATABASES_SQL, &[]).await?.into_first_result().await?;
-    Ok(filas
-        .into_iter()
-        .filter_map(|r| r.get::<&str, _>("name").map(str::to_string))
-        .collect())
+    Ok(filas.into_iter().filter_map(|r| r.get::<&str, _>("name").map(str::to_string)).collect())
 }
 
 const PK_NAME_SQL: &str = "\
@@ -531,8 +510,8 @@ ORDER BY c.column_id";
 fn sqlserver_kind(ty: &str) -> ColumnKind {
     match ty.to_lowercase().as_str() {
         "bit" => ColumnKind::Bool,
-        "tinyint" | "smallint" | "int" | "bigint" | "decimal" | "numeric" | "float" | "real"
-        | "money" | "smallmoney" => ColumnKind::Numeric,
+        "tinyint" | "smallint" | "int" | "bigint" | "decimal" | "numeric" | "float" | "real" | "money"
+        | "smallmoney" => ColumnKind::Numeric,
         "binary" | "varbinary" | "image" | "rowversion" | "timestamp" => ColumnKind::Blob,
         _ => ColumnKind::Text,
     }
@@ -589,16 +568,8 @@ fn data_cast(col: &str, ty: &str) -> String {
 
 /// El SELECT que trae la tabla entera como texto.
 fn data_select(schema: &str, table: &str, cols: &[(String, String)]) -> String {
-    let lista = cols
-        .iter()
-        .map(|(n, t)| data_cast(n, t))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "SELECT {lista} FROM {}.{}",
-        quote_ident(schema),
-        quote_ident(table)
-    )
+    let lista = cols.iter().map(|(n, t)| data_cast(n, t)).collect::<Vec<_>>().join(", ");
+    format!("SELECT {lista} FROM {}.{}", quote_ident(schema), quote_ident(table))
 }
 
 /// Lee las filas de una tabla para compararlas.
@@ -613,9 +584,7 @@ async fn lee_la_forma(
 ) -> DbResult<(DataShape, Vec<(String, String)>)> {
     let meta = consulta(
         cfg,
-        &DATA_COLS_SQL
-            .replace("{ESQUEMA}", &quote_literal(esquema))
-            .replace("{TABLA}", &quote_literal(tabla)),
+        &DATA_COLS_SQL.replace("{ESQUEMA}", &quote_literal(esquema)).replace("{TABLA}", &quote_literal(tabla)),
     )
     .await?;
     if meta.is_empty() {
@@ -653,10 +622,7 @@ async fn lee_la_forma(
 /// clave que no es la que se leyó.
 fn pk_cut(col_ty: &str, valor: &str) -> String {
     let t = col_ty.to_lowercase();
-    if matches!(
-        t.as_str(),
-        "binary" | "varbinary" | "image" | "rowversion" | "timestamp"
-    ) {
+    if matches!(t.as_str(), "binary" | "varbinary" | "image" | "rowversion" | "timestamp") {
         return format!("CONVERT(varbinary(max), {}, 2)", quote_literal(valor));
     }
     // La `N` va SOLO si la columna ya es Unicode, y esa condición es la que
@@ -723,11 +689,7 @@ fn page_select(
     };
     let cols_pk: Vec<String> = pk.iter().map(|n| format!("t.{}", quote_ident(n))).collect();
 
-    let mut sql = format!(
-        "SELECT TOP ({limit}) {lista} FROM {}.{} AS t",
-        quote_ident(schema),
-        quote_ident(table)
-    );
+    let mut sql = format!("SELECT TOP ({limit}) {lista} FROM {}.{} AS t", quote_ident(schema), quote_ident(table));
     if let Some(ultima) = after {
         let mut ramas: Vec<String> = Vec::with_capacity(cols_pk.len());
         for i in 0..cols_pk.len() {
@@ -753,11 +715,9 @@ pub async fn read_table_shape(cfg: &ConnectionConfig, qualified: &str) -> DbResu
         None => ("dbo".to_string(), qualified.to_string()),
     };
     let (forma, _tipos) = lee_la_forma(cfg, &esquema, &tabla, qualified).await?;
-    let cuenta = consulta(
-        cfg,
-        &format!("SELECT COUNT_BIG(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)),
-    )
-    .await?;
+    let cuenta =
+        consulta(cfg, &format!("SELECT COUNT_BIG(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)))
+            .await?;
     let n = cuenta.first().map(|r| r.int("n", 0)).unwrap_or(0);
     Ok((forma, n))
 }
@@ -818,15 +778,9 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     let (columns, pk) = (forma.columns.clone(), forma.pk.clone());
 
     // Demasiado grande: no se compara, que sería parcial y peligroso.
-    let cuenta = consulta(
-        cfg,
-        &format!(
-            "SELECT COUNT_BIG(*) AS n FROM {}.{}",
-            quote_ident(&esquema),
-            quote_ident(&tabla)
-        ),
-    )
-    .await?;
+    let cuenta =
+        consulta(cfg, &format!("SELECT COUNT_BIG(*) AS n FROM {}.{}", quote_ident(&esquema), quote_ident(&tabla)))
+            .await?;
     let n = cuenta.first().map(|r| r.int("n", 0)).unwrap_or(0);
     if n > DATA_ROW_CAP {
         return Ok(DataTable::too_big(qualified, columns, pk));
@@ -835,12 +789,7 @@ pub async fn read_table_data(cfg: &ConnectionConfig, qualified: &str) -> DbResul
     let filas = consulta(cfg, &data_select(&esquema, &tabla, &tipos)).await?;
     let rows: Vec<Vec<Option<String>>> = filas
         .iter()
-        .map(|r| {
-            tipos
-                .iter()
-                .map(|(nombre, _)| r.opt_text(nombre).map(str::to_string))
-                .collect()
-        })
+        .map(|r| tipos.iter().map(|(nombre, _)| r.opt_text(nombre).map(str::to_string)).collect())
         .collect();
 
     Ok(DataTable { table: qualified.to_string(), columns, pk, rows, truncated: false })
@@ -895,10 +844,7 @@ WHERE o.type IN ('P','FN','IF','TF','V')
 ORDER BY s.name, o.name";
 
 /// Devuelve (vistas, procedimientos, funciones).
-fn parse_routines(
-    rows: &[Row],
-    dep_rows: &[Row],
-) -> (Vec<Routine>, Vec<Routine>, Vec<Routine>) {
+fn parse_routines(rows: &[Row], dep_rows: &[Row]) -> (Vec<Routine>, Vec<Routine>, Vec<Routine>) {
     let deps = parse_routine_deps(dep_rows);
 
     let mut views = Vec::new();
@@ -1103,7 +1049,12 @@ fn parse_triggers(rows: &[Row]) -> Vec<Trigger> {
         let t = row.text("table_name");
         let n = row.text("trigger_name");
         let d = row.text("definition");
-        out.push(Trigger { schema: s.to_string(), name: n.to_string(), table: format!("{s}.{t}"), definition: d.to_string() });
+        out.push(Trigger {
+            schema: s.to_string(),
+            name: n.to_string(),
+            table: format!("{s}.{t}"),
+            definition: d.to_string(),
+        });
     }
     out
 }
@@ -1223,7 +1174,7 @@ mod tds {
     fn convert(r: tiberius::Row) -> Row {
         let names: Vec<String> = r.columns().iter().map(|c| c.name().to_string()).collect();
         let mut out = Row::new();
-        for (name, data) in names.iter().zip(r.into_iter()) {
+        for (name, data) in names.iter().zip(r) {
             out.put(name, value(data));
         }
         out
@@ -1277,16 +1228,8 @@ mod odbc {
         DRIVER
             .get_or_init(|| {
                 let env = environment().ok()?;
-                let instalados: Vec<String> = env
-                    .drivers()
-                    .ok()?
-                    .into_iter()
-                    .map(|d| d.description)
-                    .collect();
-                PREFERIDOS
-                    .iter()
-                    .find(|p| instalados.iter().any(|i| i == *p))
-                    .map(|p| p.to_string())
+                let instalados: Vec<String> = env.drivers().ok()?.into_iter().map(|d| d.description).collect();
+                PREFERIDOS.iter().find(|p| instalados.iter().any(|i| i == *p)).map(|p| p.to_string())
             })
             .as_deref()
     }
@@ -1298,7 +1241,7 @@ mod odbc {
     /// Un valor de cadena de conexión va entre llaves si trae algo que la
     /// rompería; las llaves de cierre se duplican, que es como se escapan.
     fn escapar(v: &str) -> String {
-        if v.contains(|c| c == ';' || c == '{' || c == '}' || c == '=') {
+        if v.contains([';', '{', '}', '=']) {
             format!("{{{}}}", v.replace('}', "}}"))
         } else {
             v.to_string()
@@ -1313,11 +1256,8 @@ mod odbc {
     /// canalizaciones o TCP. Escribirlo siempre forzaría TCP, que es justo lo
     /// que queremos evitar.
     pub(super) fn connection_string(cfg: &ConnectionConfig, driver: &str) -> String {
-        let servidor = if cfg.port == 0 || cfg.port == 1433 {
-            cfg.host.clone()
-        } else {
-            format!("{},{}", cfg.host, cfg.port)
-        };
+        let servidor =
+            if cfg.port == 0 || cfg.port == 1433 { cfg.host.clone() } else { format!("{},{}", cfg.host, cfg.port) };
         let mut s = format!("Driver={{{driver}}};Server={};", escapar(&servidor));
         if !cfg.database.is_empty() {
             s.push_str(&format!("Database={};", escapar(&cfg.database)));
@@ -1471,11 +1411,7 @@ mod odbc {
 
     pub(super) fn list(cfg: &ConnectionConfig) -> DbResult<Vec<String>> {
         let c = conectar(cfg)?;
-        Ok(rows(&c, DATABASES_SQL)?
-            .iter()
-            .map(|r| r.text("name").to_string())
-            .filter(|n| !n.is_empty())
-            .collect())
+        Ok(rows(&c, DATABASES_SQL)?.iter().map(|r| r.text("name").to_string()).filter(|n| !n.is_empty()).collect())
     }
 
     /// Aplica el script lote por lote dentro de una transacción, igual que el
@@ -1567,9 +1503,7 @@ mod tests {
         }
         let ruta = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/semillas/sqlserver-sincro.sql");
         let sql = std::fs::read_to_string(ruta).unwrap_or_else(|e| panic!("no se pudo leer {ruta}: {e}"));
-        apply_script(cfg, &sql)
-            .await
-            .unwrap_or_else(|e| panic!("sembrando la sincronización: {e}"));
+        apply_script(cfg, &sql).await.unwrap_or_else(|e| panic!("sembrando la sincronización: {e}"));
     }
 
     /// El script de DATOS, **aplicado**, contra SQL Server.
@@ -1589,7 +1523,10 @@ mod tests {
     async fn el_script_de_datos_aplicado_deja_las_dos_tablas_iguales() {
         let cfg = match cfg_del_entorno("schemir_sincro") {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MSSQL_HOST: no se hace nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MSSQL_HOST: no se hace nada");
+                return;
+            }
         };
         siembra_la_sincronizacion(&cfg).await;
 
@@ -1693,12 +1630,7 @@ mod tests {
             r
         };
         // Tal y como las devuelve la consulta ya ordenada: clave primero.
-        let ixs = parse_indexes(&[
-            fila("a", false, 1),
-            fila("b", false, 2),
-            fila("c", true, 0),
-            fila("d", true, 0),
-        ]);
+        let ixs = parse_indexes(&[fila("a", false, 1), fila("b", false, 2), fila("c", true, 0), fila("d", true, 0)]);
         assert_eq!(ixs.len(), 1);
         assert_eq!(ixs[0].columns, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(ixs[0].include, vec!["c".to_string(), "d".to_string()]);
@@ -1719,11 +1651,7 @@ mod tests {
             r.put("filter_def", Value::Null);
             r
         };
-        let ixs = parse_indexes(&[
-            fila("a", false, false),
-            fila("b", false, true),
-            fila("c", true, false),
-        ]);
+        let ixs = parse_indexes(&[fila("a", false, false), fila("b", false, true), fila("c", true, false)]);
         assert_eq!(ixs[0].columns, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(ixs[0].include, vec!["c".to_string()]);
         // Dos sentidos y no tres: la incluida no se ordena, y si se le
@@ -1821,9 +1749,8 @@ mod tests {
         assert_eq!(quote_literal("O'Brien"), "'O''Brien'");
         assert_eq!(quote_literal("'; DROP TABLE x --"), "'''; DROP TABLE x --'");
         // Y entero, dentro de la consulta de columnas.
-        let sql = DATA_COLS_SQL
-            .replace("{ESQUEMA}", &quote_literal("dbo"))
-            .replace("{TABLA}", &quote_literal("o'hara"));
+        let sql =
+            DATA_COLS_SQL.replace("{ESQUEMA}", &quote_literal("dbo")).replace("{TABLA}", &quote_literal("o'hara"));
         assert!(sql.contains("t.name = 'o''hara'"), "{sql}");
         assert!(!sql.contains("{ESQUEMA}") && !sql.contains("{TABLA}"), "sin rellenar: {sql}");
     }
@@ -2048,7 +1975,10 @@ GO
     fn un_valor_largo_llega_entero_aunque_el_buffer_sea_corto() {
         let cfg = match cfg_del_entorno("schemir_buffer") {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada");
+                return;
+            }
         };
         prepara_escenario(&cfg);
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2078,11 +2008,8 @@ GO
 
         // 1) El cuerpo del procedimiento, por el camino del ESQUEMA.
         let esquema = rt.block_on(read_schema(&cfg)).expect("no se pudo leer el esquema");
-        let p = esquema
-            .procedures
-            .iter()
-            .find(|p| p.name.ends_with("muy_largo"))
-            .expect("falta «muy_largo» en el esquema");
+        let p =
+            esquema.procedures.iter().find(|p| p.name.ends_with("muy_largo")).expect("falta «muy_largo» en el esquema");
         assert_eq!(
             p.definition.encode_utf16().count(),
             proc_len,
@@ -2094,14 +2021,8 @@ GO
 
         // 2) Una celda larga, por el camino de los DATOS, que es otro recorrido
         //    distinto aunque use el mismo lector.
-        let datos = rt
-            .block_on(read_table_data(&cfg, "dbo.largo"))
-            .expect("no se pudieron leer las filas");
-        let i = datos
-            .columns
-            .iter()
-            .position(|c| c.name == "texto")
-            .expect("falta la columna «texto»");
+        let datos = rt.block_on(read_table_data(&cfg, "dbo.largo")).expect("no se pudieron leer las filas");
+        let i = datos.columns.iter().position(|c| c.name == "texto").expect("falta la columna «texto»");
         let celda = datos.rows[0][i].clone().expect("la celda larga llegó nula");
         assert_eq!(
             celda.encode_utf16().count(),
@@ -2134,7 +2055,10 @@ GO
     fn los_dos_transportes_leen_lo_mismo() {
         let cfg = match cfg_del_entorno("schemir_transporte") {
             Some(c) => c,
-            None => { println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada"); return; }
+            None => {
+                println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada");
+                return;
+            }
         };
         if !odbc::available() {
             println!("sin controlador ODBC: no hay dos caminos que comparar");
@@ -2182,7 +2106,9 @@ GO
         // la consola al fallar, así que se dice DÓNDE se separan y se enseña un
         // trozo alrededor, que es lo que sirve para entenderlo.
         if a != b {
-            let corte = a.char_indices().zip(b.char_indices())
+            let corte = a
+                .char_indices()
+                .zip(b.char_indices())
                 .find(|((_, x), (_, y))| x != y)
                 .map(|((i, _), _)| i)
                 .unwrap_or_else(|| a.len().min(b.len()));

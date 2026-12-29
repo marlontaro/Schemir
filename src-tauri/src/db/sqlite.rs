@@ -4,12 +4,11 @@
 //! así que esas listas quedan vacías. Sí tiene tablas y vistas.
 //! Abrimos el archivo en modo SOLO LECTURA: nunca creamos ni modificamos nada.
 
-use schemir_core::{
-    CheckConstraint, Column, ColumnKind, DataColumn, DataShape, DataTable, ForeignKey, Identity, Index,
-    Routine, RoutineKind,
-    Schema, Table, Trigger, Computed, DATA_ROW_CAP,
-};
 use rusqlite::{Connection, OpenFlags};
+use schemir_core::{
+    CheckConstraint, Column, ColumnKind, Computed, DataColumn, DataShape, DataTable, ForeignKey, Identity, Index,
+    Routine, RoutineKind, Schema, Table, Trigger, DATA_ROW_CAP,
+};
 
 use super::DbResult;
 
@@ -266,9 +265,8 @@ fn lee_parentesis(b: &[char], i: usize) -> Option<(String, usize)> {
 fn read_checks(conn: &Connection, tables: &[Table]) -> DbResult<Vec<CheckConstraint>> {
     let mut out = Vec::new();
     let mut st = conn.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL")?;
-    let filas: Vec<(String, String)> = st
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<Result<_, _>>()?;
+    let filas: Vec<(String, String)> =
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<_, _>>()?;
     for (nombre, ddl) in filas {
         // Solo las tablas que se leyeron: las internas de SQLite ya quedaron
         // fuera, y un CHECK de una tabla que no esta no tiene donde colgarse.
@@ -280,10 +278,7 @@ fn read_checks(conn: &Connection, tables: &[Table]) -> DbResult<Vec<CheckConstra
 }
 
 fn file_label(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
+    std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
 /// Ejecuta un script SQL contra la base en modo escritura, dentro de una
@@ -307,9 +302,7 @@ fn read_tables(conn: &Connection) -> DbResult<Vec<Table>> {
         "SELECT name FROM sqlite_master \
          WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     )?;
-    let names: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
+    let names: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<_, _>>()?;
 
     let mut tables = Vec::with_capacity(names.len());
     for name in names {
@@ -406,11 +399,9 @@ fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
     // «INTEGER PRIMARY KEY», basta con saber si la tabla lo lleva: la columna
     // que lo tiene es, necesariamente, la clave primaria.
     let ddl: String = conn
-        .query_row(
-            "SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [table],
-            |r| r.get(0),
-        )
+        .query_row("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| {
+            r.get(0)
+        })
         .unwrap_or_default();
     let autoincrement = ddl.to_ascii_uppercase().contains("AUTOINCREMENT");
 
@@ -438,11 +429,7 @@ fn read_columns(conn: &Connection, table: &str) -> DbResult<Vec<Column>> {
                 .map(|expression| Computed { expression, persisted: hidden == 3 });
             Ok(Column {
                 name,
-                data_type: if decl_type.is_empty() {
-                    "BLOB".to_string()
-                } else {
-                    decl_type.to_lowercase()
-                },
+                data_type: if decl_type.is_empty() { "BLOB".to_string() } else { decl_type.to_lowercase() },
                 is_nullable: notnull == 0,
                 default_value: default,
                 ordinal: cid,
@@ -568,11 +555,7 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
             // Columnas: seqno, cid, name, desc, coll, key
             let filas: Vec<(Option<String>, i64, i64)> = s2
                 .query_map([], |r| {
-                    Ok((
-                        r.get::<_, Option<String>>("name")?,
-                        r.get::<_, i64>("desc")?,
-                        r.get::<_, i64>("key")?,
-                    ))
+                    Ok((r.get::<_, Option<String>>("name")?, r.get::<_, i64>("desc")?, r.get::<_, i64>("key")?))
                 })?
                 .collect::<Result<_, _>>()?;
             let mut cols: Vec<String> = Vec::new();
@@ -588,11 +571,9 @@ fn read_indexes(conn: &Connection, tables: &[Table]) -> DbResult<Vec<Index>> {
             // El DDL solo se pide si el indice es parcial; para los demas no
             // hay nada que sacar de el.
             let filter = if parcial != 0 {
-                conn.query_row(
-                    "SELECT sql FROM sqlite_master WHERE type='index' AND name=?1",
-                    [&iname],
-                    |r| r.get::<_, Option<String>>(0),
-                )
+                conn.query_row("SELECT sql FROM sqlite_master WHERE type='index' AND name=?1", [&iname], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
                 .unwrap_or(None)
                 .as_deref()
                 .and_then(parse_index_filter)
@@ -661,7 +642,13 @@ fn read_triggers(conn: &Connection) -> DbResult<Vec<Trigger>> {
 /// Clasifica el tipo declarado de SQLite para saber cómo entrecomillar en el DML.
 fn sqlite_kind(ty: &str) -> ColumnKind {
     let t = ty.to_lowercase();
-    if t.contains("int") || t.contains("real") || t.contains("floa") || t.contains("doub") || t.contains("num") || t.contains("dec") {
+    if t.contains("int")
+        || t.contains("real")
+        || t.contains("floa")
+        || t.contains("doub")
+        || t.contains("num")
+        || t.contains("dec")
+    {
         ColumnKind::Numeric
     } else if t.contains("bool") {
         ColumnKind::Bool
@@ -737,22 +724,14 @@ pub fn read_table_shape(path: &str, qualified: &str) -> DbResult<(DataShape, i64
 /// Los otros tres motores sí pasan por páginas porque sus drivers devuelven la
 /// consulta ENTERA, y pedir un millón de filas de golpe es justo lo que no cabe.
 /// Mismo problema, dos soluciones, porque las herramientas no son las mismas.
-pub fn for_each_row(
-    path: &str,
-    qualified: &str,
-    mut f: impl FnMut(&[Option<String>]),
-) -> DbResult<DataShape> {
+pub fn for_each_row(path: &str, qualified: &str, mut f: impl FnMut(&[Option<String>])) -> DbResult<DataShape> {
     let table = qualified.rsplit('.').next().unwrap_or(qualified).to_string();
     let quoted = format!("\"{}\"", table.replace('"', "\"\""));
     let conn = open_ro(path)?;
     let forma = lee_la_forma(&conn, &table, qualified)?;
 
-    let collist = forma
-        .columns
-        .iter()
-        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let collist =
+        forma.columns.iter().map(|c| format!("\"{}\"", c.name.replace('"', "\"\""))).collect::<Vec<_>>().join(", ");
     let n = forma.columns.len();
     let mut s2 = conn.prepare(&format!("SELECT {collist} FROM {quoted}"))?;
     let mut filas = s2.query([])?;
@@ -782,11 +761,7 @@ pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
     }
 
     // Filas.
-    let collist = columns
-        .iter()
-        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let collist = columns.iter().map(|c| format!("\"{}\"", c.name.replace('"', "\"\""))).collect::<Vec<_>>().join(", ");
     let sel = format!("SELECT {collist} FROM {quoted}");
     let mut s2 = conn.prepare(&sel)?;
     let n = columns.len();
@@ -807,20 +782,13 @@ pub fn read_table_data(path: &str, qualified: &str) -> DbResult<DataTable> {
 mod tests {
     #[test]
     fn saca_el_where_de_un_indice_parcial() {
-        assert_eq!(
-            parse_index_filter("CREATE INDEX i ON t (a) WHERE activo = 1"),
-            Some("activo = 1".to_string())
-        );
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a) WHERE activo = 1"), Some("activo = 1".to_string()));
         // El punto y coma del final no es parte de la condicion.
-        assert_eq!(
-            parse_index_filter("CREATE INDEX i ON t (a) WHERE b > 0;"),
-            Some("b > 0".to_string())
-        );
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a) WHERE b > 0;"), Some("b > 0".to_string()));
         // Sin WHERE no hay filtro.
         assert_eq!(parse_index_filter("CREATE INDEX i ON t (a)"), None);
         // Un WHERE dentro de una cadena no cuenta.
-        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a) WHERE x = 'where'"),
-                   Some("x = 'where'".to_string()));
+        assert_eq!(parse_index_filter("CREATE INDEX i ON t (a) WHERE x = 'where'"), Some("x = 'where'".to_string()));
         assert_eq!(parse_index_filter("CREATE INDEX i ON t (nota) -- WHERE no\n"), None);
         // Ni uno pegado a otra palabra.
         assert_eq!(parse_index_filter("CREATE INDEX i ON t (wherever)"), None);
@@ -928,7 +896,13 @@ mod tests {
         assert_eq!(dt.columns.len(), 3);
         assert_eq!(dt.rows.len(), 2);
         // Comparar contra una tabla vacía → 2 INSERT, con tipos bien entrecomillados.
-        let empty = DataTable { table: "main.cli".into(), columns: dt.columns.clone(), pk: dt.pk.clone(), rows: vec![], truncated: false };
+        let empty = DataTable {
+            table: "main.cli".into(),
+            columns: dt.columns.clone(),
+            pk: dt.pk.clone(),
+            rows: vec![],
+            truncated: false,
+        };
         let c = compare_table_data(&dt, &empty, Dialect::Sqlite);
         assert_eq!(c.only_in_left, 2);
         assert!(c.dml.contains("INSERT INTO \"main\".\"cli\""), "{}", c.dml);
@@ -1028,10 +1002,7 @@ mod tests {
     /// que venga despues NO debe quedarse con el.
     #[test]
     fn la_coma_corta_el_nombre_pendiente() {
-        let c = parse_checks(
-            "CREATE TABLE t(a INT, CONSTRAINT uq_a UNIQUE (a), b INT CHECK (b > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(a INT, CONSTRAINT uq_a UNIQUE (a), b INT CHECK (b > 0))", "main.t");
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].name, "", "uq_a era del UNIQUE, no de este CHECK");
         assert!(c[0].system_named);
@@ -1041,10 +1012,7 @@ mod tests {
     /// TODA la expresion y no pararse en el primer cierre.
     #[test]
     fn cuenta_los_parentesis_de_dentro() {
-        let c = parse_checks(
-            "CREATE TABLE t(a INT CHECK (a IN (1, 2, (3 + 4))), b INT CHECK (b > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(a INT CHECK (a IN (1, 2, (3 + 4))), b INT CHECK (b > 0))", "main.t");
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].definition, "a IN (1, 2, (3 + 4))");
         assert_eq!(c[1].definition, "b > 0");
@@ -1055,10 +1023,7 @@ mod tests {
     /// y a partir de ahi todo sale mal.
     #[test]
     fn un_parentesis_dentro_de_una_cadena_no_cuenta() {
-        let c = parse_checks(
-            "CREATE TABLE t(s TEXT CHECK (s <> ')' AND s <> '('), b INT CHECK (b > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(s TEXT CHECK (s <> ')' AND s <> '('), b INT CHECK (b > 0))", "main.t");
         assert_eq!(c.len(), 2, "el de despues se pierde si el conteo se descuadra");
         assert_eq!(c[0].definition, "s <> ')' AND s <> '('");
         assert_eq!(c[1].definition, "b > 0");
@@ -1067,10 +1032,7 @@ mod tests {
     /// Y la palabra CHECK dentro de una cadena no es un CHECK.
     #[test]
     fn la_palabra_check_dentro_de_una_cadena_no_cuenta() {
-        let c = parse_checks(
-            "CREATE TABLE t(s TEXT DEFAULT 'CHECK (mentira)', b INT CHECK (b > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(s TEXT DEFAULT 'CHECK (mentira)', b INT CHECK (b > 0))", "main.t");
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].definition, "b > 0");
     }
@@ -1079,10 +1041,7 @@ mod tests {
     /// cadena se ha cerrado.
     #[test]
     fn la_comilla_repetida_no_cierra_la_cadena() {
-        let c = parse_checks(
-            "CREATE TABLE t(s TEXT CHECK (s <> 'O''Brien)'), b INT CHECK (b > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(s TEXT CHECK (s <> 'O''Brien)'), b INT CHECK (b > 0))", "main.t");
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].definition, "s <> 'O''Brien)'");
         assert_eq!(c[1].definition, "b > 0");
@@ -1092,10 +1051,7 @@ mod tests {
     /// palabra check, y sigue sin ser ninguna de las dos cosas.
     #[test]
     fn un_identificador_entre_comillas_tampoco_cuenta() {
-        let c = parse_checks(
-            "CREATE TABLE t(\"ra)ro\" INT, \"check\" INT, b INT CHECK (\"ra)ro\" > 0))",
-            "main.t",
-        );
+        let c = parse_checks("CREATE TABLE t(\"ra)ro\" INT, \"check\" INT, b INT CHECK (\"ra)ro\" > 0))", "main.t");
         assert_eq!(c.len(), 1, "ni el parentesis ni la palabra check de los nombres");
         assert_eq!(c[0].definition, "\"ra)ro\" > 0");
     }
@@ -1103,7 +1059,8 @@ mod tests {
     /// Lo que esta comentado no esta.
     #[test]
     fn los_comentarios_no_cuentan() {
-        let ddl = "CREATE TABLE t(\n  a INT, -- CHECK (mentira)\n  /* CHECK (otra mentira) */\n  b INT CHECK (b > 0)\n)";
+        let ddl =
+            "CREATE TABLE t(\n  a INT, -- CHECK (mentira)\n  /* CHECK (otra mentira) */\n  b INT CHECK (b > 0)\n)";
         let c = parse_checks(ddl, "main.t");
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].definition, "b > 0");
@@ -1139,11 +1096,7 @@ mod tests {
         let schema = read_schema(&p).unwrap();
         let _ = std::fs::remove_file(&p);
 
-        let mut de_persona: Vec<_> = schema
-            .checks
-            .iter()
-            .filter(|c| c.table.ends_with("persona"))
-            .collect();
+        let mut de_persona: Vec<_> = schema.checks.iter().filter(|c| c.table.ends_with("persona")).collect();
         de_persona.sort_by(|a, b| a.definition.cmp(&b.definition));
         assert_eq!(de_persona.len(), 3, "{:?}", schema.checks);
         assert_eq!(de_persona[0].definition, "edad > 0 OR estado = 'baja'");
@@ -1152,10 +1105,7 @@ mod tests {
         assert!(de_persona[1].system_named, "este no lleva CONSTRAINT");
         assert_eq!(de_persona[2].definition, "estado IN ('alta','baja')");
         assert_eq!(de_persona[2].name, "ck_estado");
-        assert!(
-            !schema.checks.iter().any(|c| c.table.ends_with("simple")),
-            "la tabla sin CHECK no debe traer ninguno"
-        );
+        assert!(!schema.checks.iter().any(|c| c.table.ends_with("simple")), "la tabla sin CHECK no debe traer ninguno");
     }
 
     /// Que los CHECK lleguen cambia TAMBIEN el comparador, no solo el
@@ -1280,7 +1230,10 @@ mod tests {
         // uno hecho a mano: el disenador los lee igual venga del motor que
         // venga, y de otro modo este contrato se quedaria sin comprobar.
         let ck = serde_json::to_value(schemir_core::CheckConstraint {
-            name: "ck".into(), system_named: false, table: "main.t".into(), definition: "x > 0".into(),
+            name: "ck".into(),
+            system_named: false,
+            table: "main.t".into(),
+            definition: "x > 0".into(),
         })
         .unwrap();
         for k in ["name", "table", "definition"] {
