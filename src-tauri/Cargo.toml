@@ -33,7 +33,20 @@ serde = { version = "1", features = ["derive"] }
 # `winauth` habilita AuthMethod::Integrated (autenticación de Windows). Es una
 # dependencia opcional y SOLO de cfg(windows) dentro de tiberius, así que
 # encenderla aquí no añade nada al build de macOS ni de Linux.
-tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls", "winauth"] }
+# `native-tls` y no `rustls` a proposito, y no por gusto: la 0.12 traia
+# `rustls 0.21` con seis avisos de seguridad vivos —dos en rustls y cuatro en
+# `rustls-webpki 0.101`, uno de ellos «acepta intermedios no confiables», que es
+# justo lo que Schemir comprueba al validar el certificado del servidor—. Pero no
+# entraba de rebote: `native-tls` YA era el valor por defecto de tiberius en la
+# 0.12, y `rustls` lo pediamos nosotros al escribir `default-features = false` y
+# listarlo. El arreglo fue dejar de pedirlo, no que desapareciera — la
+# caracteristica sigue existiendo en la 0.13, donde resuelve a `rustls 0.23`, que
+# tambien esta parcheado. Se elige `native-tls` por dos razones: los tres motores
+# de red (SQL Server, PostgreSQL y MySQL) hablan asi por la misma pila, que es la
+# del sistema y se actualiza con el, y el arbol se ahorra `aws-lc-sys` —una
+# biblioteca en C que pide `cmake` al compilar— que es lo que arrastra hoy la
+# rama de rustls.
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "winauth"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 

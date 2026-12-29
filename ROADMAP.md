@@ -886,6 +886,79 @@ _Última actualización: diciembre 2026._
 
 ## 📌 Lo último
 
+### El TLS de SQL Server deja de ser el eslabón flojo
+
+La auditoría de dependencias dejó una sola deuda, y era la que importaba: **seis avisos de
+seguridad vivos**, todos de `rustls 0.21` y `rustls-webpki 0.101`, que entraban por
+`tiberius 0.12`. No era código muerto — pedíamos la característica `rustls`, así que ése era el
+TLS de las conexiones a SQL Server por TCP. Ya no.
+
+**`tiberius` 0.12 → 0.13, y `rustls` fuera.** Fuera *por decisión*, que no es lo mismo que fuera
+porque desapareciera: la característica sigue existiendo en la 0.13. Lo que pasaba es que
+`native-tls` **ya era el valor por defecto de tiberius en la 0.12** y `rustls` lo pedíamos nosotros,
+al escribir `default-features = false` y listarlo; el arreglo fue dejar de pedirlo.
+Daba respeto por ser un salto con API rota, y resultó que **no rompió nada**: compiló a la primera
+sin un solo error, porque nuestra superficie de uso es pequeña (`Config::new`, `host`, `port`,
+`database`, `authentication`, `trust_cert`, `trust_cert_ca`, `AuthMethod`, `Row`, `ColumnData`).
+
+Del árbol salieron `rustls`, `rustls-webpki`, `tokio-rustls` y `sct` **enteros**, y con ellos las
+seis. La auditoría pasó de 12 vulnerabilidades a **cero**, y la lista `ignore` de `deny.toml` quedó
+**vacía**: no se silenciaron, se arreglaron.
+
+De paso queda lo que ya buscaba el comentario del `Cargo.toml`: los **tres motores de red hablan
+ahora por la misma pila de TLS**, la del sistema, que se actualiza con el sistema en vez de con
+nuestro `Cargo.lock`.
+
+**Había un segundo camino, y lo enseñó Dependabot.** Recién encendido, abrió su propia versión del
+mismo salto: `tiberius` 0.13 **conservando** la característica `rustls`. Funciona igual de bien para
+los avisos —rustls pasa de 0.21 a 0.23.49 y `rustls-webpki` de 0.101 a 0.103.17, ambos ya
+parcheados—, y sirve para dejar claro que esto no era «la 0.13 lo arregló sola», sino una elección
+entre dos pilas que arreglan lo mismo. Se queda `native-tls` por dos motivos concretos, no por
+gusto:
+
+| | `native-tls` (lo elegido) | `rustls 0.23` (lo de Dependabot) |
+|---|---|---|
+| Avisos de seguridad | 0 | 0 |
+| Misma pila que PostgreSQL y MySQL | sí | no |
+| Quién la actualiza | el sistema operativo | nuestro `Cargo.lock` |
+| Lo que añade al árbol | nada | `aws-lc-rs` + `aws-lc-sys` (C, pide `cmake`) |
+
+La fila que decide es la última: `rustls 0.23` trae por defecto `aws-lc-sys`, una biblioteca de
+criptografía en C que necesita `cmake` para compilarse. Meterla significa que construir Schemir
+deja de depender solo de Rust en los tres sistemas del CI. Para un comparador de esquemas eso es
+coste sin beneficio: la pila del sistema ya está ahí, ya la usan los otros dos motores, y la
+parchea Windows Update en vez de nosotros.
+
+**Lo que había que demostrar, y no solo compilar.** Cambiarle la pila de TLS a un motor entero
+obliga a probar que la validación del certificado *sigue rechazando*, que es lo único que separa
+«cifrado» de «cifrado Y hablando con quien dice ser». No había ninguna prueba de eso, así que
+ahora la hay: un contenedor de SQL Server se autofirma el certificado, y la prueba comprueba las
+dos mitades — tildando «confiar en el servidor» entra, y **validando no entra**:
+
+> `Error forming TLS connection: Se procesó correctamente una cadena de certificados, pero termina
+> en un certificado de raíz no compatible con el proveedor de confianza. (os error -2146762487)`
+
+Ese error lo da **schannel**, la pila de TLS de Windows: la validación no es nuestra, es la del
+sistema, y está viva. Es además la clase de cosa que se rompe en silencio —un `trust_cert()` de
+más y todo «funciona»—, así que la prueba vale por sí sola.
+
+**Medido contra un SQL Server de verdad** (2022, 16.0.4335.5, en Docker), con las cuatro pruebas de
+SQL Server en verde, la de los dos transportes incluida:
+
+| tabla | filas | resultado | `release` |
+|---|---|---|---|
+| `dbo.movimiento` | 1 000 000 | 5 / 3 / 7 / 999 988 | 12,5 s |
+| `dbo.etiqueta` | 150 000 | 0 / 0 / 3 / 149 997 | 1,5 s |
+| `dbo.huella` | 150 000 | 2 / 1 / 4 / 149 994 | 1,7 s |
+| `dbo.clave_unicode` | 150 000 | 3 / 2 / 5 / 149 992 | 1,8 s |
+
+Las cuatro exactas, y las cuatro comprobaciones de «tras aplicar» en 0 / 0 / 0.
+
+Y una nota sobre velocidad, porque el primer número asustó: en *debug* el millón tardó **45,1 s**
+contra los 12,5 de *release*. Antes de culpar a `native-tls` conviene mirar al lado: **SQLite, que
+no usa TLS ni red, pasó de 2,1 s a 3,5 s (1,7×) mientras SQL Server pasó de 8,6 a 12,5 (1,45×)**.
+Si la pila nueva fuera más lenta, el orden sería el contrario. Es carga de máquina, no el cambio.
+
 ### Auditoría de dependencias: 12 vulnerabilidades, 6 arregladas el mismo día
 
 Clippy mira nuestro código. Esto mira el de los demás, que son 585 paquetes contra los 17 600
@@ -920,16 +993,18 @@ de las conexiones a SQL Server por TCP**. Y una de las seis es `RUSTSEC-2026-038
 verificación puede aceptar intermedios no confiables» — justo lo que Schemir hace ahora al validar
 el certificado del servidor.
 
-Lo llamativo es que **el arreglo ya existe y es limpio**: `tiberius 0.13` quitó la característica
-`rustls` y usa `native-tls`, que es *el mismo TLS que ya usan aquí PostgreSQL y MySQL*. O sea que
-subir no solo quita los seis avisos de golpe: deja los tres motores de red hablando por la misma
+Lo llamativo es que **el arreglo ya existe y es limpio**: basta dejar de pedir la característica
+`rustls` y quedarse con `native-tls` —que ya era el valor por defecto de tiberius—, que es *el
+mismo TLS que ya usan aquí PostgreSQL y MySQL*. O sea que
+no solo quita los seis avisos de golpe: deja los tres motores de red hablando por la misma
 pila, que es lo que el comentario del `Cargo.toml` ya decía que se buscaba. Pero es un salto con
 API rota y cambia el TLS de un motor entero, así que **no entra de rebote en un cambio de
-herramientas**: va en el suyo y probado contra un SQL Server de verdad. Queda apuntado abajo.
+herramientas**: fue en el suyo y probado contra un SQL Server de verdad. *(Ya está hecho; está
+contado arriba, en «El TLS de SQL Server deja de ser el eslabón flojo».)*
 
-Mientras tanto los seis están en `deny.toml` **nombrados uno a uno y con su motivo escrito al
-lado**, no con un comodín. La diferencia es la que importa: si mañana sale un aviso *nuevo* en
-rustls, el CI se pone rojo.
+Mientras duró, los seis estuvieron en `deny.toml` **nombrados uno a uno y con su motivo escrito al
+lado**, no con un comodín. La diferencia es la que importa: si hubiera salido un aviso *nuevo* en
+rustls, el CI se habría puesto rojo.
 
 **Y de licencias, que era la otra mitad de la pregunta:** de 585 paquetes, **ninguno es GPL, AGPL
 ni SSPL**. Siete son MPL-2.0 (`cssparser`, `selectors`, de Tauri), que es copyleft *débil* —obliga
@@ -2343,15 +2418,6 @@ corregir, solo algo que saber.
 
 - **Firmar la compilación de macOS.** Hoy sale sin firmar y hay que abrirla con botón derecho
   → Abrir la primera vez.
-- **Subir `tiberius` a 0.13 y quitar `rustls` del árbol.** Es la deuda que dejó la auditoría de
-  dependencias, y la única con avisos de seguridad vivos: seis, todos de `rustls 0.21` y
-  `rustls-webpki 0.101`, que entran por `tiberius 0.12`. La 0.13 quitó la característica `rustls`
-  y usa `native-tls`, el mismo que ya usan PostgreSQL y MySQL aquí, así que el salto arregla los
-  seis y además deja los tres motores de red en la misma pila de TLS. Lo que lo frena no es la
-  duda de si conviene: es que rompe API y cambia el TLS de un motor entero, así que hay que
-  probarlo contra un SQL Server de verdad —con TLS, con validación de certificado y con
-  autenticación de Windows— antes de darlo por bueno. Mientras tanto los seis están en `deny.toml`
-  nombrados uno a uno, de modo que un aviso nuevo sí pondría el CI en rojo.
 
 ---
 
