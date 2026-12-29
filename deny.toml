@@ -14,9 +14,9 @@ yanked = "deny"
 
 # Vacia, y que siga asi. Aqui estuvieron los seis avisos de `rustls 0.21` y
 # `rustls-webpki 0.101` que entraban por `tiberius 0.12`, cada uno con su motivo
-# escrito al lado mientras no se podia hacer nada. Se fueron todos al subir a
-# `tiberius 0.13`, que quito la caracteristica `rustls`: no se silenciaron, se
-# arreglaron. Una excepcion que entre aqui lleva su motivo y su fecha de caducidad.
+# escrito al lado mientras no se podia hacer nada. Se fueron al dejar de pedir la
+# caracteristica `rustls` de tiberius —que sigue existiendo— y quedarse con
+# `native-tls`: no se silenciaron, se arreglaron. Una excepcion que entre aqui lleva su motivo y su fecha de caducidad.
 ignore = []
 
 [licenses]

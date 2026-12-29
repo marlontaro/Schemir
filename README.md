@@ -464,8 +464,9 @@ cargo deny --manifest-path src-tauri/Cargo.toml --config deny.toml check license
 
 `deny.toml` carries the rules. Its `ignore` list is **empty**, and the aim is to keep it that
 way: the six advisories that used to sit there — all from one chain, `tiberius 0.12` →
-`rustls 0.21` — were not silenced but fixed, by moving to `tiberius 0.13`, which drops `rustls`
-for the system TLS stack. Anything that does get waived carries its reason next to it.
+`rustls 0.21` — were not silenced but fixed, by dropping tiberius's `rustls` feature for the
+system TLS stack. The feature still exists: `native-tls` was already tiberius's default, and
+asking for `rustls` had been our own choice. Anything that does get waived carries its reason next to it.
 
 The style lives in `rustfmt.toml`, with the measurements behind it written inside. One file
 covers both workspaces, because rustfmt looks upward from each source file.

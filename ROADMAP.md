@@ -893,7 +893,10 @@ seguridad vivos**, todos de `rustls 0.21` y `rustls-webpki 0.101`, que entraban 
 `tiberius 0.12`. No era código muerto — pedíamos la característica `rustls`, así que ése era el
 TLS de las conexiones a SQL Server por TCP. Ya no.
 
-**`tiberius` 0.12 → 0.13, y `rustls` fuera.** La 0.13 quitó esa característica y usa `native-tls`.
+**`tiberius` 0.12 → 0.13, y `rustls` fuera.** Fuera *por decisión*, que no es lo mismo que fuera
+porque desapareciera: la característica sigue existiendo en la 0.13. Lo que pasaba es que
+`native-tls` **ya era el valor por defecto de tiberius en la 0.12** y `rustls` lo pedíamos nosotros,
+al escribir `default-features = false` y listarlo; el arreglo fue dejar de pedirlo.
 Daba respeto por ser un salto con API rota, y resultó que **no rompió nada**: compiló a la primera
 sin un solo error, porque nuestra superficie de uso es pequeña (`Config::new`, `host`, `port`,
 `database`, `authentication`, `trust_cert`, `trust_cert_ca`, `AuthMethod`, `Row`, `ColumnData`).
@@ -905,6 +908,26 @@ seis. La auditoría pasó de 12 vulnerabilidades a **cero**, y la lista `ignore`
 De paso queda lo que ya buscaba el comentario del `Cargo.toml`: los **tres motores de red hablan
 ahora por la misma pila de TLS**, la del sistema, que se actualiza con el sistema en vez de con
 nuestro `Cargo.lock`.
+
+**Había un segundo camino, y lo enseñó Dependabot.** Recién encendido, abrió su propia versión del
+mismo salto: `tiberius` 0.13 **conservando** la característica `rustls`. Funciona igual de bien para
+los avisos —rustls pasa de 0.21 a 0.23.49 y `rustls-webpki` de 0.101 a 0.103.17, ambos ya
+parcheados—, y sirve para dejar claro que esto no era «la 0.13 lo arregló sola», sino una elección
+entre dos pilas que arreglan lo mismo. Se queda `native-tls` por dos motivos concretos, no por
+gusto:
+
+| | `native-tls` (lo elegido) | `rustls 0.23` (lo de Dependabot) |
+|---|---|---|
+| Avisos de seguridad | 0 | 0 |
+| Misma pila que PostgreSQL y MySQL | sí | no |
+| Quién la actualiza | el sistema operativo | nuestro `Cargo.lock` |
+| Lo que añade al árbol | nada | `aws-lc-rs` + `aws-lc-sys` (C, pide `cmake`) |
+
+La fila que decide es la última: `rustls 0.23` trae por defecto `aws-lc-sys`, una biblioteca de
+criptografía en C que necesita `cmake` para compilarse. Meterla significa que construir Schemir
+deja de depender solo de Rust en los tres sistemas del CI. Para un comparador de esquemas eso es
+coste sin beneficio: la pila del sistema ya está ahí, ya la usan los otros dos motores, y la
+parchea Windows Update en vez de nosotros.
 
 **Lo que había que demostrar, y no solo compilar.** Cambiarle la pila de TLS a un motor entero
 obliga a probar que la validación del certificado *sigue rechazando*, que es lo único que separa
@@ -970,9 +993,10 @@ de las conexiones a SQL Server por TCP**. Y una de las seis es `RUSTSEC-2026-038
 verificación puede aceptar intermedios no confiables» — justo lo que Schemir hace ahora al validar
 el certificado del servidor.
 
-Lo llamativo es que **el arreglo ya existe y es limpio**: `tiberius 0.13` quitó la característica
-`rustls` y usa `native-tls`, que es *el mismo TLS que ya usan aquí PostgreSQL y MySQL*. O sea que
-subir no solo quita los seis avisos de golpe: deja los tres motores de red hablando por la misma
+Lo llamativo es que **el arreglo ya existe y es limpio**: basta dejar de pedir la característica
+`rustls` y quedarse con `native-tls` —que ya era el valor por defecto de tiberius—, que es *el
+mismo TLS que ya usan aquí PostgreSQL y MySQL*. O sea que
+no solo quita los seis avisos de golpe: deja los tres motores de red hablando por la misma
 pila, que es lo que el comentario del `Cargo.toml` ya decía que se buscaba. Pero es un salto con
 API rota y cambia el TLS de un motor entero, así que **no entra de rebote en un cambio de
 herramientas**: fue en el suyo y probado contra un SQL Server de verdad. *(Ya está hecho; está
