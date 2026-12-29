@@ -26,7 +26,7 @@ jobs:
     name: Núcleo (schemir-core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -42,7 +42,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Dependencias de Tauri (Linux)
         if: runner.os == 'Linux'
@@ -65,7 +65,7 @@ jobs:
     name: Formato
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -85,7 +85,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -122,7 +122,7 @@ jobs:
     name: Dependencias
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Como el de formato y por el mismo motivo: `cargo deny` NO compila el
       # proyecto —lee `Cargo.lock` y `cargo metadata`, que solo resuelve—, asi que
       # no necesita ni las dependencias de Tauri ni la cache.
@@ -145,7 +145,7 @@ jobs:
     name: Traducciones
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Sin Rust ni Node: es un script de Python sobre dos archivos de texto.
       # Tarda segundos y encuentra lo que ni el compilador ni los tests ven,
       # porque una clave que falta no rompe nada: la interfaz enseña el
