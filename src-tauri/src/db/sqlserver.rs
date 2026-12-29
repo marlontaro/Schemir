@@ -2041,6 +2041,61 @@ GO
         assert_eq!(datos.rows[2][i], None, "un NULL tiene que seguir siendo NULL");
     }
 
+    /// La validación del certificado tiene que RECHAZAR, no solo estar escrita.
+    ///
+    /// Un contenedor de SQL Server se genera un certificado autofirmado, asi que
+    /// sirve de caso de prueba perfecto: validando de verdad, NO se debe poder
+    /// entrar; tildando «confiar en el servidor», si.
+    ///
+    /// Vale la pena tenerla porque lo que se comprueba aqui es lo unico que
+    /// separa «cifrado» de «cifrado Y hablando con quien dice ser»: el cifrado
+    /// protege de quien escucha, no de quien contesta en lugar del servidor. Y
+    /// porque es la clase de cosa que se rompe en silencio — si alguien pone un
+    /// `trust_cert()` de mas, todo sigue funcionando y nadie se entera.
+    ///
+    /// Se escribio al cambiar la pila de TLS de `rustls` a `native-tls` (tiberius
+    /// 0.12 -> 0.13), que es exactamente cuando hay que demostrar que la
+    /// validacion sigue viva y no solo que el programa compila.
+    #[test]
+    #[ignore]
+    fn el_certificado_autofirmado_se_rechaza_salvo_que_se_confie_a_proposito() {
+        let mut cfg = match cfg_del_entorno("master") {
+            Some(c) => c,
+            None => {
+                println!("sin SCHEMIR_MSSQL_HOST: no se comprueba nada");
+                return;
+            }
+        };
+        if cfg.windows_auth {
+            println!("con autenticación de Windows no hay contraseña que probar aquí");
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // 1) Confiando a propósito: tiene que entrar.
+        cfg.tls = crate::db::TlsMode::TrustServer;
+        rt.block_on(super::connect(&cfg)).expect("tildando «confiar en el servidor» tenía que entrar");
+
+        // 2) Validando: NO tiene que entrar, porque el certificado es
+        //    autofirmado y no lo avala ningún almacén de confianza del sistema.
+        cfg.tls = crate::db::TlsMode::Verify;
+        match rt.block_on(super::connect(&cfg)) {
+            Ok(_) => panic!(
+                "ENTRÓ validando el certificado contra un servidor autofirmado. \
+                 O la validación no se está aplicando, o este servidor tiene un \
+                 certificado de verdad y la prueba necesita otro servidor."
+            ),
+            Err(e) => {
+                let texto = e.to_string();
+                println!("rechazado, como debía: {texto}");
+                // No se afina más el mensaje a propósito: lo redacta la pila de
+                // TLS del sistema y cambia entre Windows, macOS y Linux. Lo que
+                // importa de esta prueba es que FALLE, no cómo lo cuente.
+                assert!(!texto.is_empty(), "un rechazo sin motivo no ayuda a nadie");
+            }
+        }
+    }
+
     /// Los dos transportes tienen que leer LO MISMO.
     ///
     /// Es la prueba que habría pillado lo de los acentos sin que nadie tuviera

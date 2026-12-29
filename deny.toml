@@ -12,31 +12,12 @@ version = 2
 unmaintained = "workspace"
 yanked = "deny"
 
-ignore = [
-  # --- Los seis de la cadena TLS de SQL Server ---------------------------------
-  #
-  # Vienen todos del mismo sitio: `tiberius 0.12` -> `tokio-rustls 0.24` ->
-  # `rustls 0.21` + `rustls-webpki 0.101`. NO son alcanzables desde nuestro
-  # codigo por una ruta que podamos cambiar sin cambiar de driver: pedimos la
-  # caracteristica `rustls` de tiberius, asi que es el TLS vivo de las conexiones
-  # a SQL Server por TCP.
-  #
-  # El arreglo existe y es subir a `tiberius 0.13`, que QUITO la caracteristica
-  # `rustls` y usa `native-tls` —el mismo que ya usan PostgreSQL y MySQL aqui—,
-  # con lo que los seis desaparecen de golpe. Pero es un salto con API rota y
-  # cambia el TLS de un motor entero, asi que no entra de rebote en un cambio de
-  # herramientas: va en su propio cambio y probado contra un SQL Server de
-  # verdad. Esta apuntado en el ROADMAP.
-  #
-  # Mientras tanto se quedan aqui NOMBRADOS uno a uno, no con un comodin: si
-  # manana sale un aviso NUEVO en rustls, el CI se pone rojo y nos enteramos.
-  { id = "RUSTSEC-2026-0346", reason = "rustls 0.21 via tiberius 0.12: los `Debug` de la sesion de cliente enseñan secretos TLS. Schemir no imprime esos valores por ningun sitio. Se va al subir a tiberius 0.13." },
-  { id = "RUSTSEC-2026-0349", reason = "rustls 0.21 via tiberius 0.12: un ServerHello sin autenticar puede degradar conexiones posteriores a intercambio de claves clasico. Se va al subir a tiberius 0.13." },
-  { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101 via tiberius 0.12: aceptaba restricciones de nombre para nombres URI. Se va al subir a tiberius 0.13." },
-  { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101 via tiberius 0.12: aceptaba restricciones de nombre en certificados con comodin. Se va al subir a tiberius 0.13." },
-  { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101 via tiberius 0.12: panico alcanzable al analizar una lista de revocacion. Schemir no pasa CRLs. Se va al subir a tiberius 0.13." },
-  { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101 via tiberius 0.12: la verificacion puede aceptar intermedios no confiables. Es el que mas nos toca, porque Schemir SI valida el certificado del servidor. Se va al subir a tiberius 0.13." },
-]
+# Vacia, y que siga asi. Aqui estuvieron los seis avisos de `rustls 0.21` y
+# `rustls-webpki 0.101` que entraban por `tiberius 0.12`, cada uno con su motivo
+# escrito al lado mientras no se podia hacer nada. Se fueron todos al subir a
+# `tiberius 0.13`, que quito la caracteristica `rustls`: no se silenciaron, se
+# arreglaron. Una excepcion que entre aqui lleva su motivo y su fecha de caducidad.
+ignore = []
 
 [licenses]
 version = 2

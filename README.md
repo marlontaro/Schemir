@@ -462,10 +462,10 @@ cargo deny --manifest-path Cargo.toml --config deny.toml check licenses advisori
 cargo deny --manifest-path src-tauri/Cargo.toml --config deny.toml check licenses advisories
 ```
 
-`deny.toml` carries the rules, and each exception carries the reason it exists next to it. Six
-advisories are currently waived, all from one chain (`tiberius 0.12` → `rustls 0.21`); they are
-listed individually rather than by wildcard, so a *new* advisory still fails the build. The
-ROADMAP explains the plan to clear them.
+`deny.toml` carries the rules. Its `ignore` list is **empty**, and the aim is to keep it that
+way: the six advisories that used to sit there — all from one chain, `tiberius 0.12` →
+`rustls 0.21` — were not silenced but fixed, by moving to `tiberius 0.13`, which drops `rustls`
+for the system TLS stack. Anything that does get waived carries its reason next to it.
 
 The style lives in `rustfmt.toml`, with the measurements behind it written inside. One file
 covers both workspaces, because rustfmt looks upward from each source file.
