@@ -1,0 +1,57 @@
+# Dependabot: avisa de versiones nuevas y abre el pull request con el cambio.
+#
+# Por que esto ADEMAS de `cargo audit` en CI, que parece lo mismo y no lo es:
+#
+#   - `cargo audit` mira lo que hay en `Cargo.lock` contra la base de avisos de
+#     RustSec y TUMBA el trabajo si encuentra una vulnerabilidad conocida. O sea
+#     que impide meter una, pero no arregla las que ya estan.
+#   - Dependabot hace lo otro: propone la subida. Sin el, un aviso nuevo deja el
+#     CI en rojo y hay que ir a mano a averiguar a que version hay que subir.
+#
+# Son las dos mitades: uno impide entrar, el otro saca.
+version: 2
+updates:
+  # Los DOS manifiestos de cargo, que son dos workspaces distintos: `src-tauri`
+  # tiene el suyo propio, asi que un solo bloque no lo cubriria.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Agrupadas en un pull request por semana en vez de uno por dependencia: con
+    # 585 paquetes en el arbol, lo segundo seria un pull request cada dia y
+    # acabariamos sin mirar ninguno.
+    groups:
+      cargo:
+        patterns: ['*']
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    groups:
+      cargo-app:
+        patterns: ['*']
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ['*']
+    open-pull-requests-limit: 3
+
+  # Las acciones del flujo de CI tambien son codigo de terceros que se ejecuta
+  # con permiso sobre el repositorio, asi que entran aqui igual que una libreria.
+  # `dtolnay/rust-toolchain@stable` apunta a una rama y no a una version, asi que
+  # de esa Dependabot no dira nada: se queda asi a proposito, porque lo que se
+  # quiere de ella es justamente «el estable de hoy».
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      acciones:
+        patterns: ['*']

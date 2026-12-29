@@ -1,6 +1,12 @@
 [package]
 name = "schemir"
 version = "0.2.1"
+# Declarada a mano y no con `license.workspace = true` como hace `schemir-core`:
+# `src-tauri` es su PROPIO workspace —tiene su `[workspace]` mas abajo—, asi que
+# no hereda nada del de la raiz. Por eso estaba en blanco. Lo encontro la
+# auditoria de licencias: de 585 paquetes del arbol, el unico sin licencia
+# declarada era el nuestro, teniendo un LICENSE MIT en la raiz del repositorio.
+license = "MIT"
 edition = "2021"
 description = "Schemir — cross-platform database schema and data comparator"
 authors = ["SOEN"]
@@ -32,7 +38,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 
 # --- SQLite ---  (bundled = compila SQLite desde el fuente, sin depender del sistema)
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # --- PostgreSQL ---
 tokio-postgres = "0.7"
